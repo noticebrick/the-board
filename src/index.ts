@@ -45,7 +45,7 @@ import { splitSnapshot } from "./sync.js"
 import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
-import { addAccount, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./forge.js"
 import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
@@ -60,6 +60,7 @@ import { templateStore } from "./template-store.js"
 import { GoalStore } from "./goal-store.js"
 import { createGoalRunner, type GoalDeps } from "./goal-runner.js"
 import { createGoalCommands } from "./goal-commands.js"
+import { goalPr } from "./goal-pr.js"
 import { registerGoalTools } from "./tools/goals.js"
 import type { GoalDecision, GoalKind } from "./goals.js"
 import { sweepCopies } from "./copy-sweep.js"
@@ -274,6 +275,7 @@ export default Plugin.define({
         await goals.cancel((input as { id: string }).id)
         return {}
       },
+      openGoalPr: async (input) => ({ url: await openGoalPr((input as { id: string }).id) }),
       decideStep: async (input) => {
         const { id, step, decision } = input as { id: string; step: string; decision: GoalDecision }
         await goals.decide(id, step, decision)
@@ -505,6 +507,22 @@ export default Plugin.define({
     }
     const goalRunner = createGoalRunner(goalDeps, { tickMs: options.goalTickMs, settleMs: options.goalSettleMs })
     const goals = createGoalCommands(goalDeps, goalRunner)
+    const openGoalPr = goalPr({
+      projectID,
+      goals: goalDeps.goals,
+      forge,
+      gitlabHosts: options.gitlabHosts,
+      madeWith,
+      add: async (url, goal) => {
+        await syncPr(url, goal.coordinator!, { task: goal.taskID })
+        await tasks.setStatus(goal.taskID!, "in_review", ["completed", "ready"])
+        const request = reviewRequest()
+        // The pull request is open either way: a request that fails is asked again by hand.
+        if (request) await commentOnPr(forge, url, request, true).catch(() => undefined)
+        prWatchers.hurry(url)
+        notify()
+      },
+    })
     pokeGoals = goalRunner.poke
     const wakeSoon = setTimeout(() => void wakeProjects({ storage: ctx.storage, own: projectID, busy: queue.projects() }).catch(() => undefined), 5_000)
     wakeSoon.unref?.()

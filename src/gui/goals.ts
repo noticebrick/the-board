@@ -1,3 +1,4 @@
+import { issueOfGoal } from "../action-text.js"
 import { awaitsCause, type GoalDecision, type GoalKind, type GoalStatus, type GoalStep, type GoalView, type StepState, type TheoryVerdict } from "../goals.js"
 import type { Task } from "../tasks.js"
 import { noTotals, spendWords } from "../usage.js"
@@ -116,6 +117,8 @@ export type GoalActions = {
   cancel(goal: GoalView): void
   limit(goal: GoalView): void
   decide(goal: GoalView, step: GoalStep, decision: GoalDecision): void
+  openPr(goal: GoalView): void
+  viewPr(url: string): void
 }
 
 type Host = {
@@ -125,6 +128,8 @@ type Host = {
   answered<T>(dialog: Promise<T>): Promise<T>
   /** A dialog of this module has closed. */
   closed(): void
+  /** Shows the pull request at this address. */
+  view(feed: Feed, url: string): void
 }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -228,6 +233,8 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
     },
     approve: (goal) => void run(feed, goal.id, "approveGoal", { id: goal.id }, "Plan approved", "Could not approve the plan"),
     change: (goal) => void change(feed, goal.id),
+    openPr: (goal) => void run(feed, goal.id, "openGoalPr", { id: goal.id }, "Pull request opened", "Could not open the pull request"),
+    viewPr: (url) => host.view(feed, url),
     pause: (goal, paused) =>
       void run(feed, goal.id, "pauseGoal", { id: goal.id, paused }, paused ? "Goal paused" : "Goal resumed", paused ? "Could not pause the goal" : "Could not resume the goal"),
     async cancel(goal) {
@@ -608,6 +615,11 @@ export function drawGoals(
           : null,
         // A bug hunt merges nothing until there is a fix.
         goal.branch && (goal.kind !== "bug" || goal.steps.some((step) => !step.theory)) ? small(`Branch ${fit(goal.branch)}`, { selectable: true }) : null,
+        goal.pr
+          ? buttons([button("goal-pr-view", "View PR", "neutral", false, () => act.viewPr(goal.pr!))])
+          : goal.status === "done" && goal.branch && issueOfGoal(goal.text) && goal.steps.some((step) => !step.theory && step.state === "done")
+            ? buttons([button("goal-pr", "Open PR", "primary", sending, () => act.openPr(goal))])
+            : null,
       ]),
       strip({ key: "cost", direction: "col", gap: 8, px: 16, py: 12 }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [

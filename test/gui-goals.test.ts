@@ -167,6 +167,18 @@ describe.each(WIDTHS)("goals, %s", (_name, width) => {
     expect(byKey(host.draw(), "step:s3")!.props.onPress).toBeUndefined()
   })
 
+  test("a finished goal from an issue offers its pull request, then shows it", async () => {
+    const from = { status: "done" as const, branch: "goal/x", steps: [step({ state: "done" })] }
+    const host = await open([goal({ ...from, text: "Resolve issue #3: Crash\nhttps://host/me/app/issues/3" }), goal({ id: "g2", ...from })], width)
+    await host.press("goals-over")
+    await host.press("goal:g1")
+    await host.press("goal-pr")
+    expect(host.sent("openGoalPr")).toEqual([{ id: "g1" }])
+    await host.press("goal-back")
+    await host.press("goal:g2")
+    expect(byKey(host.draw(), "goal-pr")).toBeUndefined()
+  })
+
   test("a waiting plan is approved, or sent back with what to change", async () => {
     const host = await open([goal({ status: "awaiting_approval", steps: [step()] })], width)
     await host.press("goal:g1")

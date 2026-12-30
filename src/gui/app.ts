@@ -395,6 +395,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     reload: async (feed) => void (await Promise.all([extras.goals(feed), load(feed)])),
     answered,
     closed: back,
+    view: (feed, url) => {
+      const entry = feed.snapshot().entries.find((candidate) => candidate.url === url)
+      return entry ? review(feed, entry) : openUrl(url)
+    },
   })
   const compose = createCompose(ctx, ui, back)
   const changes = createChanges(ctx, ui, { sent: (feed) => void load(feed), closed: back })

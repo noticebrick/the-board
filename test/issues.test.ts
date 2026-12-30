@@ -451,3 +451,42 @@ describe("review", () => {
     expect(await w.task("fix-pr-7")).toMatchObject({ status: "completed", parent: "work" })
   })
 })
+
+describe("a goal started from an issue", () => {
+  test("gets a pull request from its steps, once, which closes the issue", async () => {
+    const w = await world()
+    w.forge.issue(1, "Crash on start")
+    const bare = mkdtempSync(join(tmpdir(), "board-goal-remote-"))
+    git(bare, "init", "-q", "--bare")
+    git(w.root, "remote", "set-url", "--push", "origin", bare)
+    git(w.root, "checkout", "-q", "-b", "goal/fix")
+    const sha = commit(w.root, "fix.ts", "fixed")
+    git(w.root, "checkout", "-q", "-")
+    const lead = w.session("lead")
+    await w.call("board_task_update", lead, { id: "goal-fix", title: "Fix the crash", status: "completed" })
+    const step = (id: string, state: string, more: object) => ({ id, title: `Step ${id}`, brief: "Do it", role: "worker", after: [], review: true, state, attempts: 0, rounds: 0, ...more })
+    const goal = {
+      id: "fix", title: "Resolve issue #1: Crash on start", text: `Resolve issue #1: Crash on start\n${w.url("issues/1")}`,
+      status: "done", coordinator: lead, taskID: "goal-fix", branch: "goal/fix",
+      steps: [step("a", "done", { result: `Handled the empty name in ${w.root}/fix.ts, thanks @eve.` }), step("b", "cancelled", { reason: "Not needed." })],
+      notes: [], version: 1, agents: {}, marks: {}, directory: w.root, sessions: [lead], claims: {}, asks: {}, closed: true, createdAt: 1, updatedAt: 1,
+    }
+    await w.storage.set(`goals/${w.projectID}`, [goal])
+
+    const [first, second] = await Promise.all([w.rpc("openGoalPr", { id: "fix" }), w.rpc("openGoalPr", { id: "fix" })])
+    expect(second).toEqual(first)
+    const opened = w.forge.posted.filter((item) => item.method === "POST" && item.path.endsWith("/pulls"))
+    expect(opened).toHaveLength(1)
+    expect(opened[0]!.body).toMatchObject({ head: "goal/fix", title: "Crash on start" })
+    const body = opened[0]!.body.body as string
+    expect(body).toContain("### Step a\n\nHandled the empty name in fix.ts")
+    expect(body).toContain("- Step b: Not needed.")
+    expect(body).toContain("Closes #1")
+    expect(body).not.toContain("@eve")
+    expect(count(body, LINE)).toBe(1)
+    expect(git(bare, "rev-parse", "goal/fix")).toBe(sha)
+    expect((await w.rpc("goals")).goals[0].pr).toBe(first.url)
+    expect((await w.rpc("list")).entries).toContainEqual(expect.objectContaining({ url: first.url, task: "goal-fix" }))
+    expect(await w.task("goal-fix")).toMatchObject({ status: "in_review" })
+  })
+})

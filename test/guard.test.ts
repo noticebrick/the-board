@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { asksOffBoard, callsGoal, COMMENT_MESSAGE, GOAL_MESSAGE, PANEL_MESSAGE, personsCall, QUESTION_MESSAGE, rawPrCommand, readsToken, refusalFor } from "../src/guard.ts"
 
 describe("the board's calls that are a person's", () => {
-  const methods = ["startGoal", "approveGoal", "changeGoal", "pauseGoal", "limitGoal", "cancelGoal", "decideStep", "answer"]
+  const methods = ["startGoal", "approveGoal", "changeGoal", "pauseGoal", "limitGoal", "cancelGoal", "decideStep", "openGoalPr", "answer"]
 
   test("are refused to an agent's shell and scripts", () => {
     for (const method of methods)

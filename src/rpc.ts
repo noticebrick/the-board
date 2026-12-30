@@ -555,6 +555,7 @@ const goal = {
     coordinator: { type: "string" },
     taskID: { type: "string" },
     branch: { type: "string" },
+    pr: { type: "string" },
     budget: { type: "number" },
     steps: { type: "array", items: goalStep },
     notes: {
@@ -762,6 +763,7 @@ export const TheBoard = Rpc.define({
       output: none,
     },
     cancelGoal: { input: idOnly, output: none },
+    openGoalPr: { input: idOnly, output: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false } },
     decideStep: {
       input: { type: "object", properties: { id: { type: "string" }, step: { type: "string" }, decision: { enum: ["accept", "again", "stop"] } }, required: ["id", "step", "decision"], additionalProperties: false },
       output: none,

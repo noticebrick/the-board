@@ -81,6 +81,11 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
         comments.set(number, [...list, made])
         return json(made, 201)
       }
+      if (rest === "pulls" && request.method === "POST") {
+        const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
+        host.pull(number, body.title, { body: body.body, branch: body.head, author: account })
+        return json(pullRow(pulls.at(-1)!), 201)
+      }
       if (rest === "pulls") return paged(pulls.filter((row) => row.state === "open").map(pullRow))
       if ((found = rest.match(/^pulls\/(\d+)(\.diff)?$/))) {
         const row = pulls.find((item) => item.number === Number(found![1]))

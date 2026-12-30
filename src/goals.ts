@@ -70,6 +70,8 @@ export type Goal = {
   taskID?: string
   /** The branch the finished steps are merged into. */
   branch?: string
+  /** The pull request opened from that branch on the board. */
+  pr?: string
   /** In US dollars, over every agent of the goal. */
   budget?: number
   steps: GoalStep[]
@@ -99,6 +101,7 @@ export type GoalView = Goal & {
  * pauseGoal { id, paused } -> {}
  * limitGoal { id, budget? } -> {}                               without a budget there is no limit
  * cancelGoal { id } -> {}
+ * openGoalPr { id } -> { url }                                  a finished goal that was started from an issue
  * decideStep { id, step, decision: "accept" | "again" | "stop" } -> {}   after three failed reviews or two failed attempts
  */
 export type GoalDecision = "accept" | "again" | "stop"

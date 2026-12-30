@@ -137,6 +137,9 @@ export const noWriteAccess = (author: string) => `${author} has no write access 
 
 export const goalFromIssue = (number: number, title: string, url: string) => `Resolve issue #${number}: ${title}\n${url}`
 
+/** The issue a goal with such a text was started from. */
+export const issueOfGoal = (text: string) => Number(/^Resolve issue #(\d+):[^\n]*\n\S+\/issues\/\1(?!\d)/.exec(text)?.[1]) || undefined
+
 export const tally = (findings: Finding[]) =>
   findings.length
     ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority] as const)

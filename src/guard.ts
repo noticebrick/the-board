@@ -178,7 +178,7 @@ function substituted(body: string): string {
 // Some of the board's calls are a person's: merging, and what starts, approves and steers a goal. Answering a question is one
 // of them too, since a goal's plan is approved that way. A script can name the method and the address on different lines, so
 // the whole text counts.
-const GOAL_METHODS = "startGoal|approveGoal|changeGoal|pauseGoal|limitGoal|cancelGoal|decideStep"
+const GOAL_METHODS = "startGoal|approveGoal|changeGoal|pauseGoal|limitGoal|cancelGoal|decideStep|openGoalPr"
 const BOARD_RPC = /rpc(?:[\\/]|%2f)+the-board/i
 /** `everyday` is a word too common to refuse without the RPC's address or client beside it. */
 const calls = (command: string, methods: string, everyday?: string) => {
