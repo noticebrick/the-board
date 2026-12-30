@@ -64,6 +64,7 @@ export type Actions = {
   fold(key: string): void
   filter(tone: TaskTone | undefined): void
   retry(): void
+  settings(): void
 }
 
 /** The open questions, the one that has waited longest first. */
@@ -371,7 +372,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const prs = prsOf(task.id).map((entry) => (entry.pr ? `#${entry.pr}` : "PR"))
     const closed = isClosed(task) || task.archived
     const urgent = task.status === "waiting_human" || task.status === "blocked"
-    const about = closed ? "" : dots(row.under, task.agent, prs.join(" "), task.note)
+    // A subtask names its agent only when it is not the one of the task above it.
+    const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task.parent)?.agent : undefined
+    const about = closed ? "" : dots(row.under, task.agent === above ? undefined : task.agent, prs.join(" "), task.note)
     // The icon says it for the common ones; a word is for what is out of the ordinary.
     const worded = !closed && task.status !== "pending" && task.status !== "working"
     const tone = taskTone(task.status)
@@ -417,9 +420,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })),
         ),
       ]),
-      ui.box({ w: "full", scrollX: true, px: 8 }, [
+      ui.box({ w: "full", px: 8 }, [
         ui.frame(
-          { direction: "row", gap: 2, role: "group", label: "Show only", focusGroup: true },
+          { w: "full", direction: "row", wrap: true, gap: 2, role: "group", label: "Show only", focusGroup: true },
           parts.map((part) => {
             const current = state.filter === part.tone
             return ui.frame(
@@ -593,7 +596,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const counts = snapshot.counts ?? countsOf(snapshot)
   const numbers: Record<Tab, number> = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length }
   // As the tabs of the app's Settings pages: `ui.tabs` draws a track around them, which the app does not.
-  const tabs = ui.box({ w: "full", scrollX: true, px: narrow ? 8 : 12, py: 8 }, [
+  const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame(
       { key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true },
       TABS.map((item) => {
@@ -604,7 +607,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             direction: "row",
             h: 24,
             // The border takes a point of the width on each side.
-            px: (narrow ? 8 : 10) - (current ? 1 : 0),
+            px: (narrow ? 5 : 10) - (current ? 1 : 0),
             radius: 6,
             align: "center",
             role: "tab",
@@ -656,5 +659,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),
         )
 
-  return root([tabs, ui.divider(), banner, body])
+  const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
+    tabs,
+    ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) }),
+  ])
+
+  return root([header, ui.divider(), banner, body])
 }

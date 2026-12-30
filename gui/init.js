@@ -304,6 +304,7 @@ function createFeed(input) {
       const reply = await input.call(method, args, timeoutSec);
       if (!reply.ok)
         throw new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply));
+      return outputOf(reply);
     }
   };
 }
@@ -366,6 +367,263 @@ function howToTell(window) {
 var KEEP = 100;
 var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
 var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
+
+// src/view/platforms.ts
+var PLATFORMS = {
+  github: { name: "GitHub", host: "github.com", tool: "gh" },
+  gitlab: { name: "GitLab", host: "gitlab.com", tool: "glab" }
+};
+function tokenHelp(kind, host) {
+  if (kind === "gitlab")
+    return {
+      url: `https://${host}/-/user_settings/personal_access_tokens?name=the-board&scopes=api`,
+      lines: ["A token with the api scope (read_api cannot comment)."]
+    };
+  return {
+    url: `https://${host}/settings/personal-access-tokens/new`,
+    lines: ["A fine-grained token with Pull requests (read/write), and Contents, Commit statuses, Checks, Metadata (read)."]
+  };
+}
+var hostOf = (typed) => typed.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+function usedHere(accounts) {
+  const used = new Set;
+  for (const host of new Set(accounts.map((a) => a.host))) {
+    const onHost = accounts.filter((a) => a.host === host);
+    const chosen = onHost.find((a) => a.pinned) ?? onHost.find((a) => a.default) ?? onHost[0];
+    if (chosen)
+      used.add(chosen.id);
+  }
+  return used;
+}
+
+// src/gui/settings.ts
+var SETTINGS = "board";
+var TEMPLATE_DIALOG = "template";
+var AWAY_MS = 1e4;
+var shorten = (value, max = 110) => {
+  const line = value.replace(/\s+/g, " ").trim();
+  return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
+};
+var reason = (error) => error instanceof Error ? error.message : String(error);
+function addSettings(ctx, ui, input) {
+  const Dialog = ctx.GetService("Dialog");
+  const Menu = ctx.GetService("Menu");
+  const Toast = ctx.GetService("Toast");
+  const System = ctx.GetService("System");
+  const changed = ctx.CreateSignal();
+  const name = ctx.CreateEditor();
+  const text = ctx.CreateEditor();
+  let accounts;
+  let templates;
+  let failed = "";
+  let from;
+  let drawnAt = 0;
+  let editing;
+  let saving = false;
+  const load = async (feed) => {
+    try {
+      const [first, second] = await Promise.all([feed.run("accounts", {}), feed.run("templates", {})]);
+      if (from !== feed)
+        return;
+      accounts = first.accounts;
+      templates = second.templates;
+      failed = "";
+    } catch (error) {
+      if (from !== feed)
+        return;
+      failed = reason(error);
+    }
+    changed.Fire();
+  };
+  const act = async (feed, method, args, done, problem) => {
+    try {
+      const result = await feed.run(method, args);
+      Toast.Success(typeof done === "string" ? done : done(result));
+      return true;
+    } catch (error) {
+      Toast.Error(problem, reason(error));
+      return false;
+    } finally {
+      await load(feed);
+    }
+  };
+  const signedIn = (result) => `Signed in as ${result.login}`;
+  const signIn = async (feed, kind, host) => {
+    const { name: platform, tool } = PLATFORMS[kind];
+    const importable = await feed.run("importable", { kind, host }).then((result) => result.available, () => false);
+    const help = tokenHelp(kind, host);
+    const way = await Dialog.SelectAsync({
+      title: `Sign in to ${host}`,
+      options: [
+        ...importable ? [{ value: "import", label: `Import from ${tool}`, description: `Uses the login ${tool} has on the server's machine` }] : [],
+        { value: "open", label: "Create a token", description: `Opens ${platform} in your browser` },
+        { value: "paste", label: "Paste a token", description: "Uses a token you already have" }
+      ]
+    });
+    if (!way)
+      return;
+    if (way === "import")
+      return void await act(feed, "importAccount", { kind, host }, signedIn, "Could not import the login");
+    if (way === "open")
+      System.OpenExternal(help.url);
+    const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join(`
+`), placeholder: "Token", confirmLabel: "Add account", secret: true }))?.trim();
+    if (token)
+      await act(feed, "addAccount", { kind, host, token }, signedIn, "Could not add the account");
+  };
+  const addAccount = async (feed) => {
+    const kinds = Object.keys(PLATFORMS);
+    const picked = await Dialog.SelectAsync({
+      title: "Add account",
+      options: kinds.flatMap((kind) => [
+        ...PLATFORMS[kind].host ? [{ value: `${kind} ${PLATFORMS[kind].host}`, label: PLATFORMS[kind].name, description: PLATFORMS[kind].host }] : [],
+        { value: `${kind} `, label: `${PLATFORMS[kind].name} on another server`, description: "Self-hosted" }
+      ])
+    });
+    if (!picked)
+      return;
+    const [kind, known] = picked.split(" ");
+    const host = known || hostOf(await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, placeholder: "git.example.com", confirmLabel: "Continue" }) ?? "");
+    if (host)
+      await signIn(feed, kind, host);
+  };
+  const accountMenu = async (feed, account) => {
+    const saved = account.source !== "env";
+    const choice = await Menu.OpenAsync({
+      anchorKey: `account:${account.id}`,
+      align: "end",
+      minWidth: 200,
+      items: [
+        account.pinned ? { id: "unpin", title: "Use default in this project" } : { id: "use", title: "Use in this project" },
+        { id: "default", title: `Make default for ${account.host}`, enabled: saved && !account.default },
+        { id: "token", title: "Replace token", enabled: saved },
+        { kind: "separator" },
+        { id: "remove", title: "Remove account", icon: "trash", danger: true, enabled: saved }
+      ]
+    });
+    if (choice === "use")
+      await act(feed, "pinAccount", { id: account.id }, `This project uses ${account.login}`, "Could not switch the account");
+    else if (choice === "unpin")
+      await act(feed, "pinAccount", { id: "", host: account.host }, `This project uses the default for ${account.host}`, "Could not switch the account");
+    else if (choice === "default")
+      await act(feed, "setDefaultAccount", { id: account.id }, `${account.login} is the default for ${account.host}`, "Could not change the default");
+    else if (choice === "token")
+      await signIn(feed, account.kind, account.host);
+    else if (choice === "remove") {
+      const sure = await Dialog.ConfirmAsync({ title: `Remove ${account.login}?`, body: `This deletes the saved token for ${account.host}.`, confirmLabel: "Remove account", destructive: true });
+      if (sure)
+        await act(feed, "removeAccount", { id: account.id }, `Removed ${account.login}`, "Could not remove the account");
+    }
+  };
+  const edit = (template) => {
+    editing = template;
+    name.SetText(template?.name ?? "");
+    text.SetText(template?.task ?? "");
+    Dialog.Open(TEMPLATE_DIALOG);
+  };
+  const save = async () => {
+    const feed = input.feed();
+    if (!feed || saving || !name.Text().trim() || !text.Text().trim())
+      return;
+    saving = true;
+    changed.Fire();
+    const saved = await act(feed, "saveTemplate", { ...editing ? { id: editing.id } : {}, name: name.Text().trim(), task: text.Text().trim() }, "Template saved", "Could not save the template");
+    saving = false;
+    if (saved)
+      Dialog.Close();
+    changed.Fire();
+  };
+  const templateMenu = async (feed, template) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `template:${template.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true }
+      ]
+    });
+    if (choice === "edit")
+      edit(template);
+    else if (choice === "delete" && await Dialog.ConfirmAsync({ title: `Delete "${template.name}"?`, confirmLabel: "Delete template", destructive: true }))
+      await act(feed, "removeTemplate", { id: template.id }, `Deleted "${template.name}"`, "Could not delete the template");
+  };
+  ctx.AddDialog({
+    id: TEMPLATE_DIALOG,
+    title: "Task template",
+    render: (view) => {
+      changed.Version();
+      const ready = !!name.Text().trim() && !!text.Text().trim();
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(editing ? "Edit template" : "Add template", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "template-name", w: "full", editor: name, placeholder: "Name", label: "Name" }),
+        ui.field({ key: "template-task", w: "full", minH: 160, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: view.Handler(() => void save()) }),
+        ui.text("Write {{name}} for a part you fill in when you start it.", { size: 12, lineHeight: 16, color: "text-muted" }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "template-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "template-save", text: "Save", variant: "primary", disabled: !ready, loading: saving, onPress: () => void save() })
+        ])
+      ]);
+    }
+  });
+  const more = (key, label, run) => ui.iconButton({ key, icon: "dot-grid", label, variant: "ghost", menuTrigger: true, onPress: run });
+  ctx.AddSettingsPage({
+    id: SETTINGS,
+    title: "Board",
+    description: "Git accounts, notifications and task templates",
+    icon: "checklist",
+    entries: [
+      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
+      { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" }
+    ],
+    render: () => {
+      changed.Version();
+      const feed = input.feed();
+      const now = System.Now();
+      if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
+        if (feed !== from)
+          accounts = templates = undefined;
+        from = feed;
+        task.defer(() => void load(feed));
+      }
+      drawnAt = now;
+      const used = usedHere(accounts ?? []);
+      const waiting = !feed ? "Open a project to see this" : failed || "Loading";
+      return ui.col({ w: "full", gap: 32 }, [
+        ui.settingsList({ key: "accounts", title: "Accounts" }, [
+          ...(accounts ?? []).map((account) => ui.settingsRow({
+            key: `row:${account.id}`,
+            id: `account:${account.id}`,
+            title: account.login || "Token from the environment",
+            description: [
+              account.host,
+              account.refused ? "Token refused" : "",
+              used.has(account.id) ? "Used in this project" : "",
+              account.default ? "Default" : ""
+            ].filter(Boolean).join(" · ")
+          }, more(`account:${account.id}`, `Options for ${account.login || account.host}`, () => void accountMenu(feed, account)))),
+          ui.settingsRow({ key: "row:accounts", id: "accounts", title: accounts?.length === 0 ? "No accounts yet" : "Add account", description: accounts ? "Sign in to a git host to work with its pull requests" : waiting }, ui.button({ key: "add-account", text: "Add account", variant: "neutral", disabled: !accounts, onPress: () => void addAccount(feed) }))
+        ]),
+        ui.settingsList({ key: "notifications", title: "Notifications" }, [
+          ui.settingsRow({ key: "row:notifications", id: "notifications", title: "New questions", description: "Notify me when an agent asks something" }, ui.switch({ key: "notify", label: "New questions", checked: input.notify.Get(), onChange: (event) => {
+            input.notify.Set(!!event.checked);
+            changed.Fire();
+          } }))
+        ]),
+        ui.settingsList({ key: "templates", title: "Task templates" }, [
+          ...(templates ?? []).map((template) => ui.settingsRow({ key: `row:${template.id}`, id: `template:${template.id}`, title: template.name, description: shorten(template.task) }, template.builtin ? ui.switch({
+            key: `template:${template.id}`,
+            label: `Show ${template.name}`,
+            checked: !template.hidden,
+            onChange: () => void act(feed, "hideTemplate", { id: template.id, hidden: !template.hidden }, template.hidden ? "Template shown" : "Template hidden", "Could not change the template")
+          }) : more(`template:${template.id}`, `Options for ${template.name}`, () => void templateMenu(feed, template)))),
+          ui.settingsRow({ key: "row:templates", id: "templates", title: "Add template", description: templates ? "A saved task that starts an agent" : waiting }, ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }))
+        ])
+      ]);
+    }
+  });
+}
 
 // src/roadmap.ts
 var taskUrgency = (task2) => TASK_STATUSES.find((s) => s.id === task2.status)?.urgency ?? 1;
@@ -682,7 +940,8 @@ function drawPanel(ui, view, props, feed, state, act) {
     const prs = prsOf(task2.id).map((entry) => entry.pr ? `#${entry.pr}` : "PR");
     const closed = isClosed(task2) || task2.archived;
     const urgent = task2.status === "waiting_human" || task2.status === "blocked";
-    const about = closed ? "" : dots(row.under, task2.agent, prs.join(" "), task2.note);
+    const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task2.parent)?.agent : undefined;
+    const about = closed ? "" : dots(row.under, task2.agent === above ? undefined : task2.agent, prs.join(" "), task2.note);
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
     return roadmapRow({ key, pl: indent(row.depth), help: task2.note || undefined, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
@@ -711,8 +970,8 @@ function drawPanel(ui, view, props, feed, state, act) {
       ui.box({ w: "full", px: 16 }, [
         ui.row({ w: "full", h: 8, gap: 2, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })))
       ]),
-      ui.box({ w: "full", scrollX: true, px: 8 }, [
-        ui.frame({ direction: "row", gap: 2, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
+      ui.box({ w: "full", px: 8 }, [
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 2, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
           const current = state.filter === part.tone;
           return ui.frame({
             key: `filter:${part.tone}`,
@@ -823,14 +1082,14 @@ function drawPanel(ui, view, props, feed, state, act) {
   };
   const counts = snapshot.counts ?? countsOf(snapshot);
   const numbers = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length };
-  const tabs = ui.box({ w: "full", scrollX: true, px: narrow ? 8 : 12, py: 8 }, [
+  const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, TABS.map((item) => {
       const current = item.id === state.tab;
       return ui.frame({
         key: `tab-${item.id}`,
         direction: "row",
         h: 24,
-        px: (narrow ? 8 : 10) - (current ? 1 : 0),
+        px: (narrow ? 5 : 10) - (current ? 1 : 0),
         radius: 6,
         align: "center",
         role: "tab",
@@ -866,7 +1125,11 @@ function drawPanel(ui, view, props, feed, state, act) {
     retry()
   ]);
   const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
-  return root([tabs, ui.divider(), banner, body]);
+  const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
+    tabs,
+    ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
+  ]);
+  return root([header, ui.divider(), banner, body]);
 }
 
 // src/gui/app.ts
@@ -880,7 +1143,7 @@ var RETRY_MS = 15000;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason = (error) => error instanceof Error ? error.message : String(error);
+var reason2 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const Server = ctx.GetService("Server");
   const Servers = ctx.GetService("Servers");
@@ -898,6 +1161,7 @@ function setup(ctx, ui) {
   const side = ctx.CreateEditor();
   const savedTab = Store.Value("tab", "questions");
   const told = Store.Value("told", []);
+  const notify = Store.Value("notify", true);
   const watch = createQuestionWatch(System.Now());
   const tab = () => TABS.some((item) => item.id === savedTab.Get()) ? savedTab.Get() : "questions";
   let focused = true;
@@ -976,6 +1240,8 @@ function setup(ctx, ui) {
     changed.Fire();
   };
   const tell = (feed, question) => {
+    if (!notify.Get())
+      return;
     task.delay(focused ? 1 : 2.5, () => {
       if (!openQuestions(feed.snapshot()).some((open) => open.id === question.id))
         return;
@@ -1049,7 +1315,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason2(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -1061,7 +1327,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason(error));
+      Toast.Error(failed, reason2(error));
     }
     await load(feed);
   };
@@ -1166,7 +1432,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason(error));
+          Toast.Error("Could not ask the agent", reason2(error));
       }
       await load(feed);
     },
@@ -1198,7 +1464,8 @@ function setup(ctx, ui) {
       filter = tone;
       changed.Fire();
     },
-    retry: () => void load(feed)
+    retry: () => void load(feed),
+    settings: () => Layout.OpenSettings(SETTINGS)
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
@@ -1287,6 +1554,24 @@ function setup(ctx, ui) {
       if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible")
         savedTab.Set("questions");
       Layout.TogglePanel(PANEL);
+    }
+  });
+  ctx.AddCommand({
+    id: "settings",
+    title: "Board settings",
+    description: "Git accounts, notifications and task templates",
+    keywords: "account token github gitlab notifications templates",
+    group: "Board",
+    run: () => Layout.OpenSettings(SETTINGS)
+  });
+  addSettings(ctx, ui, {
+    notify,
+    feed: () => {
+      const open = routedFeed() ?? shown?.feed;
+      if (open)
+        return open;
+      const session = Sessions.Open().find((item) => item?.directory);
+      return session ? feedFor(session.serverId, session.directory) : [...feeds.values()][0];
     }
   });
   Server.OnEvent(EVENT, { server: "*" }).Connect((event) => {

@@ -21,8 +21,8 @@ export type Feed = {
   loadedAt(): number
   /** Loads the given parts. One request is out at a time; what is asked for meanwhile is one request after it. */
   refresh(parts: Part[]): Promise<void>
-  /** Runs one of the board's methods and throws the reason when it fails. */
-  run(method: string, input: object, timeoutSec?: number): Promise<void>
+  /** Runs one of the board's methods, and throws the reason when it fails. */
+  run<T = unknown>(method: string, input: object, timeoutSec?: number): Promise<T>
 }
 
 const outputOf = (reply: Reply) => (reply.json && typeof reply.json === "object" && "output" in reply.json ? reply.json.output : reply.json)
@@ -140,6 +140,7 @@ export function createFeed(input: {
     async run(method, args, timeoutSec) {
       const reply = await input.call(method, args, timeoutSec)
       if (!reply.ok) throw new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply))
+      return outputOf(reply)
     },
   }
 }

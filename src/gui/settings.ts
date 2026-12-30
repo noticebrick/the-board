@@ -1,0 +1,268 @@
+import type { PublicAccount } from "../forge/accounts.js"
+import type { Template } from "../templates.js"
+import { hostOf, PLATFORMS, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
+import type { Feed } from "./feed.js"
+
+export const SETTINGS = "board"
+const TEMPLATE_DIALOG = "template"
+/** A page that was not drawn for this long was closed, and is read again when it comes back. */
+const AWAY_MS = 10_000
+
+/** The start of a text on one line, cut between words. */
+const shorten = (value: string, max = 110) => {
+  const line = value.replace(/\s+/g, " ").trim()
+  return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}\u2026`
+}
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The Board page in the app's Settings: git accounts, notifications and task templates. */
+export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: () => Feed | undefined; notify: { Get(): boolean; Set(on: boolean): void } }) {
+  const Dialog = ctx.GetService("Dialog")
+  const Menu = ctx.GetService("Menu")
+  const Toast = ctx.GetService("Toast")
+  const System = ctx.GetService("System")
+
+  const changed = ctx.CreateSignal()
+  const name = ctx.CreateEditor()
+  const text = ctx.CreateEditor()
+
+  let accounts: PublicAccount[] | undefined
+  let templates: Template[] | undefined
+  let failed = ""
+  /** The board the lists are from, and when the page was last drawn. */
+  let from: Feed | undefined
+  let drawnAt = 0
+  let editing: Template | undefined
+  let saving = false
+
+  const load = async (feed: Feed) => {
+    try {
+      const [first, second] = await Promise.all([feed.run<{ accounts: PublicAccount[] }>("accounts", {}), feed.run<{ templates: Template[] }>("templates", {})])
+      if (from !== feed) return
+      accounts = first.accounts
+      templates = second.templates
+      failed = ""
+    } catch (error) {
+      if (from !== feed) return
+      failed = reason(error)
+    }
+    changed.Fire()
+  }
+
+  /** Runs a change and shows the lists as they are after it. */
+  const act = async (feed: Feed, method: string, args: object, done: string | ((result: any) => string), problem: string) => {
+    try {
+      const result = await feed.run(method, args)
+      Toast.Success(typeof done === "string" ? done : done(result))
+      return true
+    } catch (error) {
+      Toast.Error(problem, reason(error))
+      return false
+    } finally {
+      await load(feed)
+    }
+  }
+
+  // Accounts
+
+  const signedIn = (result: { login: string }) => `Signed in as ${result.login}`
+
+  const signIn = async (feed: Feed, kind: Kind, host: string) => {
+    const { name: platform, tool } = PLATFORMS[kind]
+    const importable = await feed.run<{ available: boolean }>("importable", { kind, host }).then(
+      (result) => result.available,
+      () => false,
+    )
+    const help = tokenHelp(kind, host)
+    const way = await Dialog.SelectAsync({
+      title: `Sign in to ${host}`,
+      options: [
+        ...(importable ? [{ value: "import", label: `Import from ${tool}`, description: `Uses the login ${tool} has on the server's machine` }] : []),
+        { value: "open", label: "Create a token", description: `Opens ${platform} in your browser` },
+        { value: "paste", label: "Paste a token", description: "Uses a token you already have" },
+      ],
+    })
+    if (!way) return
+    if (way === "import") return void (await act(feed, "importAccount", { kind, host }, signedIn, "Could not import the login"))
+    if (way === "open") System.OpenExternal(help.url)
+    const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join("\n"), placeholder: "Token", confirmLabel: "Add account", secret: true }))?.trim()
+    if (token) await act(feed, "addAccount", { kind, host, token }, signedIn, "Could not add the account")
+  }
+
+  const addAccount = async (feed: Feed) => {
+    const kinds = Object.keys(PLATFORMS) as Kind[]
+    const picked = await Dialog.SelectAsync({
+      title: "Add account",
+      options: kinds.flatMap((kind) => [
+        ...(PLATFORMS[kind].host ? [{ value: `${kind} ${PLATFORMS[kind].host}`, label: PLATFORMS[kind].name, description: PLATFORMS[kind].host }] : []),
+        { value: `${kind} `, label: `${PLATFORMS[kind].name} on another server`, description: "Self-hosted" },
+      ]),
+    })
+    if (!picked) return
+    const [kind, known] = picked.split(" ") as [Kind, string]
+    const host = known || hostOf((await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, placeholder: "git.example.com", confirmLabel: "Continue" })) ?? "")
+    if (host) await signIn(feed, kind, host)
+  }
+
+  const accountMenu = async (feed: Feed, account: PublicAccount) => {
+    const saved = account.source !== "env"
+    const choice = await Menu.OpenAsync({
+      anchorKey: `account:${account.id}`,
+      align: "end",
+      minWidth: 200,
+      items: [
+        account.pinned ? { id: "unpin", title: "Use default in this project" } : { id: "use", title: "Use in this project" },
+        { id: "default", title: `Make default for ${account.host}`, enabled: saved && !account.default },
+        { id: "token", title: "Replace token", enabled: saved },
+        { kind: "separator" as const },
+        { id: "remove", title: "Remove account", icon: "trash", danger: true, enabled: saved },
+      ],
+    })
+    if (choice === "use") await act(feed, "pinAccount", { id: account.id }, `This project uses ${account.login}`, "Could not switch the account")
+    else if (choice === "unpin") await act(feed, "pinAccount", { id: "", host: account.host }, `This project uses the default for ${account.host}`, "Could not switch the account")
+    else if (choice === "default") await act(feed, "setDefaultAccount", { id: account.id }, `${account.login} is the default for ${account.host}`, "Could not change the default")
+    else if (choice === "token") await signIn(feed, account.kind, account.host)
+    else if (choice === "remove") {
+      const sure = await Dialog.ConfirmAsync({ title: `Remove ${account.login}?`, body: `This deletes the saved token for ${account.host}.`, confirmLabel: "Remove account", destructive: true })
+      if (sure) await act(feed, "removeAccount", { id: account.id }, `Removed ${account.login}`, "Could not remove the account")
+    }
+  }
+
+  // Templates
+
+  const edit = (template?: Template) => {
+    editing = template
+    name.SetText(template?.name ?? "")
+    text.SetText(template?.task ?? "")
+    Dialog.Open(TEMPLATE_DIALOG)
+  }
+
+  const save = async () => {
+    const feed = input.feed()
+    if (!feed || saving || !name.Text().trim() || !text.Text().trim()) return
+    saving = true
+    changed.Fire()
+    const saved = await act(feed, "saveTemplate", { ...(editing ? { id: editing.id } : {}), name: name.Text().trim(), task: text.Text().trim() }, "Template saved", "Could not save the template")
+    saving = false
+    if (saved) Dialog.Close()
+    changed.Fire()
+  }
+
+  const templateMenu = async (feed: Feed, template: Template) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `template:${template.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true },
+      ],
+    })
+    if (choice === "edit") edit(template)
+    else if (choice === "delete" && (await Dialog.ConfirmAsync({ title: `Delete "${template.name}"?`, confirmLabel: "Delete template", destructive: true })))
+      await act(feed, "removeTemplate", { id: template.id }, `Deleted "${template.name}"`, "Could not delete the template")
+  }
+
+  ctx.AddDialog({
+    id: TEMPLATE_DIALOG,
+    title: "Task template",
+    render: (view) => {
+      changed.Version()
+      const ready = !!name.Text().trim() && !!text.Text().trim()
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(editing ? "Edit template" : "Add template", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "template-name", w: "full", editor: name, placeholder: "Name", label: "Name" }),
+        ui.field({ key: "template-task", w: "full", minH: 160, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: view.Handler(() => void save()) }),
+        ui.text("Write {{name}} for a part you fill in when you start it.", { size: 12, lineHeight: 16, color: "text-muted" }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "template-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "template-save", text: "Save", variant: "primary", disabled: !ready, loading: saving, onPress: () => void save() }),
+        ]),
+      ])
+    },
+  })
+
+  // The page
+
+  const more = (key: string, label: string, run: () => void) => ui.iconButton({ key, icon: "dot-grid", label, variant: "ghost", menuTrigger: true, onPress: run })
+
+  ctx.AddSettingsPage({
+    id: SETTINGS,
+    title: "Board",
+    description: "Git accounts, notifications and task templates",
+    icon: "checklist",
+    entries: [
+      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
+      { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
+    ],
+    render: () => {
+      changed.Version()
+      const feed = input.feed()
+      const now = System.Now()
+      if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
+        if (feed !== from) accounts = templates = undefined
+        from = feed
+        task.defer(() => void load(feed))
+      }
+      drawnAt = now
+      const used = usedHere(accounts ?? [])
+      const waiting = !feed ? "Open a project to see this" : failed || "Loading"
+      return ui.col({ w: "full", gap: 32 }, [
+        ui.settingsList({ key: "accounts", title: "Accounts" }, [
+          ...(accounts ?? []).map((account) =>
+            ui.settingsRow(
+              {
+                key: `row:${account.id}`,
+                id: `account:${account.id}`,
+                title: account.login || "Token from the environment",
+                description: [
+                  account.host,
+                  account.refused ? "Token refused" : "",
+                  used.has(account.id) ? "Used in this project" : "",
+                  account.default ? "Default" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" \u00b7 "),
+              },
+              more(`account:${account.id}`, `Options for ${account.login || account.host}`, () => void accountMenu(feed!, account)),
+            ),
+          ),
+          ui.settingsRow(
+            { key: "row:accounts", id: "accounts", title: accounts?.length === 0 ? "No accounts yet" : "Add account", description: accounts ? "Sign in to a git host to work with its pull requests" : waiting },
+            ui.button({ key: "add-account", text: "Add account", variant: "neutral", disabled: !accounts, onPress: () => void addAccount(feed!) }),
+          ),
+        ]),
+        ui.settingsList({ key: "notifications", title: "Notifications" }, [
+          ui.settingsRow(
+            { key: "row:notifications", id: "notifications", title: "New questions", description: "Notify me when an agent asks something" },
+            ui.switch({ key: "notify", label: "New questions", checked: input.notify.Get(), onChange: (event) => {
+              input.notify.Set(!!event.checked)
+              changed.Fire()
+            } }),
+          ),
+        ]),
+        ui.settingsList({ key: "templates", title: "Task templates" }, [
+          ...(templates ?? []).map((template) =>
+            ui.settingsRow(
+              { key: `row:${template.id}`, id: `template:${template.id}`, title: template.name, description: shorten(template.task) },
+              template.builtin
+                ? ui.switch({
+                    key: `template:${template.id}`,
+                    label: `Show ${template.name}`,
+                    checked: !template.hidden,
+                    onChange: () => void act(feed!, "hideTemplate", { id: template.id, hidden: !template.hidden }, template.hidden ? "Template shown" : "Template hidden", "Could not change the template"),
+                  })
+                : more(`template:${template.id}`, `Options for ${template.name}`, () => void templateMenu(feed!, template)),
+            ),
+          ),
+          ui.settingsRow(
+            { key: "row:templates", id: "templates", title: "Add template", description: templates ? "A saved task that starts an agent" : waiting },
+            ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }),
+          ),
+        ]),
+      ])
+    },
+  })
+}

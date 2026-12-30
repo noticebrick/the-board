@@ -102,7 +102,7 @@ export function createWebHost(options: WebHostOptions) {
   }
 
   const handleKey = (key: KeyLike & { preventDefault?: () => void }) => {
-    // The footer actions of a select dialog come first: their bindings are written with a modifier ("ctrl+a"), which the rest ignores.
+    // The footer actions of a select dialog come first: their bindings are keys the search box has no use for, like "tab".
     if (dialog() && selectKeys?.press(key)) {
       key.preventDefault?.()
       return

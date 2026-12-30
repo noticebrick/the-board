@@ -32,6 +32,8 @@ describe("a binding like ctrl+a", () => {
   test("matches that key with exactly those modifiers", () => {
     expect(bindMatches("ctrl+a", { name: "a", ctrl: true })).toBe(true)
     expect(bindMatches("CTRL+A", { name: "a", ctrl: true })).toBe(true)
+    expect(bindMatches("alt+a", { name: "a", meta: true })).toBe(true)
+    expect(bindMatches("shift+o", { name: "o", shift: true })).toBe(true)
   })
   test("a plain letter, or other modifiers, are not it: the letter belongs to the search box", () => {
     expect(bindMatches("ctrl+a", { name: "a" })).toBe(false)

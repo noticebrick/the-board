@@ -4,40 +4,14 @@ import { TextAttributes } from "@opentui/core"
 import { createSignal, For } from "solid-js"
 import type { PublicAccount } from "../forge/accounts.js"
 import type { BoardHost, SelectOption } from "./host.js"
+import { hostOf, PLATFORMS, tokenHelp, usedHere, type Kind } from "./platforms.js"
 import type { ProjectAccount } from "./project-accounts.js"
 
-type Kind = "github" | "gitlab"
-
-const NAMES: Record<Kind, string> = { github: "GitHub", gitlab: "GitLab" }
-const MAIN_HOST: Record<Kind, string> = { github: "github.com", gitlab: "gitlab.com" }
-
-/** Where a person makes a token on a host, and what it needs. Shown while the token is asked for. */
-export function tokenHelp(kind: Kind, host: string): { url: string; lines: string[] } {
-  if (kind === "gitlab")
-    return {
-      url: `https://${host}/-/user_settings/personal_access_tokens?name=the-board&scopes=api`,
-      lines: ["A token with the api scope (read_api cannot comment)."],
-    }
-  return {
-    url: `https://${host}/settings/personal-access-tokens/new`,
-    lines: ["A fine-grained token with Pull requests (read/write), and Contents, Commit statuses, Checks, Metadata (read)."],
-  }
-}
+export { tokenHelp, usedHere }
 
 /** The row for an account in the list. Short: it has to fit a phone. The marker in front of the row says which account this project uses. */
 export function describeAccount(account: PublicAccount, hostKnown = false) {
   return [hostKnown ? "" : account.host, account.default ? "default" : "", account.pinned ? "pinned" : "", account.source === "env" ? "env" : "", account.refused ? "refused" : ""].filter(Boolean).join(" · ")
-}
-
-/** Which account each host uses in this project: the one pinned here, else the host's default. */
-export function usedHere(accounts: PublicAccount[]): Set<string> {
-  const used = new Set<string>()
-  for (const host of new Set(accounts.map((a) => a.host))) {
-    const onHost = accounts.filter((a) => a.host === host)
-    const chosen = onHost.find((a) => a.pinned) ?? onHost.find((a) => a.default) ?? onHost[0]
-    if (chosen) used.add(chosen.id)
-  }
-  return used
 }
 
 /**
@@ -186,7 +160,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       const picked = await host.dialogs.select<string>({
         title: "Host",
         options: [
-          { title: MAIN_HOST[kind], value: MAIN_HOST[kind] },
+          { title: PLATFORMS[kind].host, value: PLATFORMS[kind].host },
           { title: "Other", value: "" },
         ],
       })
@@ -195,11 +169,11 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       if (!hostName) {
         const typed = await askLine("Host name", "Without https://", "code.corp.com")
         if (!typed) return
-        hostName = typed.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase()
+        hostName = hostOf(typed)
       }
     }
     const importable = await api.importable({ kind, host: hostName }).then((r) => r.available, () => false)
-    const tool = kind === "github" ? "gh" : "glab"
+    const tool = PLATFORMS[kind].tool
     const way = await host.dialogs.select<"import" | "paste" | "open">({
       title: "Sign in",
       options: [
@@ -231,7 +205,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       if (go !== "go") return
     }
     if (way === "open") host.navigation.openUrl(help.url)
-    const token = await askSecret("Token", [`${NAMES[kind]} · ${hostName}`, ...help.lines, ...(way === "open" ? [] : [help.url])])
+    const token = await askSecret("Token", [`${PLATFORMS[kind].name} · ${hostName}`, ...help.lines, ...(way === "open" ? [] : [help.url])])
     if (!token) return
     await addWith(kind, hostName, token)
   }

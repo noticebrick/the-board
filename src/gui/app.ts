@@ -5,6 +5,7 @@ import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
 const PANEL = "board"
@@ -45,6 +46,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const savedTab = Store.Value<string>("tab", "questions")
   // The questions a window has told the human about, shared by all windows so that only one does.
   const told = Store.Value<string[]>("told", [])
+  const notify = Store.Value<boolean>("notify", true)
   const watch = createQuestionWatch(System.Now())
 
   const tab = (): Tab => (TABS.some((item) => item.id === savedTab.Get()) ? (savedTab.Get() as Tab) : "questions")
@@ -138,6 +140,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   // The window in front goes first. The others wait a little longer and find the question claimed, also when the human is looking at it.
   const tell = (feed: Feed, question: Question) => {
+    if (!notify.Get()) return
     task.delay(focused ? 1 : 2.5, () => {
       if (!openQuestions(feed.snapshot()).some((open) => open.id === question.id)) return
       const key = `${feed.server}:${question.id}`
@@ -354,6 +357,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       changed.Fire()
     },
     retry: () => void load(feed),
+    settings: () => Layout.OpenSettings(SETTINGS),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -445,6 +449,26 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       const feed = routedFeed()
       if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible") savedTab.Set("questions")
       Layout.TogglePanel(PANEL)
+    },
+  })
+
+  ctx.AddCommand({
+    id: "settings",
+    title: "Board settings",
+    description: "Git accounts, notifications and task templates",
+    keywords: "account token github gitlab notifications templates",
+    group: "Board",
+    run: () => Layout.OpenSettings(SETTINGS),
+  })
+
+  // Settings are not in a session: they show the project that was on screen last.
+  addSettings(ctx, ui, {
+    notify,
+    feed: () => {
+      const open = routedFeed() ?? shown?.feed
+      if (open) return open
+      const session = Sessions.Open().find((item) => item?.directory)
+      return session ? feedFor(session.serverId, session.directory) : [...feeds.values()][0]
     },
   })
 

@@ -929,9 +929,9 @@ export function Board(props: { host: BoardHost }) {
         else host.toast("No agent is waiting for you")
       },
     },
-    ...(host.projects ? [{ id: "the-board.project", title: "Switch project", bind: "ctrl+p", palette: true, run: () => void chooseProject() }] : []),
-    ...(host.signOut ? [{ id: "the-board.signout", title: "Sign out", bind: "ctrl+o", palette: true, run: () => host.signOut!() }] : []),
-    { id: "the-board.account", title: "Switch account", bind: "ctrl+a", palette: true, run: () => void accountsScreen.switchAccount(account()) },
+    ...(host.projects ? [{ id: "the-board.project", title: "Switch project", bind: "p", palette: true, run: () => void chooseProject() }] : []),
+    ...(host.signOut ? [{ id: "the-board.signout", title: "Sign out", bind: "shift+o", palette: true, run: () => host.signOut!() }] : []),
+    { id: "the-board.account", title: "Switch account", bind: "a", palette: true, run: () => void accountsScreen.switchAccount(account()) },
     { id: "the-board.tab.prs", title: "Show PRs", bind: "1", run: () => void setTab("prs") },
     { id: "the-board.tab.questions", title: "Show questions", bind: "2", run: () => void setTab("questions") },
     { id: "the-board.tab.next", title: "Next tab", bind: "tab", run: flip },
@@ -1231,22 +1231,22 @@ export function Board(props: { host: BoardHost }) {
   const counts = createMemo(() => snapshot().counts ?? countsOf({ entries: snapEntries(), questions: snapQuestions(), tasks: snapTasks(), agents: snapAgents() }))
   const badge = (id: Tab) => (id === "prs" ? counts().prs : id === "questions" ? counts().questions : id === "agents" ? counts().agents : id === "roadmap" ? counts().roadmap : 0)
 
-  // The account this project signs in to its git host with: shown on the project bar, and switched with ctrl+a or by tapping it.
+  // The account this project signs in to its git host with: shown on the project bar, and switched with `a` or by tapping it.
   const account = () => snapshot().account ?? NO_ACCOUNT
 
   // The same tabs at every width, with the same padding: [  1 PRs (3)  ]. On a narrow screen they flow onto a second row as
   // whole tabs, so none is ever torn apart; the key hint, which would wrap, is left out.
   /**
-   * The project bar: the project the board shows and the git account it signs in with, at the right. Tapping the path (or ctrl+p) opens the
-   * project switcher, tapping the account (or ctrl+a) the account switcher. Only for a host that can switch project.
+   * The project bar: the project the board shows and the git account it signs in with, at the right. Tapping the path (or `p`) opens the
+   * project switcher, tapping the account (or `a`) the account switcher. Only for a host that can switch project.
    */
   const ProjectBar = () => {
     // A folder with no git remote has no account of its own; the entry stays, and opens the full list of accounts.
     const accountLabel = () => projectAccountLabel({ directory: host.directory() ?? "", host: account().host, kind: account().kind, login: account().login, state: account().state }) ?? "no git remote"
     // The account sits next to the project, on the left; the two actions (switch project, switch account) and sign-out are at the right.
     // On a narrow screen the hints are left out.
-    const projectHint = () => (narrow() ? "" : "ctrl+p projects")
-    const accountHint = () => (narrow() ? "" : "ctrl+a account")
+    const projectHint = () => (narrow() ? "" : "p projects")
+    const accountHint = () => (narrow() ? "" : "a account")
     // The path keeps its end when it is longer than what the account, the hints and sign-out leave.
     // On a narrow screen the account and sign-out take a second line, so the path keeps the whole first one.
     const room = () =>
@@ -1274,7 +1274,7 @@ export function Board(props: { host: BoardHost }) {
           event.stopPropagation()
           host.signOut!()
         }}>
-          <text fg={theme.text.muted} flexShrink={0}>{narrow() ? "  sign out" : "  ctrl+o sign out"}</text>
+          <text fg={theme.text.muted} flexShrink={0}>{narrow() ? "  sign out" : "  shift+o sign out"}</text>
         </box>
       </Show>
     )
@@ -1342,7 +1342,7 @@ export function Board(props: { host: BoardHost }) {
         current: choice.directory === current,
         aside: asides.get(choice.directory),
       })),
-      footer: [{ title: "accounts", bind: "ctrl+a", value: ACCOUNTS }],
+      footer: [{ title: "accounts", bind: "tab", value: ACCOUNTS }],
     })
     if (picked === ACCOUNTS) return void accountsScreen.switchAccount(account())
     if (!picked || picked === current) return

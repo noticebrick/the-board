@@ -4,6 +4,7 @@
 
 First public release.
 
+- OpenCode Desktop's Settings have a Board page: git accounts (a `gh` or `glab` login, or a pasted token), notifications and task templates.
 - The Roadmap starts with a progress bar whose counts filter the list (`f`). Tasks show their status as an icon, a task with others below
   it shows how many are done and folds (`space`), and completed tasks are folded into one row.
 - The web board can notify you about new questions with browser notifications. Turn them on in the Questions tab (`b`): one
@@ -61,11 +62,11 @@ First public release.
 - The wording follows OpenCode's across the board, not only in the account dialogs: menu items are short and sentence case without articles
   ("Copy title", "Go to session", "Open PR in browser", "Delete task", "Remove account"), toasts have no final period, and palette commands are
   grouped under "Board" instead of each title starting with "Board:" ("Switch project", "Show roadmap", "Close board"). Dialog titles are bold
-  with `esc` at the right, and the project switcher's footer action is lowercase ("accounts  ctrl+a").
+  with `esc` at the right, and the project switcher's footer action is lowercase ("accounts  tab").
 - The account dialogs are laid out like OpenCode's own account list: a title with `esc`, a search box, "Add account" first and the accounts under a
   "Connected accounts" heading (select options take an optional `category`). The account in use has OpenCode's small square in the margin.
   Labels no longer end in "…" ("Add account", "All accounts", "Other"), as OpenCode's do not.
-- The project bar is part of the board in the TUI too: `Project: <path>  ctrl+p projects  Account: <login> ctrl+a account` (two lines on a phone).
+- The project bar is part of the board in the TUI too: `Project: <path>  p projects  Account: <login>  a account` (two lines on a phone).
   The account selector moved there from the tab row. The TUI board keeps its own current project, so you can switch project whatever session
   is shown, and `/board` on the home screen opens the board as a full-screen page (inside a session it is still the side panel).
 - Fixed: `pr_create` opened requests on a fork. Since the move off `gh` it read only the `origin` remote, which in a fork's clone is the fork,
@@ -73,7 +74,7 @@ First public release.
   `origin`, then the rest), names the head `owner:branch` when the branch is only on a fork, says which repository it chose, and takes an
   optional `repo` ("owner/name") to override.
 - Git hosts are used through their APIs, not the `gh` and `glab` CLIs, which are no longer needed. The board has a list of git
-  accounts that a person manages on the board itself (press `ctrl+a`, in the terminal panel and on the web page): add one for GitHub
+  accounts that a person manages on the board itself (press `a`, in the terminal panel and on the web page): add one for GitHub
   or GitLab (`github.com`, GitHub Enterprise or a self-hosted GitLab) by pasting a token into a masked field or importing the
   login of an installed `gh` or `glab`; the host checks the token and says whose it is. Each host has a default account, and
   each project can use another one on a host, so a personal and a work login can share a machine. The screen says which scopes a

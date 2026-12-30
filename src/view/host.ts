@@ -98,8 +98,8 @@ export interface DialogTheme {
 export type ToastVariant = "success" | "warning" | "error" | "info"
 
 /**
- * An action on the footer row of a select dialog, with the key that runs it, like "connect provider  ctrl+a" under OpenCode's model
- * list. Picking it resolves the dialog with its `value`. A binding is written like "ctrl+a": a plain letter would go into the search box.
+ * An action on the footer row of a select dialog, with the key that runs it, like "connect provider" under OpenCode's model
+ * list. Picking it resolves the dialog with its `value`. A binding is a key like "tab": a plain letter would go into the search box.
  */
 export interface SelectFooter<T> {
   title: string
@@ -186,7 +186,7 @@ export interface ProjectChoice {
 }
 
 /**
- * Switching between projects. A host that has it gets a project bar on top of the board: the project's path, `ctrl+p` to switch, and
+ * Switching between projects. A host that has it gets a project bar on top of the board: the project's path, `p` to switch, and
  * the git account the project signs in with. The board shows one project at a time, chosen here and not by the session being viewed.
  */
 export interface BoardProjects {

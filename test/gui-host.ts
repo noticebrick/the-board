@@ -33,7 +33,7 @@ export const fakeUi: any = new Proxy(
 export const walk = (node: Node): Node[] => [node, ...node.children.flatMap(walk)]
 export const words = (node: Node): string =>
   walk(node)
-    .flatMap((item) => [item.text, item.props.text, item.props.source, item.props.placeholder, ...(item.props.items ?? []).flatMap((tab: any) => [tab.label, tab.badge])])
+    .flatMap((item) => [item.text, item.props.text, item.props.source, item.props.placeholder, item.props.title, item.props.description, ...(item.props.items ?? []).flatMap((tab: any) => [tab.label, tab.badge])])
     .filter(Boolean)
     .join("\n")
 export const byKey = (node: Node, key: string) => walk(node).find((item) => item.props.key === key)
@@ -82,15 +82,18 @@ export function fakeServer() {
   const boards = new Map<string, Snapshot>()
   const calls: { method: string; input: any; server?: string; directory?: string }[] = []
   let failure: any
+  /** What a method answers, by its name. */
+  const outputs: Record<string, unknown> = {}
   return {
     boards,
+    outputs,
     calls,
     fail: (reply: any) => (failure = reply),
     async rpc(method: string, input: any, options: { server?: string; directory?: string }) {
       calls.push({ method, input, ...options })
       if (failure) return failure
       const snapshot = boards.get(options.directory ?? "") ?? emptySnapshot
-      if (method !== "sync") return { ok: true, status: 200, text: "", json: { output: {} } }
+      if (method !== "sync") return { ok: true, status: 200, text: "", json: { output: outputs[method] ?? {} } }
       const parts = splitSnapshot(snapshot) as Record<string, unknown>
       const changed: Record<string, unknown> = {}
       for (const name of input.want as Part[]) {
@@ -105,8 +108,8 @@ export function fakeServer() {
 export function fakeHost(server = fakeServer()) {
   const clock = { now: 1_000_000 }
   const timers: { at: number; run: () => unknown; every?: number }[] = []
-  const done = { toasts: [] as any[], notified: [] as any[], opened: [] as any[], panels: [] as any[], urls: [] as string[], copied: [] as string[], menus: [] as any[], confirms: [] as any[] }
-  const reply = { menu: null as string | null, confirm: true }
+  const done = { toasts: [] as any[], notified: [] as any[], opened: [] as any[], panels: [] as any[], urls: [] as string[], copied: [] as string[], menus: [] as any[], confirms: [] as any[], prompts: [] as any[], dialogs: [] as any[], settings: [] as any[] }
+  const reply = { menu: null as string | null, confirm: true, select: null as string | null, prompt: null as string | null }
   const sessions = [{ id: "ses_alma", serverId: "local", directory: "/app" }] as any[]
   let routed: any = sessions[0]
   const events = signal()
@@ -116,15 +119,21 @@ export function fakeHost(server = fakeServer()) {
   const routedChanged = signal()
   const values = new Map<string, any>()
   const servers = [{ key: "local", state: "ready" }] as any[]
-  const added = { panel: undefined as any, titlebar: undefined as any, commands: new Map<string, any>() }
+  const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, commands: new Map<string, any>() }
   const toast = (variant: string) => (title: string, description?: string) => void done.toasts.push({ variant, title, description })
   const services: Record<string, any> = {
     Server: { RpcAsync: (_id: string, method: string, input: any, options: any) => server.rpc(method, input, options), OnEvent: () => events, Connected: connected },
     Servers: { Current: () => "local", List: () => servers, Changed: changedServers },
     Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, RoutedChanged: routedChanged },
     Tabs: { Open: (spec: any) => (done.opened.push(spec), "tab"), Changed: signal() },
-    Layout: { OpenPanel: (id: string, options?: any) => done.panels.push({ id, ...options }), TogglePanel: (id: string) => done.panels.push({ id, toggle: true }), PanelState: () => "closed" },
-    Dialog: { ConfirmAsync: async (spec: any) => (done.confirms.push(spec), reply.confirm) },
+    Layout: { OpenPanel: (id: string, options?: any) => done.panels.push({ id, ...options }), TogglePanel: (id: string) => done.panels.push({ id, toggle: true }), PanelState: () => "closed", OpenSettings: (id?: string) => done.settings.push(id) },
+    Dialog: {
+      ConfirmAsync: async (spec: any) => (done.confirms.push(spec), reply.confirm),
+      SelectAsync: async (spec: any) => (done.prompts.push(spec), reply.select),
+      PromptAsync: async (spec: any) => (done.prompts.push(spec), reply.prompt),
+      Open: (id: string) => done.dialogs.push(id),
+      Close: () => done.dialogs.push(null),
+    },
     Menu: { OpenAsync: async (spec: any) => (done.menus.push(spec), reply.menu) },
     Toast: { Show: (spec: any) => done.toasts.push(spec), Info: toast("default"), Success: toast("success"), Error: toast("error") },
     Notifications: { Notify: (spec: any) => done.notified.push(spec) },
@@ -142,6 +151,8 @@ export function fakeHost(server = fakeServer()) {
     CreateEditor: editor,
     FocusChanged: focus,
     AddPanel: (spec: any) => (added.panel = spec),
+    AddSettingsPage: (spec: any) => (added.settings = spec),
+    AddDialog: (spec: any) => (added.dialog = spec),
     AddCommand: (spec: any) => added.commands.set(spec.id, spec),
     AddTitlebarItem: (spec: any) => ((added.titlebar = spec), { Refresh() {}, Withdraw() {} }),
   }

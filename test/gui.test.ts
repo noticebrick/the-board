@@ -275,7 +275,8 @@ describe("roadmap and PRs", () => {
     const tasks = [task({}), task({ id: "a", title: "Lexer", status: "completed", parent: "t1" }), task({ id: "b", title: "Errors", status: "blocked", parent: "t1", note: "Needs a spec." }), task({ id: "c", title: "Docs", status: "pending" })]
     const host = await open(board({ tasks }), "roadmap")
     const text = words(host.draw())
-    for (const part of ["1 of 4 completed", "25%", "1/2", "Errors", "Alma · Needs a spec.", "1 completed"]) expect(text).toContain(part)
+    for (const part of ["1 of 4 completed", "25%", "1/2", "Errors", "Needs a spec.", "1 completed"]) expect(text).toContain(part)
+    expect(text).not.toContain("Alma · Needs a spec.")
     expect(text).not.toContain("Lexer")
     byKey(host.draw(), "closed:t1")!.props.onPress()
     expect(words(host.draw())).toContain("Lexer")
