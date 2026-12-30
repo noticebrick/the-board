@@ -5,7 +5,7 @@ import { activity, starterName } from "../agents.js"
 import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
-import { findRole, permissionsFor, requireCopy, type AgentRole, type Role } from "../roles.js"
+import { deniesShell, findRole, permissionsFor, requireCopy, type AgentRole, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
@@ -246,6 +246,8 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const role = args.role?.trim() ? findRole(roles.list(), args.role) : undefined
       const review = args.review?.trim() ? await reviewOf(args.review, role, args.directory) : undefined
       const session = await sessionInfo(context.sessionID)
+      // An agent without a role has no limits, so one that has them itself cannot start it.
+      if (!role && (mine || deniesShell(session?.permissions))) throw new Error(`Pass \`role\`. Roles: ${known().map(({ name }) => name).join(", ")}.`)
       const directory = review?.directory ?? (args.directory?.trim() || session?.directory || ctx.location.directory)
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       requireFolder(directory)

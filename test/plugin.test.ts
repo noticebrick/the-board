@@ -446,6 +446,7 @@ describe("an agent with a role", () => {
     // A session it made itself is no subagent, but has its rules.
     const own = w.session("own", { permissions: lead.permissions })
     await expect(board.call("run_queued", own, run)).rejects.toThrow("may not run commands")
+    for (const limited of [lead.sessionID, own]) await expect(board.call("agent_dispatch", limited, { task: "Edit it here" })).rejects.toThrow("Pass `role`. Roles: Coordinator, Worker, Reviewer")
     await expect(board.call("agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
 
     for (let i = 0; i < 5; i++) {
