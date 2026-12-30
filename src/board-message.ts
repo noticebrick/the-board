@@ -1,4 +1,6 @@
 const MAX_CHARS = 140
+/** The longest answer a phone shows next to "The board: ". That line does not wrap, and cannot be opened. */
+const MAX_ANSWER = 30
 
 /** The lines of a message, without those inside its code blocks. */
 function prose(message: string) {
@@ -17,12 +19,13 @@ function prose(message: string) {
 const ANSWERED = /^# Question Answered\n\nYour board_ask question "(.+)" was answered by the human\.\n\n## Answer\n\n(.+)\n\nContinue from here; do not ask again\.$/
 const DISMISSED = /^# Question Dismissed\n\nYour board_ask question "(.+)" was dismissed by the human without an answer\. .+$/
 
-/** The line for a message that is only the answer to a question, when all of it fits there. */
+/** The line for a message that is only the answer to a question, when a phone shows all of the answer. The question may be cut off. */
 function answerLabel(message: string) {
   const answered = ANSWERED.exec(message.trim())
   const dismissed = DISMISSED.exec(message.trim())
-  const text = answered ? `The board: ${answered[1]} Answer: ${answered[2]}` : dismissed ? `The board: ${dismissed[1]} (dismissed)` : undefined
-  return text && text.length <= MAX_CHARS ? text : undefined
+  if (dismissed) return `The board: dismissed "${dismissed[1]}"`
+  // Chinese, Japanese and Korean characters take the room of two.
+  if (answered && answered[2]!.replace(/[^\u0000-\u2fff]/g, "xx").length <= MAX_ANSWER) return `The board: ${answered[2]} (answer to "${answered[1]}")`
 }
 
 /**
