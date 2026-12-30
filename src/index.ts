@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor } from "./guard.js"
+import { RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
 import { reviewHandlers } from "./review-handlers.js"
@@ -65,6 +65,11 @@ import type { GoalDecision, GoalKind } from "./goals.js"
 import { sweepCopies } from "./copy-sweep.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
+import { ActionStore, createActions, type Actions } from "./actions.js"
+import { issueHandlers } from "./issue-handlers.js"
+import { writing } from "./made-with.js"
+import { registerIssueTools } from "./tools/issues.js"
+import type { Editor } from "./tools/context.js"
 
 // The board's rules live in AGENTS.md, the same file an agent reads in the repository. OpenCode
 // loads a project's AGENTS.md by itself, so the context hook below injects ours only when the
@@ -85,6 +90,7 @@ export default Plugin.define({
     const stuckMinutes = () => settings.get().stuckMinutes ?? options.stuckMinutes ?? QUIET_MS / 60_000
     const maxAgents = () => settings.get().maxAgents ?? options.maxAgents ?? MAX_AGENTS
     const reviewRequest = () => (settings.get().reviewRequest ?? (options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest || "")).trim()
+    const madeWith = () => settings.get().madeWith !== false
     const restart = restartControl()
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
@@ -205,11 +211,12 @@ export default Plugin.define({
     const folder = projectID === "global" ? ctx.location.directory : ctx.location.project.canonical
     const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
     const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
+    let actions: Actions | undefined
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
-      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest() }),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), madeWith: madeWith() }),
       saveSettings: async (input) => {
         const change = input as Settings
         settings.save(change)
@@ -241,6 +248,7 @@ export default Plugin.define({
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
+      ...issueHandlers({ actions: () => actions!, forge, roles: () => roles.list(), notify: () => notify() }),
       goals: async () => ({ goals: await goals.views() }),
       startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),
       approveGoal: async (input) => {
@@ -674,6 +682,13 @@ export default Plugin.define({
         }),
       })
     }
+    // An agent working on an issue or pull request that ends its turn without what it was started for is shown as such.
+    const actionStopped = async (stop: Stop) => {
+      await new Promise<void>((resolve) => void setTimeout(resolve, STOP_SETTLE_MS).unref?.())
+      const session = (await ctx.session.get({ sessionID: stop.sessionID }).catch(() => undefined)) as { time?: SessionTimes } | undefined
+      if (session && !turnEnded(session.time)) return
+      await actions?.stopped(stop)
+    }
     void (async () => {
       try {
         const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
@@ -684,11 +699,12 @@ export default Plugin.define({
           void reportStop(stop).catch(() => undefined)
           void recorder.stopped(stop).catch(() => undefined)
           void goalRunner.stopped(stop, (event as { data: { reason?: string } }).data.reason).catch(() => undefined)
+          void actionStopped(stop).catch(() => undefined)
         }
       } catch {}
     })()
 
-    const syncPr = createSyncPr({ store, tasks, notify, forge, ended: recorder.prEnded })
+    const syncPr = createSyncPr({ store, tasks, notify, forge, ended: recorder.prEnded, opened: async (url, task) => actions?.opened(url, task) })
     // Every PR on the board is watched until it is merged or closed (see pr-watchers.ts). What happens to it is delivered
     // through the queue, which merges everything for one session into one prompt.
     const snapshots = new SnapshotStore(ctx.storage, `pr-snapshots/${projectID}`)
@@ -711,6 +727,7 @@ export default Plugin.define({
       }),
       ctx.shell.hook("create.before", (event) => {
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
+        if (rawIssueCommand(event.command)) throw new Error(RAW_ISSUE_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)
         const persons = personsCall(event.command)
         if (persons) throw new Error(persons)
@@ -782,7 +799,35 @@ export default Plugin.define({
       .catch(() => undefined)
 
     const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
-    await ctx.tool.transform((editor) => {
+    actions = createActions({
+      store: new ActionStore(ctx.storage, `actions/${ruleScope}`),
+      services,
+      directory: startsIn,
+      waits: waitsForOthers,
+      record: (item) => activityLog.record(item),
+      holding: () => restart.holding,
+      madeWith,
+    })
+    // What an agent's tool call writes on a git host says what it was made with.
+    const signing = (editor: Editor) =>
+      ({
+        add: (tool: Parameters<Editor["add"]>[0]) =>
+          editor.add({
+            ...tool,
+            execute: (input: unknown, context: { sessionID: string }) =>
+              writing.run(
+                {
+                  on: madeWith,
+                  model: async () => (await sessionInfo(context.sessionID))?.model?.id,
+                  closes: async () => actions?.closes((await services.owner(context.sessionID)).sessionID),
+                },
+                () => (tool as { execute: (input: unknown, context: unknown) => unknown }).execute(input, context),
+              ),
+          } as Parameters<Editor["add"]>[0]),
+      }) as Editor
+    await ctx.tool.transform((given) => {
+      const editor = signing(given)
+      registerIssueTools(editor, services, actions!)
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)
       registerAskTool(editor, services)

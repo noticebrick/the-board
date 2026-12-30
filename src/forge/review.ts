@@ -272,6 +272,12 @@ async function load(context: Context, ref: PrRef): Promise<{ header: Header; fil
   return { header, files: await githubFiles(ref, api) }
 }
 
+/** The changed files of a pull request with their patches, and the commit they belong to. */
+export async function readFiles(context: Context, url: string): Promise<{ head: string; base: string; files: LoadedFile[] }> {
+  const { header, files } = await load(context, parsePr(url))
+  return { head: header.head, base: header.base, files }
+}
+
 export async function readReview(context: Context, url: string): Promise<Review> {
   const ref = parsePr(url)
   const { header, files } = await load(context, ref)

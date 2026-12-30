@@ -3,7 +3,7 @@ import { RULE } from "./agents.js"
 import { starting } from "./rule-engine.js"
 import type { RuleStore } from "./rule-store.js"
 import { promptFor } from "./rules.js"
-import { atWork, startsOf, startWithRole } from "./tools/agents.js"
+import { atWork, launch, startsOf } from "./tools/agents.js"
 import type { Services } from "./tools/context.js"
 
 export type StarterDeps = {
@@ -21,7 +21,7 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles" | "r
 
 /** Starts the agent of a waiting run, taking its turn with every other start of the project (see startsOf). */
 export function ruleStarter(services: Starting, { store, directory, holding, record, now = Date.now }: StarterDeps) {
-  const { projectID, names, roles, dispatches, queue, maxAgents } = services
+  const { projectID, roles, queue, maxAgents } = services
   return (ruleID: string, runID: string) =>
     startsOf(projectID).run(async () => {
       if (holding() || (await atWork(services)).length >= maxAgents()) return "full" as const
@@ -33,8 +33,7 @@ export function ruleStarter(services: Starting, { store, directory, holding, rec
         try {
           const role = roles.list().find((item) => item.id === rule.role && !item.hidden)
           if (!role) throw new Error("The rule's role is deleted or hidden.")
-          const { sessionID, name } = await startWithRole(services, { directory, role })
-          await dispatches.add(sessionID, `${RULE}${rule.name}`, await names.all(), { quiet: true })
+          const { sessionID, name } = await launch(services, { directory, role, by: `${RULE}${rule.name}` })
           queue.deliver({ id: `rule:${projectID}:${run.id}`, projectID, sessionID, text: promptFor(rule, run) })
           await store.settle(ruleID, runID, { status: "started", sessionID, agent: name })
           await record({ at: now(), agent: name, kind: "agent", text: `Started by the rule "${rule.name}": ${run.text}`, session: sessionID })

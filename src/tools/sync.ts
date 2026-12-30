@@ -24,7 +24,8 @@ export function createSyncPr({
   notify,
   forge,
   ended,
-}: Pick<Services, "store" | "tasks" | "notify" | "forge"> & { ended?: (url: string, how: "MERGED" | "CLOSED") => void }) {
+  opened,
+}: Pick<Services, "store" | "tasks" | "notify" | "forge"> & { ended?: (url: string, how: "MERGED" | "CLOSED") => void; opened?: (url: string, task: string) => Promise<void> }) {
   return async (
     url: string,
     sessionID: string,
@@ -58,6 +59,7 @@ export function createSyncPr({
     const { created } = await store.update({ url: ref.url, task: taskId, title: info.title, state, note: opts.note }, sessionID)
     // A task with an open PR is in review. Only when the PR first arrives, so a later "working" of the agent is not undone.
     const moved = created ? await tasks.setStatus(taskId, "in_review", ["working", "verifying", "ready", "pending"]) : undefined
+    if (created) await opened?.(ref.url, taskId)
     notify()
     return {
       info,

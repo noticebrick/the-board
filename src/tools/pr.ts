@@ -62,7 +62,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
         if (opened.auto) lines.push(opened.auto, "")
         if (comment) {
           try {
-            await commentOnPr(forge, url, comment)
+            await commentOnPr(forge, url, comment, true)
             lines.push("Posted the review request on the PR.")
           } catch (error) {
             lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with pr_comment.`)

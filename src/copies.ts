@@ -50,8 +50,8 @@ const sharedGitDir = async (directory: string) => resolve(directory, await git(d
  * A git worktree of the repository `directory` is in, at the commit it is on. With `branch` it gets a new branch to work on;
  * without, it is on no branch, for work nobody keeps. Undefined outside a repository.
  */
-export async function createCopy(input: { directory: string; name: string; branch?: string; under?: string }): Promise<Copy | undefined> {
-  const base = await headOf(input.directory)
+export async function createCopy(input: { directory: string; name: string; branch?: string; under?: string; at?: string }): Promise<Copy | undefined> {
+  const base = input.at ?? (await headOf(input.directory))
   if (!base) return undefined
   // Named after the repository's own folder, also when `directory` is in another worktree of it.
   const shared = await sharedGitDir(input.directory)

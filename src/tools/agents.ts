@@ -59,11 +59,11 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
  * or for a role that only checks a copy without a branch. With `copy` the caller has made the copy and keeps it: the agent starts
  * in `directory`, a folder inside it. `goal` is the goal it works for. The caller sends the first prompt.
  */
-export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string }) {
-  const { directory, role, goal } = input
+export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string }) {
+  const { directory, role, goal, at } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
-  const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
+  const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, at, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
   let sessionID: string | undefined
   try {
     const missing = made !== undefined && (await isDirty(directory))
@@ -90,6 +90,16 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
     if (made) await removeCopy(made, { discard: true, branch: true }).catch(() => undefined)
     throw error
   }
+}
+
+/**
+ * The one way the board starts an agent on its own account, for rules and for actions on issues and pull requests. With `by`
+ * the agent counts against the limit and shows what started it; one a person started from the board does not.
+ */
+export async function launch(services: Starting & Pick<Services, "dispatches">, { by, ...input }: Parameters<typeof startWithRole>[1] & { by?: string }) {
+  const started = await startWithRole(services, input)
+  if (by) await services.dispatches.add(started.sessionID, by, await services.names.all(), { quiet: true })
+  return started
 }
 
 export function registerAgentTools(editor: Editor, services: Services) {

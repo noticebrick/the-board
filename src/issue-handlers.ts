@@ -1,0 +1,82 @@
+import { ACTION_KINDS, HUMAN, KINDS, type ActionKind } from "./action-text.js"
+import type { Actions } from "./actions.js"
+import { NotSignedInError, prInfo, type Context } from "./forge.js"
+import type { Item, On } from "./forge/issues.js"
+import type { Role } from "./roles.js"
+
+const FRESH_MS = 60_000
+
+export type IssueDeps = {
+  actions: () => Actions
+  forge: Context
+  roles: () => Role[]
+  notify: () => void
+  now?: () => number
+}
+
+type Lists = { repo: string; at: number; issues: Item[]; pulls: Item[] }
+
+export function issueHandlers({ actions, forge, roles, notify, now = Date.now }: IssueDeps) {
+  // The lists are read only when the panel asks, and kept a minute: a host limits how often it is asked.
+  let kept: Lists | undefined
+  const forget = () => (kept = undefined)
+  forge.accounts.onChange(forget)
+
+  const lists = async (fresh: boolean) => {
+    if (!fresh && kept && now() - kept.at < FRESH_MS) return kept
+    const repo = await actions().repository()
+    const [issues, pulls] = await Promise.all([repo.list("issue"), repo.list("pr")])
+    return (kept = { repo: repo.name, at: now(), issues, pulls })
+  }
+
+  const rolesFor = () =>
+    ACTION_KINDS.map((kind) => {
+      const usable = roles().filter((role) => !role.hidden && KINDS[kind].access.includes(role.access))
+      return { kind, roles: usable.map((role) => role.name), standard: (usable.find((role) => role.id === KINDS[kind].role) ?? usable[0])?.name }
+    })
+
+  return {
+    actions: async () => ({ ...(await actions().views()), roles: rolesFor() }),
+    hostItems: async (input: unknown) => {
+      try {
+        return await lists((input as { fresh?: boolean }).fresh === true)
+      } catch (error) {
+        return { issues: [], pulls: [], problem: error instanceof Error ? error.message : String(error), ...(error instanceof NotSignedInError ? { signIn: true } : {}) }
+      }
+    },
+    hostItem: async (input: unknown) => {
+      const { on, number } = input as { on: On; number: number }
+      const repo = await actions().repository()
+      const found = await repo.read(on, number)
+      const writer = await repo.canWrite(found)
+      const info = on === "pr" ? await prInfo(forge, found.url).catch(() => undefined) : undefined
+      return { ...found, ...(writer === undefined ? {} : { writer }), ...(info ? { failing: info.checks.failing, conflicts: info.mergeable === "CONFLICTING" } : {}) }
+    },
+    startAction: async (input: unknown) => {
+      const action = await actions().start({ ...(input as { kind: ActionKind; number: number; role?: string; instruction?: string; post?: boolean }), by: HUMAN })
+      return { id: action.id, sessionID: action.sessionID, agent: action.agent }
+    },
+    commentItem: async (input: unknown) => {
+      const { on, number, body } = input as { on: On; number: number; body: string }
+      if (!body.trim()) throw new Error("The comment is empty.")
+      // Typed by a person, so it goes as it is.
+      const url = await (await actions().repository()).comment(on, number, body.trim())
+      notify()
+      return { url }
+    },
+    closeItem: async (input: unknown) => {
+      const { on, number, comment } = input as { on: On; number: number; comment?: string }
+      const repo = await actions().repository()
+      if (comment?.trim()) await repo.comment(on, number, comment.trim())
+      await repo.close(on, number)
+      forget()
+      notify()
+      return {}
+    },
+    resultText: async (input: unknown) => ({ text: await actions().preview((input as { id: string }).id) }),
+    postResult: async (input: unknown) => {
+      const { id, text } = input as { id: string; text?: string }
+      return { url: await actions().post(id, text) }
+    },
+  }
+}

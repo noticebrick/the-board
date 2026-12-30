@@ -1,3 +1,5 @@
+// Listing and viewing stay; what writes goes through the board, and closing is a person's.
+const RAW_ISSUE = /(^|[\s;&|(`\\/])(?:(?:gh|glab|fj)(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*issue|tea(?:\.exe)?[\"']?\s+issues?)\s+(create|new|comment|note|close)(?![\w-])/
 const RAW_PR = /(^|[\s;&|(`\\/])gh(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*pr\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(create|new|comment|review|edit|ready|close|reopen|merge|checks|status|view|lock|unlock|update-branch)\b/
 const RAW_API = /(^|[\s;&|(`\\/])gh(?:\.exe)?[\"']?\s+api\b[\s\S]*(\/pulls?\/|\/pulls\b|addPullRequest|mergePullRequest|enablePullRequestAutoMerge|resolveReviewThread|reviewThreads|pullRequest\()/
 const RAW_MR = /(^|[\s;&|(`\\/])glab(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*mr\s+(create|new|note|update|close|reopen|merge|approve|revoke|rebase|subscribe|unsubscribe|view|todo|delete)\b/
@@ -193,10 +195,14 @@ export const callsGoal = (command: string) => calls(command, GOAL_METHODS, "answ
 
 export const callsComment = (command: string) => calls(command, "commentAgent")
 
+/** Starting work on an issue or pull request from the board, and writing and closing there. */
+export const callsAction = (command: string) => calls(command, "startAction|commentItem|closeItem|postResult")
+
 /** What the human sets for agents, and starts or tells them, on the board. */
 export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent|labelAgent")
 
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests from the board. Use the board_issue_ tools and pr_comment."
 export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use agent_send."
 
 export const PANEL_MESSAGE = "Roles, settings and the panel's agent buttons are the human's, on the board. Use agent_dispatch to start an agent and agent_send to write to one."
@@ -208,6 +214,7 @@ export const personsCall = (command: string) => {
   if (callsMerge(command)) return MERGE_MESSAGE
   if (callsGoal(command)) return GOAL_MESSAGE
   if (callsComment(command)) return COMMENT_MESSAGE
+  if (callsAction(command)) return ACTION_MESSAGE
   if (callsRules(command)) return RULES_MESSAGE
   return callsPanel(command) ? PANEL_MESSAGE : undefined
 }
@@ -215,6 +222,10 @@ export const personsCall = (command: string) => {
 export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
 
 export const RULES_MESSAGE = "Only a person makes, changes and runs the rules that start agents, on the board's settings page. Ask the human with board_ask."
+
+export const rawIssueCommand = (command: string) => RAW_ISSUE.test(executed(command) ?? command)
+
+export const RAW_ISSUE_MESSAGE = "Do not write on issues with gh, glab, tea or fj. Use board_issue_create and board_issue_comment (board_issue_list and board_issue_view read them). Closing an issue is the human's, on the board."
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command
@@ -232,6 +243,7 @@ export function refusalFor(tool: string, input: unknown): string | undefined {
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
   const { command, code } = (input ?? {}) as { command?: unknown; code?: unknown }
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
+  if (typeof command === "string" && rawIssueCommand(command)) return RAW_ISSUE_MESSAGE
   if (typeof command === "string" && readsToken(command)) return TOKEN_MESSAGE
   return [command, code].map((text) => (typeof text === "string" ? personsCall(text) : undefined)).find((message) => message)
 }

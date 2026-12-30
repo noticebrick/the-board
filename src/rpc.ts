@@ -1,6 +1,7 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { changesMethods } from "./changes-rpc.js"
 import { projectsMethods } from "./projects-rpc.js"
+import { issueMethods } from "./issue-rpc.js"
 import { reviewMethods } from "./review-rpc.js"
 import { ruleMethods } from "./rule-rpc.js"
 import { PARTS } from "./sync.js"
@@ -589,13 +590,13 @@ export const TheBoard = Rpc.define({
       input: none,
       output: {
         type: "object",
-        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } },
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" } },
         required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
         additionalProperties: false,
       },
     },
     saveSettings: {
-      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } }, additionalProperties: false },
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" } }, additionalProperties: false },
       output: none,
     },
     // The saved tasks, one list for the whole installation.
@@ -784,6 +785,7 @@ export const TheBoard = Rpc.define({
       output: none,
     },
     ...reviewMethods,
+    ...issueMethods,
     ...changesMethods,
     ...ruleMethods,
     ...projectsMethods,

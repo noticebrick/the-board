@@ -4,6 +4,7 @@ import { createForgeApi, NotSignedInError, type ForgeApi, type Kind } from "./fo
 import { family, NAMES, normalizeInstance, normalizeSshHost } from "./forge/instance.js"
 import { locate } from "./forge/locate.js"
 import { chooseTarget } from "./forge/target.js"
+import { authored, authoredRequest } from "./made-with.js"
 import * as gitea from "./gitea.js"
 import * as github from "./github.js"
 import * as gitlab from "./gitlab.js"
@@ -125,8 +126,10 @@ export const replyToThread = (context: Context, url: string, thread: string, bod
   return onGitlab(ref) ? gitlab.replyToDiscussion(ref, thread, body, resolve, apiOf(context, ref)) : github.replyToThread(thread, body, resolve, apiOf(context, ref))
 }
 
-export const commentOnPr = (context: Context, url: string, body: string) => {
+/** `plain` is for a comment the board makes by itself. */
+export const commentOnPr = async (context: Context, url: string, text: string, plain = false) => {
   const ref = parsePr(url)
+  const body = plain ? text : await authored(text)
   if (onGitea(ref)) return gitea.commentOnPr(ref, body, apiOf(context, ref))
   return onGitlab(ref) ? gitlab.commentOnMr(ref, body, apiOf(context, ref)) : github.commentOnPr(ref, body, apiOf(context, ref))
 }
@@ -137,14 +140,16 @@ export const viewPr = (context: Context, url: string, files: boolean) => {
   return onGitlab(ref) ? gitlab.viewMr(ref, files, apiOf(context, ref)) : github.viewPr(ref, files, apiOf(context, ref))
 }
 
-export const editPr = (context: Context, url: string, input: { title?: string; body?: string }) => {
+export const editPr = async (context: Context, url: string, change: { title?: string; body?: string }) => {
   const ref = parsePr(url)
+  const input = change.body === undefined ? change : { ...change, body: await authoredRequest(change.body) }
   if (onGitea(ref)) return gitea.editPr(ref, input, apiOf(context, ref))
   return onGitlab(ref) ? gitlab.editMr(ref, input, apiOf(context, ref)) : github.editPr(ref, input, apiOf(context, ref))
 }
 
-export const closePr = (context: Context, url: string, comment?: string) => {
+export const closePr = async (context: Context, url: string, text?: string) => {
   const ref = parsePr(url)
+  const comment = text === undefined ? undefined : await authored(text)
   if (onGitea(ref)) return gitea.closePr(ref, comment, apiOf(context, ref))
   return onGitlab(ref) ? gitlab.closeMr(ref, comment, apiOf(context, ref)) : github.closePr(ref, comment, apiOf(context, ref))
 }
@@ -206,14 +211,14 @@ async function remotesOf(cwd: string): Promise<Record<string, string>> {
 }
 
 /** The repository a folder's pull requests go to (see forge/target.ts), with the platform of its host. */
-export async function repoOf(context: Context, cwd: string, gitlabHosts: string[] = []): Promise<{ kind: Kind; host: string; path: string }> {
+export async function repoOf(context: Context, cwd: string, gitlabHosts: string[] = []): Promise<{ kind: Kind; host: string; path: string; remote: string }> {
   const remotes = await remotesOf(cwd)
   const instances = context.accounts.instances()
   const { target } = chooseTarget({ remotes, branch: undefined, place: (url) => locate(url, instances) })
   const at = locate(remotes[target.remote!] ?? "", instances)
   if (at?.ambiguous) throw new Error(`The remote on ${at.host} could belong to ${at.ambiguous.join(" or ")}: set the SSH host of the right account on the board.`)
   const kind = at?.kind ?? staticKind(target.host, gitlabHosts) ?? (await detectHost(target.host, context.fetch)) ?? "github"
-  return { kind, host: target.host, path: target.path }
+  return { kind, host: target.host, path: target.path, remote: target.remote! }
 }
 
 /** The result of opening a request: its address, and what the board chose that the caller should know. */
@@ -221,10 +226,11 @@ export type Opened = { url: string; notes: string[] }
 
 export async function createPr(
   context: Context,
-  input: { title: string; body: string; base?: string; head?: string; draft?: boolean; repo?: string },
+  request: { title: string; body: string; base?: string; head?: string; draft?: boolean; repo?: string },
   cwd: string,
   gitlabHosts: string[] = [],
 ): Promise<Opened> {
+  const input = { ...request, body: await authoredRequest(request.body) }
   const remotes = await remotesOf(cwd)
   // The head is the branch asked for, else the one the folder is on. "owner:branch" names a branch of a fork and is passed through.
   const asked = input.head?.trim()

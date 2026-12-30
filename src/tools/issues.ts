@@ -1,0 +1,128 @@
+import { KINDS, PRIORITIES } from "../action-text.js"
+import { oneLine } from "../activity.js"
+import type { Actions, HandIn } from "../actions.js"
+import { issueRepo } from "../forge/issues.js"
+import { authored } from "../made-with.js"
+import { MAX_BODY, NOTICE, quoted } from "../rules.js"
+import { text, type Editor, type Services } from "./context.js"
+
+const number = { type: "number", description: "Number of the issue." }
+const day = (at: number) => new Date(at).toISOString().slice(0, 10)
+const cut = (value: string) => (value.length > MAX_BODY ? `${value.slice(0, MAX_BODY)}\n(cut)` : value)
+
+export function registerIssueTools(editor: Editor, { ctx, forge, options, sessionInfo, owner }: Services, actions: Actions) {
+  const repository = async (sessionID: string) => issueRepo(forge, (await sessionInfo(sessionID))?.directory ?? ctx.location.directory, options.gitlabHosts)
+
+  editor.add({
+    name: "board_issue_list",
+    options: { codemode: false },
+    description: "List the open issues of this project's repository (GitHub, GitLab, Gitea or Forgejo). Use it instead of `gh issue list`.",
+    input: { type: "object", properties: { label: { type: "string", description: "Only issues with this label." } }, additionalProperties: false },
+    execute: async (input, context) => {
+      const wanted = (input as { label?: string }).label?.trim().toLowerCase()
+      const repo = await repository(context.sessionID)
+      const [issues, views] = await Promise.all([repo.list("issue"), actions.views()])
+      const rows = issues
+        .filter((issue) => !wanted || issue.labels.some((label) => label.toLowerCase() === wanted))
+        .map((issue) => {
+          const busy = views.actions.find((action) => action.url === issue.url && action.state === "working")
+          return `#${issue.number} ${oneLine(issue.title, 200)}${issue.labels.length ? ` [${oneLine(issue.labels.join(", "), 100)}]` : ""} by ${issue.author}, ${day(issue.createdAt)}${busy ? ` (${busy.agent} is ${KINDS[busy.kind].doing} it)` : ""}`
+        })
+      return text(rows.length ? [`Open issues of ${repo.name}. ${NOTICE}`, ...rows].join("\n") : `No open issues${wanted ? " with that label" : ""} on ${repo.name}.`)
+    },
+  })
+
+  editor.add({
+    name: "board_issue_view",
+    options: { codemode: false },
+    description: "Read an issue: its text and comments. Use it instead of `gh issue view`.",
+    input: { type: "object", properties: { number }, required: ["number"], additionalProperties: false },
+    execute: async (input, context) => {
+      const repo = await repository(context.sessionID)
+      const issue = await repo.read("issue", (input as { number: number }).number)
+      return text(
+        [
+          `Issue #${issue.number} (${issue.state}) by ${issue.author}, ${day(issue.createdAt)}`,
+          issue.url,
+          `Labels: ${oneLine(issue.labels.join(", "), 300) || "none"}`,
+          NOTICE,
+          quoted([`Title: ${oneLine(issue.title, 300)}`, "", cut(issue.body.trim()) || "(no text)"].join("\n")),
+          `Comments (${issue.comments.length}):`,
+          ...(issue.comments.length ? [quoted(cut(issue.comments.map((c) => `${c.author}: ${c.body.trim()}`).join("\n\n")))] : []),
+        ].join("\n\n"),
+      )
+    },
+  })
+
+  editor.add({
+    name: "board_issue_comment",
+    options: { codemode: false },
+    description: "Comment on an issue. Use it instead of `gh issue comment`.",
+    input: { type: "object", properties: { number, body: { type: "string", description: "Comment text. Markdown allowed." } }, required: ["number", "body"], additionalProperties: false },
+    execute: async (input, context) => {
+      const args = input as { number: number; body: string }
+      if (!args.body?.trim()) throw new Error("The comment is empty.")
+      const repo = await repository(context.sessionID)
+      return text(`Commented: ${await repo.comment("issue", args.number, await authored(args.body))}`)
+    },
+  })
+
+  editor.add({
+    name: "board_issue_create",
+    options: { codemode: false },
+    description: "Open an issue on this project's repository. Use it instead of `gh issue create`.",
+    input: {
+      type: "object",
+      properties: { title: { type: "string", description: "Issue title, on one line." }, body: { type: "string", description: "Issue text. Markdown allowed." } },
+      required: ["title", "body"],
+      additionalProperties: false,
+    },
+    execute: async (input, context) => {
+      const args = input as { title: string; body: string }
+      if (!args.title?.trim()) throw new Error("The title is empty.")
+      const repo = await repository(context.sessionID)
+      const made = await repo.create(oneLine(args.title, 250), await authored(args.body ?? ""))
+      return text(`Opened issue #${made.number}: ${made.url}`)
+    },
+  })
+
+  const line = { type: "string" }
+  editor.add({
+    name: "board_result",
+    options: { codemode: false },
+    description:
+      "Hand in the result of work the board started you for (a review, an investigation or a fix), once and complete. The board shows it and posts it where asked; a reply alone hands nothing in.",
+    input: {
+      type: "object",
+      properties: {
+        summary: { type: "string", description: "The verdict or result, in Markdown." },
+        checked: { type: "string", description: "What you checked and what you could not." },
+        findings: {
+          type: "array",
+          description: "Problems found. A review always passes it, empty when there are none.",
+          items: {
+            type: "object",
+            properties: {
+              priority: { enum: [...PRIORITIES], description: "P0 crash, data loss, security hole or broken build; P1 urgent; P2 normal; P3 minor." },
+              title: line,
+              body: { type: "string", description: "What happens and how to see it." },
+              fix: { type: "string", description: "Suggested fix." },
+              file: line,
+              line: { type: "number", description: "Line in the new version of the file." },
+            },
+            required: ["priority", "title", "body"],
+            additionalProperties: false,
+          },
+        },
+        fixed: { type: "array", items: line, description: "Ids of earlier findings that are fixed now, such as F1." },
+      },
+      required: ["summary", "checked"],
+      additionalProperties: false,
+    },
+    execute: async (input, context) => {
+      const { sessionID, subagent } = await owner(context.sessionID)
+      if (subagent) throw new Error("A subagent cannot hand in. Return what you found to the agent that started you.")
+      return text(await actions.handIn(sessionID, input as HandIn))
+    },
+  })
+}
