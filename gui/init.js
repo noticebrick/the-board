@@ -1157,16 +1157,18 @@ function createGoals(ctx, ui, host) {
           ui.text("Start goal", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
           ui.text(`A Coordinator plans it in ${fitted(startFolder, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
         ]),
-        ui.col({ w: "full", gap: 6, role: "group", label: "Kind" }, KINDS.map((item) => ui.radio({
-          key: `goal-kind:${item.kind ?? "steps"}`,
-          text: item.name,
-          description: item.does,
-          checked: kind === item.kind,
-          onChange: view.Handler(() => {
-            kind = item.kind;
-            picked.Fire();
-          })
-        }))),
+        ui.col({ w: "full", gap: 6, role: "group", label: "Kind" }, KINDS.map((item) => ui.col({ key: `goal-kind-row:${item.kind ?? "steps"}`, w: "full" }, [
+          ui.radio({
+            key: `goal-kind:${item.kind ?? "steps"}`,
+            text: item.name,
+            checked: kind === item.kind,
+            onChange: view.Handler(() => {
+              kind = item.kind;
+              picked.Fire();
+            })
+          }),
+          ui.row({ w: "full", pl: 24 }, [ui.text(item.does, { size: 13, lineHeight: 18, color: "text-muted", wrap: true, grow: 1, minW: 0 })])
+        ]))),
         ui.field({ key: "goal-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: KINDS.find((item) => item.kind === kind).ask, label: "Goal", onSubmit: view.Handler(() => void submit()) }),
         ui.col({ w: "full", gap: 4 }, [
           ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
