@@ -2,6 +2,7 @@ import { ACTION_KINDS, HUMAN, KINDS, type ActionKind } from "./action-text.js"
 import type { Actions } from "./actions.js"
 import { NotSignedInError, prInfo, type Context } from "./forge.js"
 import type { Item, On } from "./forge/issues.js"
+import { NoRemoteError } from "./forge/target.js"
 import type { Role } from "./roles.js"
 
 const FRESH_MS = 60_000
@@ -41,7 +42,9 @@ export function issueHandlers({ actions, forge, roles, notify, now = Date.now }:
       try {
         return await lists((input as { fresh?: boolean }).fresh === true)
       } catch (error) {
-        return { issues: [], pulls: [], problem: error instanceof Error ? error.message : String(error), ...(error instanceof NotSignedInError ? { signIn: true } : {}) }
+        // The error for a missing remote tells an agent what to pass, which means nothing to a person.
+        const problem = error instanceof NoRemoteError ? "This project has no git remote." : error instanceof Error ? error.message : String(error)
+        return { issues: [], pulls: [], problem, ...(error instanceof NotSignedInError ? { signIn: true } : {}) }
       }
     },
     hostItem: async (input: unknown) => {

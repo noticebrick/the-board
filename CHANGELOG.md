@@ -4,6 +4,14 @@
 
 First public release.
 
+- Issues and pull requests. An **Issues** tab lists the repository's open issues, and the PRs tab the pull requests nobody on
+  the board opened, on GitHub, GitLab, Gitea and Forgejo. Buttons put an agent on them: **Implement**, **Investigate** or
+  **Start goal** on an issue, **Review** or **Fix** on a pull request, and **Comment** and **Close** on both. A result is read
+  on the board and posted when you say so, or at once if you tick it at the start. Agents get `board_issue_list`,
+  `board_issue_view`, `board_issue_comment`, `board_issue_create` and `board_result`. A fine-grained GitHub token also needs
+  Issues (read and write).
+- What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
+  turns off.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.

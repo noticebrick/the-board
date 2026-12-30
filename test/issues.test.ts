@@ -311,6 +311,13 @@ describe("issue tools", () => {
     await w.rpc("closeItem", { on: "issue", number: 1 })
     expect((await w.rpc("hostItems")).issues).toEqual([])
   })
+
+  test("the board says a project has no remote in a person's words", async () => {
+    const w = await world()
+    git(w.root, "remote", "remove", "origin")
+    expect((await w.rpc("hostItems")).problem).toBe("This project has no git remote.")
+    await expect(w.call("board_issue_list", w.session("main"))).rejects.toThrow("add a remote")
+  })
 })
 
 describe("implement", () => {

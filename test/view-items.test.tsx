@@ -77,7 +77,7 @@ async function open({ width = 100, older = false, actions = [] as Action[] } = {
     return settle()
   }
   await settle()
-  return { settle, press, click, said, dispose: () => web!.dispose() }
+  return { settle, press, click, said, dispose: () => (web!.dispose(), screen.renderer.destroy()) }
 }
 
 describe.each([
@@ -128,6 +128,18 @@ test("a finished review is read in the pull request's window and posted after ed
   await screen.click("[ Post ]")
   expect(screen.said("postResult")).toEqual([{ id: "r1", text: "## Review of #7" }])
   screen.dispose()
+})
+
+test("the line on a review wraps inside its list on a phone", async () => {
+  for (const width of [36, 37, 38, 39, 40, 41, 42, 43]) {
+    const screen = await open({ width, actions: [reviewed] })
+    const rows = (await screen.settle()).split("\n").map((row) => row.trimEnd())
+    const top = rows.findIndex((row) => row.includes("Waiting for review"))
+    const list = rows.slice(top + 1, rows.findIndex((row, at) => at > top && row.includes("╰")))
+    expect(list.join(" ")).toContain("Reviewed")
+    expect(list.filter((row) => !row.endsWith("│"))).toEqual([])
+    screen.dispose()
+  }
 })
 
 test("a server without issues has the board as it was", async () => {

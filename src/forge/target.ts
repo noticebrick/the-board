@@ -37,13 +37,15 @@ const ORDER = ["upstream", "github", "origin"]
 /** The remote names in the order they are tried. */
 export const remoteOrder = (names: string[]) => [...ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !ORDER.includes(n)).toSorted()]
 
+export class NoRemoteError extends Error {}
+
 /** `from` is the whole path of the fork the branch is in, when it is not on the target. */
 export function chooseTarget(input: TargetInput): { target: Target; head: { branch: string; owner?: string } | undefined; from?: string; notes: string[] } {
   const read = input.place ?? remotePath
   const place = (remotes: Record<string, string>, name: string) => (remotes[name] !== undefined ? read(remotes[name]) : undefined)
   const names = remoteOrder(Object.keys(input.remotes)).filter((name) => place(input.remotes, name))
   const first = names[0]
-  if (!first) throw new Error(`No git remote of this folder points at a repository (${Object.keys(input.remotes).join(", ") || "it has none"}). Pass the repository's folder as \`directory\`, or add a remote.`)
+  if (!first) throw new NoRemoteError(`No git remote of this folder points at a repository (${Object.keys(input.remotes).join(", ") || "it has none"}). Pass the repository's folder as \`directory\`, or add a remote.`)
   const notes: string[] = []
   let target: Target
   if (input.repo?.trim()) {

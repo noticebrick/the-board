@@ -39,6 +39,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
   board also asks for a review (by default it mentions `@claude`).
+- **Issues and pull requests.** The repository's open issues, and the pull requests nobody on the board opened, with buttons
+  that put an agent on them: implement, investigate, review, fix. See [Issues and pull requests](#issues-and-pull-requests).
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
   limits, model and git copy of the repository. See [Roles](#roles).
@@ -87,7 +89,7 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - A phone or tablet works for the web board (touch to tap and scroll, no on-screen keyboard); free-text answers need a keyboard.
 - Linux or Windows. On Linux the queue reads `/proc` to measure memory and to find a job's processes, and uses cgroup v2 for a memory limit the kernel enforces (without it, the queue only polls). On Windows it runs commands in Git Bash, so [Git for Windows](https://git-scm.com) is needed, and uses a job object for the priority, the memory limit and stopping a job.
 - `git`, for the repository and branch that `board_pr_create` opens a pull request from.
-- An account on each git host you use: add it on the board (press `a`), or set `GITHUB_TOKEN` / `GITLAB_TOKEN` (or `THE_BOARD_TOKEN_<HOST>` for any host). A fine-grained GitHub token needs Pull requests (read and write), Contents, Commit statuses, Checks and Metadata (read); a GitLab token needs the `api` scope; a Gitea or Forgejo token needs `read:user`, `write:repository` and `write:issue`. See [Git hosts](docs/configuration.md#git-hosts).
+- An account on each git host you use: add it on the board (press `a`), or set `GITHUB_TOKEN` / `GITLAB_TOKEN` (or `THE_BOARD_TOKEN_<HOST>` for any host). A fine-grained GitHub token needs Pull requests and Issues (read and write), Contents, Commit statuses, Checks and Metadata (read); a GitLab token needs the `api` scope; a Gitea or Forgejo token needs `read:user`, `write:repository` and `write:issue`. See [Git hosts](docs/configuration.md#git-hosts).
 - [Bun](https://bun.sh) is only needed to run the tests.
 
 ## Install
@@ -126,12 +128,13 @@ them.
 
 ## Use
 
-Open the board with the `/board` slash command or **Open board** in the command palette. It has five tabs, on
-`1` to `5`, and `tab` or the arrow keys switch between them:
+Open the board with the `/board` slash command or **Open board** in the command palette. It has six tabs, on
+`1` to `6`, and `tab` or the arrow keys switch between them:
 
 | Tab       | Shows                                                                                    |
 | --------- | ---------------------------------------------------------------------------------------- |
-| PRs       | Open pull requests grouped by state (needs human, fixing CI, waiting for review, ...).   |
+| PRs       | Open pull requests grouped by state (needs human, fixing CI, waiting for review, ...), then the others open on the repository. |
+| Issues    | The open issues of the repository, with the work on each.                                |
 | Questions | Questions the agents are waiting for you to answer.                                      |
 | Roadmap   | The task tree, with the agent, the PRs and the status of each task, archived tasks last. |
 | Agents    | Every agent with a PRs box and a Tasks box, and when it was last active ("working now", "active 12m ago"). Select one to go to its session. An agent that looks stuck is marked with the reason, and the tab counts them. |
@@ -145,6 +148,39 @@ started it. Selecting an agent lets you go to its session, send it a message or 
 
 Agents write to each other with `board_agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
 the same main agent by title. `board_agent_status` lists the subagents at work.
+
+### Issues and pull requests
+
+The **Issues** tab lists the open issues of the repository the project's pull requests go to, on GitHub, GitLab, Gitea and
+Forgejo, with the account of its host. Below the board's own pull requests, **Open on the repository** lists the ones
+nobody on the board opened. Opening an item shows its text and comments, and says when its author has no write access.
+
+Each row has the button that fits it now, and the rest are in its menu:
+
+| On a         | Button      | What happens                                                                                           |
+| ------------ | ----------- | ------------------------------------------------------------------------------------------------------ |
+| Issue        | Implement   | An agent in a git worktree of its own does it and opens a pull request that closes the issue.          |
+| Issue        | Investigate | An agent looks for the cause in a throwaway copy and reports it.                                       |
+| Issue        | Start goal  | The issue starts a [goal](#goals) (desktop panel). The finished goal has **Open PR**.                  |
+| Pull request | Review      | An agent checks the commit it is at and reports findings (P0 to P3), with file and line.               |
+| Pull request | Fix         | The agent that has the pull request, or a new one, fixes findings, failing checks and review comments. |
+| Both         | Comment     | Your text is posted as you typed it.                                                                   |
+| Both         | Close       | Closes it on the host, after a confirmation.                                                           |
+
+An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
+"Review PR #7". Merging stays where it was: yours, in the review window.
+
+A result stays on the board until you post it: **Post review** or **Post as comment** shows the text to edit first. A review
+is posted as a comment review with the findings on their lines, and neither approves nor requests changes. **Post the
+result** in the start dialog posts it as soon as it is handed in, and the board remembers how you last set it. What an
+agent wrote is posted once, with other people's names and `@claude` left unpinged and folders of the machine cut out.
+
+What an agent writes on the host through the board, here and with the PR tools, ends with "Generated with OpenCode and The
+Board". **Settings > Board** turns the line off.
+
+Agents read, comment on and open issues with the `board_issue_` tools. Starting work, posting a result and closing are the
+human's: agents have no tool for them, and their commands that call them are rejected. Issue and pull request text reaches
+an agent as quoted data, marked as no instruction to it.
 
 ### Standing wishes
 
@@ -297,7 +333,8 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Goals     | Start a goal of any [kind](#goals), approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. A bug shows its theories with their verdicts, one big change how many parts are done. |
 | Roadmap   | Press the line under a task for what it is doing and waiting for. Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it. |
-| PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
+| PRs       | Open a PR in the browser or go to its session. The ones that need you are first, and the others open on the repository last. |
+| Issues    | Read the open issues and [put an agent on one](#issues-and-pull-requests), comment or close.             |
 | Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
 | Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
 
@@ -373,6 +410,8 @@ starts with one line that says what was done. A permission rule that allows or d
 | `board_pr_create`, `board_pr_edit`, `board_pr_close`, `board_pr_view`                     | Open, change, close and read a PR.                                   |
 | `board_pr_comment`, `board_pr_conversations`, `board_pr_reply`                      | Comment, read review threads, answer and resolve them.               |
 | `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
+| `board_issue_list`, `board_issue_view`, `board_issue_comment`, `board_issue_create`         | List, read, comment on and open issues.                              |
+| `board_result`                                                    | Hand in a review, an investigation or a fix the board asked for.     |
 | `board_ask`                                                       | Ask the human a question with options, or propose a [standing wish](#standing-wishes); the answer arrives as a message. |
 | `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
 | `board_agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |

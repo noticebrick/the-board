@@ -30,7 +30,7 @@ export function tokenHelp(kind: Kind, host: string, http = false): { url: string
     }
   return {
     url: `${base}/settings/personal-access-tokens/new`,
-    lines: ["A fine-grained token with Pull requests (read/write), and Contents, Commit statuses, Checks, Metadata (read)."],
+    lines: ["A fine-grained token with Pull requests and Issues (read/write), and Contents, Commit statuses, Checks, Metadata (read)."],
   }
 }
 

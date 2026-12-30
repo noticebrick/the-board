@@ -140,7 +140,7 @@ export function createItems(input: {
   const Status = (props: { url: string }) => (
     <Show when={work(props.url).working[0] ?? work(props.url).latest}>
       {(action: () => Action) => (
-        <box flexDirection="row" flexShrink={0}>
+        <box flexDirection="row" flexShrink={0} maxWidth="100%">
           <text flexShrink={0} fg={tone(action(), work(props.url).findings)}>
             {"● "}
           </text>

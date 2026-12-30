@@ -162,7 +162,7 @@ one, such as `example.com/gitea`.
 
 | Platform | Token                                                                        | Pull request URL                         |
 | -------- | ---------------------------------------------------------------------------- | ---------------------------------------- |
-| GitHub   | Fine-grained: Pull requests (write); Contents, Commit statuses, Checks, Metadata (read) | `/owner/repo/pull/N`                     |
+| GitHub   | Fine-grained: Pull requests, Issues (write); Contents, Commit statuses, Checks, Metadata (read) | `/owner/repo/pull/N`              |
 | GitLab   | `api`                                                                        | `/group/project/-/merge_requests/N`      |
 | Gitea    | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |
 | Forgejo  | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |

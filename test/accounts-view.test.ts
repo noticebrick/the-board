@@ -45,7 +45,7 @@ describe("the help for making a token", () => {
   test("GitHub asks for pull request access and says where to make it, on the host asked about", () => {
     const help = tokenHelp("github", "code.corp.com")
     expect(help.url).toBe("https://code.corp.com/settings/personal-access-tokens/new")
-    expect(help.lines.join(" ")).toContain("Pull requests (read/write)")
+    expect(help.lines.join(" ")).toContain("Pull requests and Issues (read/write)")
   })
   test("GitLab asks for the api scope, because read_api cannot comment", () => {
     const help = tokenHelp("gitlab", "gitlab.example.org")

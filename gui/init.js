@@ -2513,7 +2513,7 @@ function tokenHelp(kind, host, http = false) {
     };
   return {
     url: `${base}/settings/personal-access-tokens/new`,
-    lines: ["A fine-grained token with Pull requests (read/write), and Contents, Commit statuses, Checks, Metadata (read)."]
+    lines: ["A fine-grained token with Pull requests and Issues (read/write), and Contents, Commit statuses, Checks, Metadata (read)."]
   };
 }
 function hostOf(typed, kind) {
