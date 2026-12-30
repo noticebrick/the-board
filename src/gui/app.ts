@@ -413,20 +413,21 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     }
   }
 
-  /** The role a new agent can be given, or none. An older server has no roles, and then nothing is offered. */
-  const roleChoice = async (feed: Feed): Promise<Choice | undefined> => {
-    const roles = await feed
-      .run<{ roles: Role[] }>("roles", {})
-      .then((result) => result.roles.filter((role) => !role.hidden))
-      .catch(() => [])
-    if (!roles.length) return
+  /** The folder a new agent starts in, and the role it can be given. An older server has no roles, and then none is offered. */
+  const roleChoice = async (feed: Feed): Promise<{ folder: string; choice?: Choice }> => {
+    const { roles, folder } = await feed
+      .run<{ roles: Role[]; folder?: string }>("roles", {})
+      .then((result) => ({ roles: result.roles.filter((role) => !role.hidden), folder: result.folder ?? feed.directory }))
+      .catch(() => ({ roles: [], folder: feed.directory }))
+    if (!roles.length) return { folder }
     // A role that runs commands gets a copy of the folder, so the folder is only where it starts.
-    const copied = `It starts from ${feed.directory}, in a session of its own.`
-    return {
+    const copied = `It starts from ${folder}, in a session of its own.`
+    const choice: Choice = {
       label: "Role",
       value: "",
       options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))],
     }
+    return { folder, choice }
   }
 
   const startAgent = async (feed: Feed) => {
@@ -435,7 +436,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       (result) => result.templates.filter((template) => !template.hidden),
       () => [],
     )
-    const choice = await roleChoice(feed)
+    const { folder, choice } = await roleChoice(feed)
     const picked = templates.length
       ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] }))
       : ""
@@ -449,7 +450,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     }
     const text = await compose({
       title: template?.name ?? "Start agent",
-      hint: `It works in ${feed.directory}, in a session of its own.`,
+      hint: `It works in ${folder}, in a session of its own.`,
       placeholder: "What should the agent do?",
       label: "Task",
       initial: template ? fillBlanks(template.task, values) : "",

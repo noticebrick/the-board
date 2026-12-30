@@ -49,6 +49,7 @@ import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
+import { startFolder } from "./copies.js"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
 import { GoalStore } from "./goal-store.js"
@@ -196,6 +197,7 @@ export default Plugin.define({
     // Every folder without git is in the one "global" project, so there a rule belongs to its folder.
     const folder = projectID === "global" ? ctx.location.directory : ctx.location.project.canonical
     const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
+    const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
@@ -220,7 +222,7 @@ export default Plugin.define({
         templates.hide(id, hidden)
         return {}
       },
-      roles: async () => ({ roles: roles.list() }),
+      roles: async () => ({ roles: roles.list(), folder: startsIn() }),
       saveRole: async (input) => ({ id: roles.save(input as RoleInput) }),
       removeRole: async (input) => {
         roles.remove((input as { id: string }).id)
@@ -233,7 +235,7 @@ export default Plugin.define({
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       goals: async () => ({ goals: await goals.views() }),
-      startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: ctx.location.directory }),
+      startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),
       approveGoal: async (input) => {
         await goals.approve((input as { id: string }).id)
         return {}
@@ -341,7 +343,7 @@ export default Plugin.define({
       startAgent: async (input) => {
         const { task, directory, role } = input as { task: string; directory?: string; role?: string }
         if (!task.trim()) throw new Error("The task is empty.")
-        const { sessionID, name } = await startWithRole({ ctx, projectID, names, agentRoles }, { directory: directory?.trim() || ctx.location.directory, role: role ? findRole(roles.list(), role) : undefined })
+        const { sessionID, name } = await startWithRole({ ctx, projectID, names, agentRoles }, { directory: directory?.trim() || startsIn(), role: role ? findRole(roles.list(), role) : undefined })
         await prompt(sessionID, task.trim())
         notify()
         return { sessionID, name }

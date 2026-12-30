@@ -614,7 +614,8 @@ export const TheBoard = Rpc.define({
     // The roles an agent can be started with, one list for the whole installation.
     roles: {
       input: none,
-      output: { type: "object", properties: { roles: { type: "array", items: role } }, required: ["roles"], additionalProperties: false },
+      // `folder` is where an agent started from the panel begins.
+      output: { type: "object", properties: { roles: { type: "array", items: role }, folder: { type: "string" } }, required: ["roles"], additionalProperties: false },
     },
     saveRole: {
       input: {

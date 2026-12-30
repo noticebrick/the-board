@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync } from "node:fs"
+import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
 
 const run = promisify(execFile)
@@ -26,6 +26,14 @@ export type Copy = { directory: string; branch?: string; base: string }
 
 /** Where the copies of a project are kept: outside the project, so that its tools do not find the files twice. */
 export const copiesDir = (project: string) => join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "the-board", "copies", basename(project).replace(/[^\w.-]+/g, "-") || "project")
+
+/** Where work the human starts from `directory` begins: in the project's main folder when `directory` is an agent's copy. */
+export function startFolder(directory: string, main: string) {
+  const copies = dirname(copiesDir(main))
+  if (!existsSync(copies) || !existsSync(directory)) return directory
+  const inside = relative(realpathSync.native(copies), realpathSync.native(directory))
+  return inside && !/^\.\.([\\/]|$)/.test(inside) && !isAbsolute(inside) ? main : directory
+}
 
 /** The commit a folder is on, or undefined where there is no repository with one. */
 export const headOf = (directory: string) =>

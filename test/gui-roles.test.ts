@@ -90,6 +90,12 @@ describe.each(Object.entries(WIDTHS))("roles in the %s panel", (_, width) => {
 })
 
 describe("starting without a role", () => {
+  test("names the folder the server starts agents in", async () => {
+    const { compose, begin } = await panel(WIDTHS.wide, (host) => (host.server.outputs.roles = { roles, folder: "/main" }))
+    await begin()
+    expect(words(compose())).toContain("It works in /main, in a session of its own.")
+  })
+
   test("sends none when none is picked", async () => {
     const { called, begin, send } = await panel(WIDTHS.wide)
     await begin()
