@@ -8,7 +8,7 @@ import { claim, createQuestionWatch, howToTell } from "../src/gui/notify.js"
 import { answerOf, togglePick } from "../src/gui/view.js"
 import { formatAnswer } from "../src/view/answer.js"
 import { STATES } from "../src/states.js"
-import { byKey, fakeHost, fakeServer, fakeUi, question, walk, words } from "./gui-host.js"
+import { byKey, fakeHost, fakeServer, fakeUi, fakeView, question, walk, words } from "./gui-host.js"
 
 const task = (over: object) => ({ id: "t1", title: "Build the parser", status: "working", parent: null, note: "", sessionID: "ses_alma", archived: false, agent: "Alma", createdAt: 1, updatedAt: 1, ...over }) as any
 const entry = (over: object = {}) => ({ url: "https://github.com/a/b/pull/12", pr: 12, task: "t1", title: "feat: parser", state: "fixing_ci", note: "", sessionID: "ses_alma", updatedAt: 1, agent: "Alma", ...over }) as any
@@ -466,7 +466,7 @@ describe("the button and the built bundle", () => {
     expect(host.added.titlebar.show()).toMatchObject({ label: "Board 2", title: "Board, 2 open questions" })
     expect(host.added.panel.tabTitle("ses_alma")).toBe("Board 2")
     host.route(null)
-    expect(host.added.titlebar.show()).toBeNull()
+    expect(host.added.titlebar.show()).toMatchObject({ label: "Board 2" })
   })
 
   test("gui/init.js is what plugin.toml names, and draws the board", async () => {
@@ -495,4 +495,36 @@ test("starts in OpenCode Web, where a plugin hears only its own server", async (
   host.event("/app")
   await host.pass(1000)
   expect(host.server.calls.length).toBeGreaterThan(before)
+})
+
+test("a project whose plugins are still starting shows its board soon after", async () => {
+  const host = fakeHost()
+  host.server.fail({ ok: false, status: 400, text: "RPC is unavailable: the-board" })
+  host.start(setup)
+  await host.pass(1000)
+  expect(host.added.titlebar.show()).toBeNull()
+  host.server.fail(undefined)
+  await host.pass(2000)
+  expect(host.added.titlebar.show()).not.toBeNull()
+})
+
+test("without a session the board opens in a window, which comes back after a dialog opened from it", async () => {
+  const host = fakeHost()
+  host.server.boards.set("/app", { ...emptySnapshot, questions: [question()] })
+  host.start(setup)
+  host.route(null)
+  await host.pass(3000)
+  expect(host.added.titlebar.show().label).toBe("Board 1")
+  host.added.titlebar.run()
+  expect(host.done.dialogs).toEqual(["board-window"])
+  expect(host.done.panels).toEqual([])
+  const node = host.added.dialogs.get("board-window").render(fakeView, {})
+  expect(words(node)).toContain("Which database?")
+  host.ctx.GetService("Dialog").Open("output")
+  host.added.dialogs.get("output").onDismiss()
+  host.ctx.GetService("Dialog").Close()
+  await host.pass(500)
+  expect(host.done.dialogs.at(-1)).toBe("board-window")
+  host.added.titlebar.run()
+  expect(host.done.dialogs.at(-1)).toBeNull()
 })

@@ -118,6 +118,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
   const changedServers = signal()
   const connected = signal()
   const routedChanged = signal()
+  let dialog: string | undefined
   const values = new Map<string, any>()
   const servers = [{ key: "local", state: "ready" }] as any[]
   const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, dialogs: new Map<string, any>(), commands: new Map<string, any>() }
@@ -127,16 +128,19 @@ export function fakeHost(server = fakeServer(), remote = false) {
         if (remote && options?.server === "*") throw new Error("Remote plugin cannot subscribe to events from another server")
         return events
       }, Connected: connected },
+    App: { Route: () => (routed ? { kind: "session", server: routed.serverId, sessionId: routed.id, directory: routed.directory } : { kind: "home" }), RouteChanged: signal() },
     Servers: { Current: () => "local", List: () => servers, Changed: changedServers },
-    Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, RoutedChanged: routedChanged },
+    Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, List: () => sessions, RoutedChanged: routedChanged },
     Tabs: { Open: (spec: any) => (done.opened.push(spec), "tab"), Changed: signal() },
-    Layout: { OpenPanel: (id: string, options?: any) => done.panels.push({ id, ...options }), TogglePanel: (id: string) => done.panels.push({ id, toggle: true }), PanelState: () => "closed", OpenSettings: (id?: string) => done.settings.push(id) },
+    Layout: { OpenPanel: (id: string, options?: any) => done.panels.push({ id, ...options }), TogglePanel: (id: string) => done.panels.push({ id, toggle: true }), PanelState: () => "closed", Narrow: () => false, OpenSettings: (id?: string) => done.settings.push(id) },
     Dialog: {
       ConfirmAsync: async (spec: any) => (done.confirms.push(spec), reply.confirm),
       SelectAsync: async (spec: any) => (done.prompts.push(spec), reply.select),
       PromptAsync: async (spec: any) => (done.prompts.push(spec), reply.prompt),
-      Open: (id: string) => done.dialogs.push(id),
-      Close: () => done.dialogs.push(null),
+      Open: (id: string) => ((dialog = id), done.dialogs.push(id)),
+      Close: () => ((dialog = undefined), done.dialogs.push(null)),
+      IsOpen: (id: string) => dialog === id,
+      AnyOpen: () => dialog !== undefined,
     },
     Menu: { OpenAsync: async (spec: any) => (done.menus.push(spec), reply.menu) },
     Toast: { Show: (spec: any) => done.toasts.push(spec), Info: toast("default"), Success: toast("success"), Error: toast("error") },

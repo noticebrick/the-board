@@ -30,7 +30,7 @@ export function wholePatch(file: Pick<ReviewFile, "path" | "oldPath" | "status">
 }
 
 /** The review window of a PR: its state, checks, changed files and diffs, and the merge, which only a person starts. */
-export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(feed: Feed, entry: Entry): void; browser(url: string): void; merged(feed: Feed): void }) {
+export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(feed: Feed, entry: Entry): void; browser(url: string): void; merged(feed: Feed): void; closed(): void }) {
   const Dialog = ctx.GetService("Dialog")
   const Diff = ctx.GetService("Diff")
   const System = ctx.GetService("System")
@@ -102,6 +102,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
   const close = () => {
     shown = undefined
     Dialog.Close()
+    act.closed()
   }
 
   ctx.AddDialog({
@@ -109,6 +110,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
     size: "x-large",
     onDismiss: () => {
       shown = undefined
+      act.closed()
     },
     render: (view) => {
       changed.Version()

@@ -3,7 +3,7 @@ const COMPOSE = "compose"
 export type Draft = { title: string; hint?: string; placeholder: string; label: string; initial?: string; confirm: string }
 
 /** A dialog that asks for a text of several lines. Resolves with it, or with undefined when it is dismissed or empty. */
-export function createCompose(ctx: WindowContext, ui: UiLibrary) {
+export function createCompose(ctx: WindowContext, ui: UiLibrary, closed: () => void) {
   const Dialog = ctx.GetService("Dialog")
   const text = ctx.CreateEditor()
   let open: { draft: Draft; resolve: (value: string | undefined) => void } | undefined
@@ -11,7 +11,9 @@ export function createCompose(ctx: WindowContext, ui: UiLibrary) {
   const finish = (value: string | undefined) => {
     const current = open
     open = undefined
-    current?.resolve(value?.trim() || undefined)
+    if (!current) return
+    current.resolve(value?.trim() || undefined)
+    closed()
   }
   const send = () => {
     if (!text.Text().trim()) return

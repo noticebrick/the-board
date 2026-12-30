@@ -23,7 +23,7 @@ const statusOf = (log: Omit<JobLog, "text" | "next"> | undefined): { text: strin
 }
 
 /** A command's output in a dialog, followed while the command runs. It stays open when the command ends. */
-export function createOutput(ctx: WindowContext, ui: UiLibrary, act: { cancel(feed: Feed, job: OutputJob): Promise<void>; session(feed: Feed, job: OutputJob): void }) {
+export function createOutput(ctx: WindowContext, ui: UiLibrary, act: { cancel(feed: Feed, job: OutputJob): Promise<void>; session(feed: Feed, job: OutputJob): void; closed(): void }) {
   const Dialog = ctx.GetService("Dialog")
   const System = ctx.GetService("System")
   const changed = ctx.CreateSignal()
@@ -59,6 +59,7 @@ export function createOutput(ctx: WindowContext, ui: UiLibrary, act: { cancel(fe
   const close = () => {
     shown = undefined
     Dialog.Close()
+    act.closed()
   }
 
   ctx.AddDialog({
@@ -66,6 +67,7 @@ export function createOutput(ctx: WindowContext, ui: UiLibrary, act: { cancel(fe
     size: "large",
     onDismiss: () => {
       shown = undefined
+      act.closed()
     },
     render: (view) => {
       changed.Version()

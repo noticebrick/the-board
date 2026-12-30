@@ -167,14 +167,17 @@ var fillBlanks = (task2, values) => task2.replace(BLANK, (whole, name) => Object
 
 // src/gui/compose.ts
 var COMPOSE = "compose";
-function createCompose(ctx, ui) {
+function createCompose(ctx, ui, closed) {
   const Dialog = ctx.GetService("Dialog");
   const text = ctx.CreateEditor();
   let open;
   const finish = (value) => {
     const current = open;
     open = undefined;
-    current?.resolve(value?.trim() || undefined);
+    if (!current)
+      return;
+    current.resolve(value?.trim() || undefined);
+    closed();
   };
   const send = () => {
     if (!text.Text().trim())
@@ -537,12 +540,14 @@ function createOutput(ctx, ui, act) {
   const close = () => {
     shown = undefined;
     Dialog.Close();
+    act.closed();
   };
   ctx.AddDialog({
     id: OUTPUT,
     size: "large",
     onDismiss: () => {
       shown = undefined;
+      act.closed();
     },
     render: (view) => {
       changed.Version();
@@ -697,12 +702,14 @@ function createReview(ctx, ui, act) {
   const close = () => {
     shown = undefined;
     Dialog.Close();
+    act.closed();
   };
   ctx.AddDialog({
     id: REVIEW,
     size: "x-large",
     onDismiss: () => {
       shown = undefined;
+      act.closed();
     },
     render: (view) => {
       changed.Version();
@@ -1797,17 +1804,22 @@ function drawPanel(ui, view, props, feed, state, act) {
 
 // src/gui/app.ts
 var PANEL = "board";
+var WINDOW = "board-window";
+var WINDOW_WIDTH = { wide: 900, narrow: 360 };
 var EVENT = "rpc.the-board.updated";
 var WATCHED = ["questions", "counts"];
 var TICK_MS = 5000;
 var POLL_BUSY_MS = 5000;
 var POLL_QUIET_MS = 14000;
 var RETRY_MS = 15000;
+var FIRST_RETRY_SEC = 1.5;
+var FIRST_RETRIES = 8;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
 var reason4 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
+  const App = ctx.GetService("App");
   const Server = ctx.GetService("Server");
   const Servers = ctx.GetService("Servers");
   const Sessions = ctx.GetService("Sessions");
@@ -1867,11 +1879,20 @@ function setup(ctx, ui) {
     feeds.set(key, feed);
     return feed;
   };
-  const load = (feed) => {
+  const early = new Map;
+  const load = async (feed) => {
     lastLoad.set(feed, System.Now());
     if (isShown(feed))
       extras.load(feed, tab());
-    return feed.refresh(partsFor(feed));
+    await feed.refresh(partsFor(feed));
+    const tries = early.get(feed) ?? 0;
+    if (feed.loadedAt() > 0 || tries >= FIRST_RETRIES)
+      return;
+    early.set(feed, tries + 1);
+    task.delay(FIRST_RETRY_SEC, () => {
+      if (feed.loadedAt() === 0)
+        load(feed);
+    });
   };
   const loadSoon = (feed) => {
     if (waiting.has(feed))
@@ -1886,6 +1907,51 @@ function setup(ctx, ui) {
     const session = Sessions.Routed();
     return session ? feedFor(session.serverId, session.directory) : undefined;
   };
+  const nearFeed = () => {
+    const routed = routedFeed();
+    if (routed)
+      return routed;
+    const route = App.Route();
+    const server = route.server ?? Servers.Current();
+    if (server && route.directory)
+      return feedFor(server, route.directory);
+    if (shown)
+      return shown.feed;
+    const session = [...Sessions.Open(), ...Sessions.List()].find((item) => item?.directory);
+    return session ? feedFor(session.serverId, session.directory) : [...feeds.values()][0];
+  };
+  let windowed = false;
+  const openWindow = () => {
+    windowed = true;
+    Dialog.Open(WINDOW);
+  };
+  const leaveWindow = () => {
+    if (!windowed)
+      return;
+    windowed = false;
+    Dialog.Close();
+  };
+  const back = () => {
+    if (!windowed)
+      return;
+    task.delay(0.1, () => {
+      if (windowed && !Dialog.AnyOpen())
+        Dialog.Open(WINDOW);
+    });
+  };
+  const answered = async (dialog) => {
+    const result = await dialog;
+    back();
+    return result;
+  };
+  const toggle = () => {
+    if (Sessions.Routed())
+      Layout.TogglePanel(PANEL);
+    else if (windowed)
+      leaveWindow();
+    else
+      openWindow();
+  };
   const follow = () => {
     const sessions = [Sessions.Routed(), ...Sessions.Open()];
     for (const session of sessions) {
@@ -1895,12 +1961,16 @@ function setup(ctx, ui) {
       if (feed.loadedAt() === 0 && !lastLoad.has(feed))
         load(feed);
     }
+    const near = nearFeed();
+    if (near && near.loadedAt() === 0 && !lastLoad.has(near))
+      load(near);
     titlebar.Refresh();
   };
   const looking = (id) => focused && tab() === "questions" && !!shown && isShown(shown.feed) && openQuestions(shown.feed.snapshot()).some((question) => question.id === id);
   const reveal = (feed, question) => {
     choose(question.id);
     savedTab.Set("questions");
+    leaveWindow();
     Tabs.Open({ server: feed.server, sessionId: question.sessionID });
     Layout.OpenPanel(PANEL, { sessionId: question.sessionID });
     changed.Fire();
@@ -2000,6 +2070,7 @@ function setup(ctx, ui) {
   const openSession = (feed, sessionID, what) => {
     if (!sessionID)
       return void Toast.Info(`${what} has no session`);
+    leaveWindow();
     if (!Tabs.Open({ server: feed.server, sessionId: sessionID }))
       Toast.Error("Could not open the session");
   };
@@ -2010,12 +2081,12 @@ function setup(ctx, ui) {
   const deleteTask = async (feed, item) => {
     const { subtasks, prs } = deletionScope(feed.snapshot().tasks, feed.snapshot().entries, item.id);
     const also = [subtasks.length ? count(subtasks.length, "subtask") : "", prs.length ? `${count(prs.length, "PR")} on the board` : ""].filter(Boolean).join(" and ");
-    const sure = await Dialog.ConfirmAsync({
+    const sure = await answered(Dialog.ConfirmAsync({
       title: `Delete "${item.title}"?`,
       body: also ? `This also removes ${also}.${prs.length ? " The PRs stay open on their host." : ""}` : "This removes the task from the roadmap.",
       confirmLabel: "Delete task",
       destructive: true
-    });
+    }));
     if (sure)
       await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
   };
@@ -2046,10 +2117,11 @@ function setup(ctx, ui) {
     else if (choice?.startsWith("pr:"))
       review(feed, prs[Number(choice.slice(3))]);
   };
-  const compose = createCompose(ctx, ui);
+  const compose = createCompose(ctx, ui, back);
   const output = createOutput(ctx, ui, {
     cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
-    session: (feed, job) => openSession(feed, job.sessionID, "This command")
+    session: (feed, job) => openSession(feed, job.sessionID, "This command"),
+    closed: back
   });
   const agentMenu = async (feed, agent, anchorKey) => {
     const choice = await Menu.OpenAsync({
@@ -2081,13 +2153,13 @@ function setup(ctx, ui) {
   };
   const startAgent = async (feed) => {
     const templates = await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
-    const picked = templates.length ? await Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] }) : "";
+    const picked = templates.length ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })) : "";
     if (typeof picked !== "string")
       return;
     const template = templates.find((item) => item.id === picked);
     const values = {};
     for (const blank of blanksOf(template?.task ?? "")) {
-      const value = await Dialog.PromptAsync({ title: template.name, body: blank, placeholder: blank, confirmLabel: "Continue" });
+      const value = await answered(Dialog.PromptAsync({ title: template.name, body: blank, placeholder: blank, confirmLabel: "Continue" }));
       if (typeof value !== "string")
         return;
       if (value.trim())
@@ -2114,7 +2186,7 @@ function setup(ctx, ui) {
   const restart = async (feed, action) => {
     if (action === "now") {
       const agents = feed.snapshot().queue.restart?.agents ?? [];
-      const sure = await Dialog.ConfirmAsync({ title: "Restart now?", body: agents.length ? `This cuts off ${agents.join(", ")}.` : "OpenCode restarts at once.", confirmLabel: "Restart now", destructive: true });
+      const sure = await answered(Dialog.ConfirmAsync({ title: "Restart now?", body: agents.length ? `This cuts off ${agents.join(", ")}.` : "OpenCode restarts at once.", confirmLabel: "Restart now", destructive: true }));
       if (!sure)
         return;
     }
@@ -2128,7 +2200,8 @@ function setup(ctx, ui) {
   const review = createReview(ctx, ui, {
     session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
     browser: openUrl,
-    merged: (feed) => void load(feed)
+    merged: (feed) => void load(feed),
+    closed: back
   });
   const openItem = (feed, item, anchorKey) => {
     const { tasks, entries, agents, queue } = feed.snapshot();
@@ -2191,11 +2264,11 @@ function setup(ctx, ui) {
       await load(feed);
     },
     async dismiss(question) {
-      const sure = await Dialog.ConfirmAsync({
+      const sure = await answered(Dialog.ConfirmAsync({
         title: "Dismiss this question?",
         body: `${question.agent ?? "The agent"} is told to decide without you.`,
         confirmLabel: "Dismiss"
-      });
+      }));
       if (sure)
         await send(feed, question, "dismiss", { id: question.id }, "Question dismissed");
     },
@@ -2219,7 +2292,10 @@ function setup(ctx, ui) {
       changed.Fire();
     },
     retry: () => void load(feed),
-    settings: () => Layout.OpenSettings(SETTINGS),
+    settings() {
+      leaveWindow();
+      Layout.OpenSettings(SETTINGS);
+    },
     output: (job) => output(feed, job),
     agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
     startAgent: () => void startAgent(feed),
@@ -2233,6 +2309,37 @@ function setup(ctx, ui) {
     const question = shown && currentQuestion(shown.feed.snapshot(), openQuestion);
     if (key === "Enter" && question && (picked || answer.Text().trim()))
       actionsFor(shown.feed).answer(question);
+  });
+  const drawBoard = (view, props, feed) => {
+    shown = { feed, at: System.Now() };
+    const want = `${feed.server}\x00${feed.directory}\x00${tab()}`;
+    if (asked !== want) {
+      asked = want;
+      task.defer(() => void load(feed));
+    }
+    const mine = heldBy(feed) === held;
+    if (!mine)
+      task.defer(() => {
+        hold();
+        changed.Fire();
+      });
+    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
+    return view.Memo("board", version, () => {
+      const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side };
+      return drawPanel(ui, view, props, feed, state, actionsFor(feed));
+    });
+  };
+  ctx.AddDialog({
+    id: WINDOW,
+    title: "Board",
+    size: "x-large",
+    onDismiss: () => {
+      windowed = false;
+    },
+    render: (view) => {
+      const feed = nearFeed();
+      return feed ? ui.col({ w: "full", h: "full", minH: 0 }, [drawBoard(view, { width: Layout.Narrow() ? WINDOW_WIDTH.narrow : WINDOW_WIDTH.wide }, feed)]) : null;
+    }
   });
   ctx.AddPanel({
     id: PANEL,
@@ -2248,23 +2355,7 @@ function setup(ctx, ui) {
     render: (view, props) => {
       const session = Sessions.Get(props.sessionId);
       const feed = feedFor(session?.serverId ?? Servers.Current() ?? "local", session?.directory ?? props.directory);
-      shown = { feed, at: System.Now() };
-      const want = `${feed.server}\x00${feed.directory}\x00${tab()}`;
-      if (asked !== want) {
-        asked = want;
-        task.defer(() => void load(feed));
-      }
-      const mine = heldBy(feed) === held;
-      if (!mine)
-        task.defer(() => {
-          hold();
-          changed.Fire();
-        });
-      const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
-      return view.Memo("board", version, () => {
-        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side };
-        return drawPanel(ui, view, props, feed, state, actionsFor(feed));
-      });
+      return drawBoard(view, props, feed);
     }
   });
   ctx.AddCommand({
@@ -2274,22 +2365,23 @@ function setup(ctx, ui) {
     keywords: "questions roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
-    requiresSession: true,
-    run: () => Layout.TogglePanel(PANEL)
+    run: toggle
   });
   ctx.AddCommand({
     id: "questions",
     title: "Answer oldest question",
     group: "Board",
-    requiresSession: true,
     run: () => {
-      const feed = routedFeed();
+      const feed = nearFeed();
       const oldest = feed && openQuestions(feed.snapshot())[0];
       if (!oldest)
         return void Toast.Info("No open questions");
       choose(oldest.id);
       savedTab.Set("questions");
-      Layout.OpenPanel(PANEL);
+      if (Sessions.Routed())
+        Layout.OpenPanel(PANEL);
+      else
+        openWindow();
       changed.Fire();
     }
   });
@@ -2297,7 +2389,7 @@ function setup(ctx, ui) {
     id: "board",
     alwaysInTitlebar: true,
     show: () => {
-      const feed = routedFeed();
+      const feed = nearFeed();
       if (!feed || feed.status() === "missing")
         return null;
       const open = openQuestions(feed.snapshot()).length;
@@ -2305,14 +2397,14 @@ function setup(ctx, ui) {
         icon: "checklist",
         label: open ? `Board ${open}` : "Board",
         title: open ? `Board, ${count(open, "open question")}` : "Board",
-        pressed: Layout.PanelState(PANEL) === "visible"
+        pressed: Sessions.Routed() ? Layout.PanelState(PANEL) === "visible" : windowed
       };
     },
     run: () => {
-      const feed = routedFeed();
+      const feed = nearFeed();
       if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible")
         savedTab.Set("questions");
-      Layout.TogglePanel(PANEL);
+      toggle();
     }
   });
   ctx.AddCommand({
@@ -2325,13 +2417,7 @@ function setup(ctx, ui) {
   });
   addSettings(ctx, ui, {
     notify,
-    feed: () => {
-      const open = routedFeed() ?? shown?.feed;
-      if (open)
-        return open;
-      const session = Sessions.Open().find((item) => item?.directory);
-      return session ? feedFor(session.serverId, session.directory) : [...feeds.values()][0];
-    }
+    feed: nearFeed
   });
   const updates = () => {
     try {
@@ -2372,14 +2458,15 @@ function setup(ctx, ui) {
     }
   });
   Sessions.RoutedChanged.Connect(follow);
+  App.RouteChanged.Connect(follow);
   Tabs.Changed.Connect(follow);
   ctx.FocusChanged.Connect((now) => {
     focused = now;
   });
   setInterval(() => {
-    const routed = routedFeed();
-    if (routed && routed.status() !== "ready" && !isShown(routed) && System.Now() - (lastLoad.get(routed) ?? 0) >= RETRY_MS)
-      load(routed);
+    const near = nearFeed();
+    if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS)
+      load(near);
     if (!shown || !isShown(shown.feed))
       return;
     const { feed } = shown;
