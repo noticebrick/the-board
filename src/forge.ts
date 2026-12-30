@@ -38,7 +38,7 @@ export type Context = {
 /** The platform of the account in use on a host, which tells Gitea from Forgejo; else what was asked for. */
 export const kindOf = (context: Context, ref: { kind: Kind; host: string }): Kind => context.accounts.resolve(context.projectID, ref.host, ref.kind)?.kind ?? ref.kind
 
-const apiFor = (context: Context, kind: Kind, host: string): ForgeApi => {
+export const apiFor = (context: Context, kind: Kind, host: string): ForgeApi => {
   // The account is looked up on every request, so one added a moment ago is used at once, and one that was refused is dropped.
   let used: { id: string; token: string; http: boolean } | undefined
   return createForgeApi({
@@ -203,6 +203,17 @@ async function remotesOf(cwd: string): Promise<Record<string, string>> {
     if (url) found[name] = url
   }
   return found
+}
+
+/** The repository a folder's pull requests go to (see forge/target.ts), with the platform of its host. */
+export async function repoOf(context: Context, cwd: string, gitlabHosts: string[] = []): Promise<{ kind: Kind; host: string; path: string }> {
+  const remotes = await remotesOf(cwd)
+  const instances = context.accounts.instances()
+  const { target } = chooseTarget({ remotes, branch: undefined, place: (url) => locate(url, instances) })
+  const at = locate(remotes[target.remote!] ?? "", instances)
+  if (at?.ambiguous) throw new Error(`The remote on ${at.host} could belong to ${at.ambiguous.join(" or ")}: set the SSH host of the right account on the board.`)
+  const kind = at?.kind ?? staticKind(target.host, gitlabHosts) ?? (await detectHost(target.host, context.fetch)) ?? "github"
+  return { kind, host: target.host, path: target.path }
 }
 
 /** The result of opening a request: its address, and what the board chose that the caller should know. */

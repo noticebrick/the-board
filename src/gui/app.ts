@@ -687,6 +687,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   addSettings(ctx, ui, {
     notify,
     feed: nearFeed,
+    session: openSession,
   })
 
   // What keeps the boards current

@@ -24,6 +24,12 @@ export type AgentInfo = {
   stuck?: { kind: "quiet" | "failing"; reason: string; since: number }
 }
 
+/** Before the name of a rule, where the board records who started an agent. */
+export const RULE = "rule:"
+
+/** The name of who started an agent: another agent, or a rule. */
+export const starterName = (names: Record<string, string>, by: string | undefined) => (by?.startsWith(RULE) ? by.slice(RULE.length) : names[by ?? ""])
+
 /** The times OpenCode keeps for a session. `busy` is when the last turn started and `idle` when the last one ended. */
 export type SessionTimes = { updated?: number; busy?: number; idle?: number; archived?: number }
 
@@ -114,7 +120,7 @@ export function buildAgents(input: {
       .toSorted((a, b) => b.updatedAt - a.updatedAt)
       .map((e) => ({ url: e.url, pr: e.pr, title: e.title, state: e.state as string }))
     const role = input.roles?.[sessionID]
-    const startedBy = input.names[input.startedBy?.[sessionID] ?? ""]
+    const startedBy = starterName(input.names, input.startedBy?.[sessionID])
     const recent = lastActive !== null && input.now - lastActive < RECENT_MS
     if (!atWork && !recent && tasks.length === 0 && prs.length === 0) continue
     agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs })

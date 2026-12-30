@@ -7,6 +7,11 @@ import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, r
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
 import { reviewHandlers } from "./review-handlers.js"
+import { ruleSource } from "./forge/events.js"
+import { RuleEngine } from "./rule-engine.js"
+import { ruleHandlers } from "./rule-handlers.js"
+import { ruleStarter } from "./rule-start.js"
+import { RuleStore } from "./rule-store.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -135,10 +140,11 @@ export default Plugin.define({
     // The activity feed and the stuck flags. They are for the human: the recorder sends nothing to an agent.
     let changed = () => {}
     let pokeGoals = () => {}
+    const activityLog = new ActivityLog(ctx.storage, `activity/${projectID}`)
     const recorder = createRecorder({
       flagsMoved: () => pokeGoals(),
       projectID,
-      log: new ActivityLog(ctx.storage, `activity/${projectID}`),
+      log: activityLog,
       read: async () => {
         const [named, allTasks, entries, asked, startedBy] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list(), dispatches.all()])
         const { jobs, recent } = queue.history(projectID)
@@ -185,6 +191,10 @@ export default Plugin.define({
 
     const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
     const templates = templateStore()
+    // Every folder without git is in the one "global" project, so there a rule belongs to its folder.
+    const folder = projectID === "global" ? ctx.location.directory : ctx.location.project.canonical
+    const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
+    const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
@@ -250,6 +260,16 @@ export default Plugin.define({
         await goals.decide(id, step, decision)
         return {}
       },
+      ...ruleHandlers({
+        engine: () => ruleEngine,
+        source: readHost,
+        folder,
+        roles: () => roles.list(),
+        session: sessionInfo,
+        willWake: (sessionID) => queue.willWake(sessionID),
+        asking: async (sessionID) => (await questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending"),
+        reply: (sessionID) => reply(sessionID),
+      }),
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()
@@ -743,6 +763,20 @@ export default Plugin.define({
     // What a restart or a missed event left behind is picked up now.
     goalRunner.poke()
 
+    // Rules start agents on new issues, failing CI and at set times. They are the human's: agents get no tool for them.
+    const ruleBook = new RuleStore(ctx.storage, `rules/${ruleScope}`)
+    const ruleEngine = new RuleEngine(
+      {
+        store: ruleBook,
+        source: readHost,
+        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item) }),
+        standby: () => queue.standby,
+        changed: notify,
+      },
+      ruleScope,
+    )
+    ruleEngine.start()
+
     // The web board, on the port this server already listens on (see web/serve-hook.ts). `web: false` turns it off.
     const boardRoute = options.web === false ? undefined : installBoardRoute({ dir: fileURLToPath(new URL("../web/", import.meta.url)) })
 
@@ -753,6 +787,7 @@ export default Plugin.define({
       clearInterval(sweeper)
       prWatchers.stop()
       goalRunner.dispose()
+      ruleEngine.stop()
       recorder.dispose()
       usage.stop()
       userActive.abort()

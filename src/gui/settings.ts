@@ -5,6 +5,7 @@ import type { Template } from "../templates.js"
 import { hostOf, isPlainHttp, PLAIN_HTTP, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
 import { lacksMethod, type Feed } from "./feed.js"
 import { dots } from "./format.js"
+import { createRuleSettings } from "./rules.js"
 
 export const SETTINGS = "board"
 const TEMPLATE_DIALOG = "template"
@@ -24,8 +25,8 @@ const shorten = (value: string, max = 110) => {
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The Board page in the app's Settings: git accounts, notifications, agent roles and task templates. */
-export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: () => Feed | undefined; notify: { Get(): boolean; Set(on: boolean): void } }) {
+/** The Board page in the app's Settings: git accounts, notifications, agent roles, task templates and rules. */
+export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: () => Feed | undefined; notify: { Get(): boolean; Set(on: boolean): void }; session: (feed: Feed, sessionID: string, agent: string) => void }) {
   const Dialog = ctx.GetService("Dialog")
   const Menu = ctx.GetService("Menu")
   const Toast = ctx.GetService("Toast")
@@ -53,7 +54,17 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   let editing: Template | undefined
   let saving = false
 
+  const rules = createRuleSettings(ctx, ui, {
+    feed: () => from,
+    changed: () => changed.Fire(),
+    version: () => changed.Version(),
+    reload: (feed) => rules.load(feed),
+    open: input.session,
+    roles: () => roles ?? [],
+  })
+
   const load = async (feed: Feed) => {
+    void rules.load(feed)
     try {
       const [first, second, third, fourth] = await Promise.all([
         feed.run<{ accounts: PublicAccount[] }>("accounts", {}),
@@ -351,7 +362,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents, roles and task templates",
+    description: "Git accounts, notifications, agents, roles, task templates and rules",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
@@ -362,6 +373,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
+      { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" },
     ],
     render: () => {
       changed.Version()
@@ -371,6 +383,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
         if (feed !== from) {
           accounts = templates = options = roles = undefined
           rolesFailed = ""
+          rules.reset()
         }
         from = feed
         task.defer(() => void load(feed))
@@ -476,6 +489,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
             ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }),
           ),
         ]),
+        rules.section(feed),
       ])
     },
   })

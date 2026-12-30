@@ -208,8 +208,13 @@ export const personsCall = (command: string) => {
   if (callsMerge(command)) return MERGE_MESSAGE
   if (callsGoal(command)) return GOAL_MESSAGE
   if (callsComment(command)) return COMMENT_MESSAGE
+  if (callsRules(command)) return RULES_MESSAGE
   return callsPanel(command) ? PANEL_MESSAGE : undefined
 }
+
+export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
+
+export const RULES_MESSAGE = "Only a person makes, changes and runs the rules that start agents, on the board's settings page. Ask the human with board_ask."
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command

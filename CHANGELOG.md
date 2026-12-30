@@ -14,6 +14,9 @@ First public release.
 - **View changes** in an agent's menu on the desktop panel shows what it changed, file by file, before there is a pull request.
   Comments on its lines are collected and sent to the agent as one message.
 - A message from the panel to an agent whose copy of the repository has been removed is refused.
+- Rules that start agents on events, on the Board page in Settings: a new issue, CI failing on a branch, or a schedule, on GitHub,
+  GitLab, Gitea and Forgejo. Each rule starts an agent with a role and a task, within `maxAgents` and its own number a day. By
+  default only issues by people with write access start one, and an agent gets issue text as quoted data.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.
