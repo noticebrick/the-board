@@ -181,7 +181,9 @@ export function createActions({ store, services, directory, waits, record, holdi
         const working = await atWork(services)
         if (working.length >= services.maxAgents()) throw new Error(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`)
       }
-      const post = kind === "implement" ? false : (request.post ?? book.post[kind] ?? false)
+      // The remembered choice is the button's: what starts by itself brings its own, and leaves it alone.
+      const button = by === HUMAN
+      const post = kind !== "implement" && (request.post ?? (button ? book.post[kind] : undefined) ?? false)
       const instruction = request.instruction?.trim() || undefined
       const entry = kind === "fix" ? await entryOf(target.url) : undefined
       let owner: { sessionID: string; agent: string } | undefined
@@ -236,7 +238,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       await tasks.assign(taskID, agent.sessionID)
       await store.change((book) => {
         book.actions.push(action)
-        if (request.post !== undefined && kind !== "implement") book.post[kind] = request.post
+        if (button && request.post !== undefined && kind !== "implement") book.post[kind] = request.post
       })
       const brief: Brief = {
         action,
