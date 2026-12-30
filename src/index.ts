@@ -587,9 +587,11 @@ export default Plugin.define({
         resume: true,
       }
       // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
-      // The chat opens the text only of what it takes for a background command; of anything else it shows the description alone.
-      const { label, failed } = describeMessage(message)
-      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: label, metadata: { ...news.metadata, source: "shell", from: "the-board", ...(failed ? { state: "error" } : {}) } })
+      // The chat opens the text only of what it takes for a background command; of anything else it shows the description alone,
+      // which is enough for an answer that fits in it.
+      const { label, failed, whole } = describeMessage(news.text)
+      const look = whole ? {} : { source: "shell", from: "the-board", ...(failed ? { state: "error" } : {}) }
+      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: label, metadata: { ...news.metadata, ...look } })
       else await ctx.session.prompt(news)
       reminder.mark()
     })

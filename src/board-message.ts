@@ -14,11 +14,25 @@ function prose(message: string) {
   return lines
 }
 
+const ANSWERED = /^# Question Answered\n\nYour board_ask question "(.+)" was answered by the human\.\n\n## Answer\n\n(.+)\n\nContinue from here; do not ask again\.$/
+const DISMISSED = /^# Question Dismissed\n\nYour board_ask question "(.+)" was dismissed by the human without an answer\. .+$/
+
+/** The line for a message that is only the answer to a question, when all of it fits there. */
+function answerLabel(message: string) {
+  const answered = ANSWERED.exec(message.trim())
+  const dismissed = DISMISSED.exec(message.trim())
+  const text = answered ? `The board: ${answered[1]} Answer: ${answered[2]}` : dismissed ? `The board: ${dismissed[1]} (dismissed)` : undefined
+  return text && text.length <= MAX_CHARS ? text : undefined
+}
+
 /**
  * What a message of the board is about, for the line the chat shows for it: its headings, and for a command or a question which
- * one it was and how it ended. `failed` when a command in it did not end well.
+ * one it was and how it ended. `failed` when a command in it did not end well, `whole` when
+ * the line says all there is to read.
  */
 export function describeMessage(message: string) {
+  const answer = answerLabel(message)
+  if (answer) return { label: answer, failed: false, whole: true }
   const parts: string[] = []
   let command: string | undefined
   let status = false
@@ -41,5 +55,5 @@ export function describeMessage(message: string) {
     }
   }
   const text = `The board: ${[...new Set(parts)].join(", ") || "message"}`
-  return { label: text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 1)}…` : text, failed }
+  return { label: text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS - 1)}…` : text, failed, whole: false }
 }

@@ -17,9 +17,12 @@ test("names every part of a message that carries several", () => {
   expect(messageLabel(both)).toBe("The board: One: OK after 1s, Message from Alma, Two: CANCELLED after 3s")
 })
 
-test("says which question was answered", () => {
-  const question = { question: "Which database?", answer: "SQLite", status: "answered" }
-  expect(messageLabel(wakeText(question as never))).toBe("The board: Which database? (answered)")
+test("says the answer itself when all of it fits", () => {
+  const text = (answer: string, status = "answered") => wakeText({ question: "Which database?", answer, status } as never)
+  expect(describeMessage(text("SQLite"))).toEqual({ label: "The board: Which database? Answer: SQLite", failed: false, whole: true })
+  expect(describeMessage(text("", "dismissed"))).toEqual({ label: "The board: Which database? (dismissed)", failed: false, whole: true })
+  for (const long of ["x".repeat(200), "SQLite\nbut only for now"]) expect(describeMessage(text(long))).toEqual({ label: "The board: Which database? (answered)", failed: false, whole: false })
+  expect(describeMessage(`${text("SQLite")}\n\n---\n\nOne more thing`).whole).toBe(false)
 })
 
 test("does without a heading, and stays short", () => {
