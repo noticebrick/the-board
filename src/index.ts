@@ -50,6 +50,7 @@ import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { startFolder } from "./copies.js"
+import { messageLabel } from "./board-message.js"
 import { endCut } from "./server-start.js"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
@@ -561,13 +562,16 @@ export default Plugin.define({
         if (!turnEnded(time) || tracker.clear(sessionID) === 0) throw new Error("the session is still in a tool call")
       }
       const reminder = await reminders(sessionID).catch(() => ({ text: undefined, mark: () => {} }))
-      await ctx.session.prompt({
+      const news = {
         sessionID,
         text: reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message,
         metadata: { source: "the-board", kind: "wake" },
-        delivery: "steer",
+        delivery: "steer" as const,
         resume: true,
-      })
+      }
+      // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
+      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: messageLabel(message) })
+      else await ctx.session.prompt(news)
       reminder.mark()
     })
 
