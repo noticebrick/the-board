@@ -505,6 +505,16 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     await load(feed)
   }
 
+  const update = async (feed: Feed) => {
+    try {
+      const { current } = await feed.run<{ current: boolean }>("update", {})
+      if (current) Toast.Success("The board is up to date")
+    } catch (error) {
+      Toast.Error("Could not update the board", reason(error))
+    }
+    await load(feed)
+  }
+
   const review = createReview(ctx, ui, {
     session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
     browser: openUrl,
@@ -600,6 +610,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
+    update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),
     goals: goals.actions(feed),
     projects: {

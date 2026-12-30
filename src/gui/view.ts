@@ -8,6 +8,7 @@ import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
 import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
 import { workLine, workSections } from "../work.js"
+import { updateWords } from "../update-words.js"
 import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
@@ -87,6 +88,8 @@ export type Actions = {
   agentMenu(agent: AgentInfo, place: MenuPlace): void
   startAgent(): void
   restart(action: "idle" | "cancel" | "now"): void
+  /** "Update when idle". */
+  update(): void
   /** Opens what an item of the activity feed is about. */
   item(item: ActivityItem, place: MenuPlace): void
   goals: GoalActions
@@ -684,17 +687,40 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           link("restart-idle", "Restart when idle", "idle"),
         ])
       const names = (label: string, list: string[]) => (list.length ? muted(`${label}: ${list.join(", ")}`) : null)
+      const { target } = hold
+      const heading = hold.phase === "ready" ? "Ready to restart" : target ? (hold.phase === "restarting" ? "Updating the board" : "Waiting to update") : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart"
       return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
-          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
-          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          title(heading, { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
           hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel"),
         ]),
+        target ? muted(`${target.commit} · ${target.title}`) : null,
         names("Agents", hold.agents),
         names("Commands", hold.commands),
         hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
         small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held"),
+      ])
+    }
+    /** A newer version of the board, with "Update when idle", and what the last update came to. */
+    const newVersion = () => {
+      const update = hold?.update
+      // While it waits to update, the restart below says so.
+      if (!update || hold.target) return null
+      const { version, last, blocked } = update
+      const words = version && updateWords(update)
+      if (!words && !last && !blocked) return null
+      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+        ui.col({ ...grown, gap: 2 }, [
+          version ? title("New version of the board") : null,
+          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
+          words ? small(words, { maxLines: 2, color: version!.checks === "failed" ? "status-danger" : "text-muted" }) : null,
+          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
+          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null,
+        ]),
+        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
+        update.wanted ? link("update-cancel", "Cancel", "cancel") : null,
       ])
     }
     return [
@@ -702,6 +728,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
       ]),
+      newVersion(),
       restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section(

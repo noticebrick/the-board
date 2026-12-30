@@ -332,6 +332,7 @@ export function createHttpApi(
     dismiss: (input) => call("dismiss", input),
     archive: (input) => call("archive", input),
     restart: (input) => call("restart", input),
+    update: () => call("update", {}),
     deleteTask: (input) => call("deleteTask", input),
     btw: (input) => call("btw", input),
     jobLog: (input) => call("jobLog", input),

@@ -31,6 +31,8 @@ export interface BoardApi {
   archive(input: { id: string }): Promise<unknown>
   /** "Restart when idle", its cancel, and restarting at once. */
   restart(input: { action: "idle" | "cancel" | "now" }): Promise<unknown>
+  /** "Update when idle". `current`: there was nothing newer. */
+  update(): Promise<{ current: boolean }>
   deleteTask(input: { id: string }): Promise<unknown>
   btw(input: { id: string; text: string }): Promise<unknown>
   /** A command's output from `offset` on, or its last part. `next` is the offset to go on from. */

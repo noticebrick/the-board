@@ -379,6 +379,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
+      { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" },
     ],
@@ -454,6 +455,12 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                 { key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" },
                 ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed!, options!.reviewRequest) }),
               ),
+              options.autoUpdate === undefined
+                ? null
+                : ui.settingsRow(
+                    { key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" },
+                    ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed!, { autoUpdate: !!event.checked }) }),
+                  ),
             ])
           : null,
         roles || rolesFailed

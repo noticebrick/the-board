@@ -194,7 +194,7 @@ export const callsGoal = (command: string) => calls(command, GOAL_METHODS, "answ
 export const callsComment = (command: string) => calls(command, "commentAgent")
 
 /** What the human sets for agents, and starts or tells them, on the board. */
-export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent|labelAgent")
+export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent|labelAgent", "update")
 
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
 export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use board_agent_send."

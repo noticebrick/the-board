@@ -50,7 +50,8 @@ import { addAccount, detectHost, gitOrigin, verifyToken } from "./forge.js"
 import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
-import { isAbsolute } from "node:path"
+import { isAbsolute, join } from "node:path"
+import { updater, withUpdate } from "./update.js"
 import { startFolder } from "./copies.js"
 import { markedName } from "./role-marks.js"
 import { AgentLabelStore } from "./agent-labels.js"
@@ -90,6 +91,13 @@ export default Plugin.define({
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
     const forge = { accounts, projectID }
+    // New versions of the board itself: one look for the whole server, at the clone this plugin runs from.
+    const update = updater({
+      folder: fileURLToPath(new URL("..", import.meta.url)),
+      resultFile: join(queue.options.logDir, "update.json"),
+      auto: () => settings.get().autoUpdate === true,
+      restart,
+    })
     const store = new BoardStore(ctx.storage, `board/${projectID}`)
     const questions = new QuestionStore(ctx.storage, `questions/${projectID}`)
     const tasks = new TaskStore(ctx.storage, `tasks/${projectID}`)
@@ -208,7 +216,7 @@ export default Plugin.define({
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts, detect: detectHost }),
         queue: {
           ...queueSnapshot,
-          restart: restart.state(),
+          restart: withUpdate(restart.state(), update.state()),
           jobs: queueSnapshot.jobs.map((j) => ({ ...j, agent: named[j.sessionID] || null })),
           recent: queueSnapshot.recent.map((r) => ({ ...r, agent: (r.sessionID && named[r.sessionID]) || null })),
         },
@@ -237,15 +245,17 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
-      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest() }),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), autoUpdate: settings.get().autoUpdate === true }),
       saveSettings: async (input) => {
         const change = input as Settings
         settings.save(change)
         if (change.capacity !== undefined) queue.configure({ capacity: change.capacity })
+        if (change.autoUpdate !== undefined) update.poke()
         recorder.poke()
         pokeGoals()
         return {}
       },
+      update: async () => update.whenIdle(),
       templates: async () => ({ templates: templates.list() }),
       saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
       removeTemplate: async (input) => {
@@ -363,7 +373,10 @@ export default Plugin.define({
         const { action } = input as { action: "idle" | "cancel" | "now" }
         if (action === "idle") await restart.whenIdle()
         else if (action === "now") await restart.restartNow()
-        else restart.cancel()
+        else {
+          restart.cancel()
+          update.cancel()
+        }
         notify()
         return {}
       },
@@ -536,6 +549,7 @@ export default Plugin.define({
       names: () => names.all(),
       changed: notify,
     })
+    const leaveUpdate = update.attach({ forge, gitlabHosts: options.gitlabHosts, changed: notify })
     // An account added, removed or refused refreshes every open board of this project.
     const stopAccounts = accounts.onChange(notify)
 
@@ -869,6 +883,7 @@ export default Plugin.define({
       void keepName?.dispose()
       queue.listeners.delete(notify)
       leaveRestart()
+      leaveUpdate()
       stopAccounts()
       detach()
       void registration.dispose()

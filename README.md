@@ -65,6 +65,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   it, or when the same command failed three times in a row. The mark is for you: nothing is sent to the agent.
 - **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
   restarts OpenCode, and then the held work goes on.
+- **Update when idle.** The board shows when its own branch has a newer version, loads it once no agent is in a turn,
+  and goes back if it does not come up. A setting lets it do this by itself.
 - **Desktop panel.** A Board tab in the side panel of OpenCode Desktop, drawn with the app's own controls and theme, with a
   notification for each new question.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
@@ -311,6 +313,21 @@ offers **Cancel** and **Restart now**. Watchers and paused commands are taken up
 | Background service (`opencode service`) on Linux                                 | The board restarts it.                                            |
 | Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run the `service restart` command it shows. |
 | `opencode serve`                                                                 | **Ready to restart**: stop it and start it again.                 |
+
+### Update when idle
+
+A board that runs from a git checkout looks every 30 minutes for a newer commit on the branch the checkout follows. When
+there is one, the queue panel shows it with **Update when idle** (also in the command palette). The board then waits until
+no agent has been in a turn for 20 seconds, pulls, restarts OpenCode and checks that the board answers. If it does not,
+the checkout goes back to the commit it was on, OpenCode restarts again and the panel says why.
+
+**Settings > Board > Update the board by itself** does the same without the button. It is off until you turn it on.
+
+- The pull is a fast-forward of a clean checkout. A folder with local changes or commits of its own is yours to update.
+- A commit whose checks run or failed waits. The checks are read with your account for the host; without one the panel
+  says **Checks not read** and the commit is taken.
+- Updating restarts OpenCode's background service, on Linux and Windows.
+- What happened is kept in `update.json` and `restart.log`, beside the queue's logs.
 
 ### Web
 

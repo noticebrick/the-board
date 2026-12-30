@@ -7,6 +7,9 @@ First public release.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.
+- **Update when idle**: a board that runs from a git checkout shows when its branch has a newer version whose checks passed,
+  pulls it once no agent has been in a turn for 20 seconds, restarts OpenCode on Linux or Windows, and goes back if the
+  board does not answer. **Update the board by itself** in Settings does this without the button, and is off by default.
 - Every tool is named `board_...` (`run_queued` is now `board_run_queued`, `task_update` is `board_task_update`, and so on;
   `board_ask` keeps its name), so the chat shows which calls are the board's. An agent that calls an old name is told the new one, and
   the saved instructions of roles are read with the new names. A permission rule of yours that names a tool needs the new name.

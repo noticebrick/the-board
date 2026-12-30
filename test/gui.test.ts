@@ -355,6 +355,23 @@ describe("agents and queue", () => {
     for (const part of ["Running", "Run the tests", "Finished", "Failed (exit 2) · Alma · light", "3 of 5 slots in use", "12%"]) expect(text).toContain(part)
   })
 
+  test("offers a new version of the board, and says what it waits for", async () => {
+    const version = { commit: "2222222", title: "feat: two", behind: 1, checks: "passed" as const }
+    const queue = (restart: object) => board({ queue: { ...emptySnapshot.queue, restart: { phase: "off", auto: false, agents: [], commands: [], ...restart } as any } })
+    const host = await open(queue({ update: { version, last: { at: 1, text: "Went back to 1111111 from 3333333: no board", failed: true } } }), "queue")
+    host.server.outputs.update = { current: true }
+    for (const part of ["New version of the board", "2222222 · feat: two", "Checks passed", "Went back to 1111111"]) expect(words(host.draw())).toContain(part)
+    byKey(host.draw(), "update-idle")!.props.onPress()
+    await host.pass(100)
+    expect(host.server.calls.some((call) => call.method === "update")).toBe(true)
+    expect(host.done.toasts.at(-1).title).toBe("The board is up to date")
+
+    const waiting = await open(queue({ phase: "waiting", auto: true, agents: ["Alma"], target: { commit: "2222222", title: "feat: two" }, update: { version } }), "queue")
+    const text = words(waiting.draw())
+    for (const part of ["Waiting to update", "Update now", "2222222 · feat: two", "Agents: Alma"]) expect(text).toContain(part)
+    expect(byKey(waiting.draw(), "update-idle")).toBeUndefined()
+  })
+
   test("words and colors", () => {
     expect([age(0, 10_000), age(0, 240_000), age(0, 3 * 3_600_000), age(0, 3 * 86_400_000)]).toEqual(["now", "4m", "3h", "3d"])
     expect(outcome({ exitCode: 0, timedOut: false, cancelled: false, overBudget: false })).toEqual({ ok: true, text: "Done" })

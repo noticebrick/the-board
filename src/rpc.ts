@@ -284,6 +284,24 @@ const restart = {
     commands: { type: "array", items: { type: "string" } },
     how: { type: "string" },
     failed: { type: "string" },
+    target: { type: "object", properties: { commit: { type: "string" }, title: { type: "string" } }, required: ["commit", "title"], additionalProperties: false },
+    // New versions of the board (see update.ts).
+    update: {
+      type: "object",
+      properties: {
+        auto: { const: true },
+        version: {
+          type: "object",
+          properties: { commit: { type: "string" }, title: { type: "string" }, behind: { type: "number" }, checks: { enum: ["passed", "failed", "pending", "unknown"] } },
+          required: ["commit", "title", "behind", "checks"],
+          additionalProperties: false,
+        },
+        wanted: { const: true },
+        blocked: { type: "string" },
+        last: { type: "object", properties: { at: { type: "number" }, text: { type: "string" }, failed: { const: true } }, required: ["at", "text"], additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
   },
   required: ["phase", "auto", "agents", "commands"],
   additionalProperties: false,
@@ -626,14 +644,19 @@ export const TheBoard = Rpc.define({
       input: none,
       output: {
         type: "object",
-        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } },
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, autoUpdate: { type: "boolean" } },
         required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
         additionalProperties: false,
       },
     },
     saveSettings: {
-      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } }, additionalProperties: false },
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, autoUpdate: { type: "boolean" } }, additionalProperties: false },
       output: none,
+    },
+    // "Update when idle" (see update.ts). `current`: there was nothing newer.
+    update: {
+      input: none,
+      output: { type: "object", properties: { current: { type: "boolean" } }, required: ["current"], additionalProperties: false },
     },
     // The saved tasks, one list for the whole installation.
     templates: {

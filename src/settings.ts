@@ -12,6 +12,8 @@ export type Settings = {
   maxAgents?: number
   /** The comment on a new PR. An empty text posts none. */
   reviewRequest?: string
+  /** A new version of the board is loaded by itself once the server is idle. Off unless set. */
+  autoUpdate?: boolean
 }
 
 /** The settings as the board uses them now, with where they come from already worked out. */
@@ -53,6 +55,7 @@ export class SettingsStore {
       ...(valid("stuckMinutes", data.stuckMinutes) ? { stuckMinutes: data.stuckMinutes } : {}),
       ...(valid("maxAgents", data.maxAgents) ? { maxAgents: data.maxAgents } : {}),
       ...(typeof data.reviewRequest === "string" ? { reviewRequest: data.reviewRequest } : {}),
+      ...(typeof data.autoUpdate === "boolean" ? { autoUpdate: data.autoUpdate } : {}),
     }
   }
 
