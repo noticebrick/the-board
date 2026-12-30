@@ -173,16 +173,30 @@ function substituted(body: string): string {
   return (body.match(/\$\([^\n]*\)|`[^`\n]*`/g) ?? []).map((found) => `${found}\n`).join("")
 }
 
-// The board's merge call is a person's. A script can name the method and the address on different lines, so the whole text counts.
-const MERGE_PATH = /the-board(?:[\\/]|%2f)+mergePr\b|\bTheBoard\b[\s\S]*\.mergePr\b/i
+// Some of the board's calls are a person's: merging, and what starts, approves and steers a goal. Answering a question is one
+// of them too, since a goal's plan is approved that way. A script can name the method and the address on different lines, so
+// the whole text counts.
+const GOAL_METHODS = "startGoal|approveGoal|changeGoal|pauseGoal|limitGoal|cancelGoal|decideStep"
 const BOARD_RPC = /rpc(?:[\\/]|%2f)+the-board/i
-const MERGE_NAME = /(?:\b|%2f)mergePr\b/i
-
-export function callsMerge(command: string) {
-  return MERGE_PATH.test(command) || (BOARD_RPC.test(command) && MERGE_NAME.test(command))
+/** `everyday` is a word too common to refuse without the RPC's address or client beside it. */
+const calls = (command: string, methods: string, everyday?: string) => {
+  const all = everyday ? `${methods}|${everyday}` : methods
+  return (
+    new RegExp(`the-board(?:[\\\\/]|%2f)+(?:${methods})\\b|\\bTheBoard\\b[\\s\\S]*\\.(?:${all})\\b`, "i").test(command) ||
+    (BOARD_RPC.test(command) && new RegExp(`(?:\\b|%2f)(?:${all})\\b`, "i").test(command))
+  )
 }
 
+export const callsMerge = (command: string) => calls(command, "mergePr")
+
+export const callsGoal = (command: string) => calls(command, GOAL_METHODS, "answer")
+
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+
+export const GOAL_MESSAGE = "Only a person starts, approves and steers a goal, and answers the board's questions, from the board. Wait for the human: the board tells you what they decided."
+
+/** The message for a command that makes a call only a person makes. */
+export const personsCall = (command: string) => (callsMerge(command) ? MERGE_MESSAGE : callsGoal(command) ? GOAL_MESSAGE : undefined)
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command
@@ -201,8 +215,7 @@ export function refusalFor(tool: string, input: unknown): string | undefined {
   const { command, code } = (input ?? {}) as { command?: unknown; code?: unknown }
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
   if (typeof command === "string" && readsToken(command)) return TOKEN_MESSAGE
-  if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) return MERGE_MESSAGE
-  return undefined
+  return [command, code].map((text) => (typeof text === "string" ? personsCall(text) : undefined)).find((message) => message)
 }
 
 /** OpenCode's own question tool: it holds the turn until it is answered, and the question never shows on the board. */

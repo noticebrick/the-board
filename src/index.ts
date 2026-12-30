@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { MERGE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, callsMerge, rawPrCommand, readsToken, refusalFor } from "./guard.js"
+import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
@@ -43,6 +43,11 @@ import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/pr
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
+import { GoalStore } from "./goal-store.js"
+import { createGoalRunner, type GoalDeps } from "./goal-runner.js"
+import { createGoalCommands } from "./goal-commands.js"
+import { registerGoalTools } from "./tools/goals.js"
+import type { GoalDecision } from "./goals.js"
 import { sweepCopies } from "./copy-sweep.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
@@ -125,9 +130,11 @@ export default Plugin.define({
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
 
-    // The activity feed and the stuck flags. They are for the human: nothing here is sent to an agent.
+    // The activity feed and the stuck flags. They are for the human: the recorder sends nothing to an agent.
     let changed = () => {}
+    let pokeGoals = () => {}
     const recorder = createRecorder({
+      flagsMoved: () => pokeGoals(),
       projectID,
       log: new ActivityLog(ctx.storage, `activity/${projectID}`),
       read: async () => {
@@ -185,6 +192,7 @@ export default Plugin.define({
         settings.save(change)
         if (change.capacity !== undefined) queue.configure({ capacity: change.capacity })
         recorder.poke()
+        pokeGoals()
         return {}
       },
       templates: async () => ({ templates: templates.list() }),
@@ -210,6 +218,36 @@ export default Plugin.define({
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
+      goals: async () => ({ goals: await goals.views() }),
+      startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number }), directory: ctx.location.directory }),
+      approveGoal: async (input) => {
+        await goals.approve((input as { id: string }).id)
+        return {}
+      },
+      changeGoal: async (input) => {
+        const { id, text } = input as { id: string; text: string }
+        await goals.change(id, text)
+        return {}
+      },
+      pauseGoal: async (input) => {
+        const { id, paused } = input as { id: string; paused: boolean }
+        await goals.pause(id, paused)
+        return {}
+      },
+      limitGoal: async (input) => {
+        const { id, budget } = input as { id: string; budget?: number }
+        await goals.limit(id, budget)
+        return {}
+      },
+      cancelGoal: async (input) => {
+        await goals.cancel((input as { id: string }).id)
+        return {}
+      },
+      decideStep: async (input) => {
+        const { id, step, decision } = input as { id: string; step: string; decision: GoalDecision }
+        await goals.decide(id, step, decision)
+        return {}
+      },
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()
@@ -389,6 +427,31 @@ export default Plugin.define({
       recorder.poke()
     }
     queue.listeners.add(notify)
+
+    const goalDeps: GoalDeps = {
+      ctx,
+      projectID,
+      queue,
+      questions,
+      tasks,
+      names,
+      dispatches,
+      roles,
+      agentRoles,
+      maxAgents,
+      sessionInfo,
+      reply,
+      notify,
+      owner: (sessionID) => ownerOf(sessionInfo, sessionID),
+      goals: new GoalStore(ctx.storage, `goals/${projectID}`),
+      spend: async () => (await usage.answer(undefined)).data!.agents,
+      flagged: (sessionID) => !!recorder.mark({ sessionID, name: "", busy: false, running: 0, lastActive: null, tasks: [], prs: [] }).stuck,
+      holding: () => restart.holding,
+      quietMs: () => stuckMinutes() * 60_000,
+    }
+    const goalRunner = createGoalRunner(goalDeps, { tickMs: options.goalTickMs, settleMs: options.goalSettleMs })
+    const goals = createGoalCommands(goalDeps, goalRunner)
+    pokeGoals = goalRunner.poke
     const leaveRestart = restart.attach({
       directory: ctx.location.directory,
       queue,
@@ -425,6 +488,11 @@ export default Plugin.define({
     const deliver = async (id: string) => {
       const question = await questions.get(id)
       if (!question || question.delivered) return
+      // The answer to a goal's question is the board's to act on.
+      if (await goals.answered(question)) {
+        await questions.markDelivered(question.id)
+        return notify()
+      }
       queue.deliverLater({
         id: `question:${question.id}`,
         projectID,
@@ -558,6 +626,7 @@ export default Plugin.define({
           if (!stop) continue
           void reportStop(stop).catch(() => undefined)
           void recorder.stopped(stop).catch(() => undefined)
+          void goalRunner.stopped(stop, (event as { data: { reason?: string } }).data.reason).catch(() => undefined)
         }
       } catch {}
     })()
@@ -586,7 +655,8 @@ export default Plugin.define({
       ctx.shell.hook("create.before", (event) => {
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)
-        if (callsMerge(event.command)) throw new Error(MERGE_MESSAGE)
+        const persons = personsCall(event.command)
+        if (persons) throw new Error(persons)
       }),
     ])
 
@@ -662,7 +732,10 @@ export default Plugin.define({
       registerAgentTools(editor, services)
       registerDispatchTool(editor, services)
       registerStatusTool(editor, services)
+      registerGoalTools(editor, services, goals)
     })
+    // What a restart or a missed event left behind is picked up now.
+    goalRunner.poke()
 
     // The web board, on the port this server already listens on (see web/serve-hook.ts). `web: false` turns it off.
     const boardRoute = options.web === false ? undefined : installBoardRoute({ dir: fileURLToPath(new URL("../web/", import.meta.url)) })
@@ -673,6 +746,7 @@ export default Plugin.define({
       clearTimeout(sweepSoon)
       clearInterval(sweeper)
       prWatchers.stop()
+      goalRunner.dispose()
       recorder.dispose()
       usage.stop()
       userActive.abort()
