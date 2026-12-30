@@ -33,6 +33,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
   limits, model and git copy of the repository. See [Roles](#roles).
+- **Goals.** Give the board a larger piece of work: it has it planned, and once you approve the plan it carries it out step by
+  step, with reviews and a spending limit. See [Goals](#goals).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -137,7 +139,8 @@ is the starter's own) and what it may do:
 
 An agent starts another with a role through `agent_dispatch`, and names the agent whose work a Reviewer checks in
 `review`. A role that may start agents does so without the human asking for each one; an agent with another role starts
-none. Agents started by other agents are limited to `maxAgents` at work at once (3 by default), in the whole project.
+none. Agents started by other agents, and the agents the board starts for goals, share `maxAgents` places (3 by default)
+in the whole project.
 
 Copies are kept under `~/.local/share/opencode/the-board/copies/` (or under `XDG_DATA_HOME`). They hold what is
 committed: uncommitted changes and files git ignores, such as installed packages, are not in them. A folder that is not
@@ -150,6 +153,32 @@ counts as unmerged and stays.
 
 Roles of your own are kept in `~/.local/share/opencode/the-board/roles.json`, so every project of the installation has
 them. A built-in role can be hidden.
+
+### Goals
+
+A goal is a piece of work you describe in your own words, with a spending limit in US dollars if you like.
+
+1. The board starts a Coordinator, which splits the goal into steps: for each, what to do, its role, the steps it waits
+   for and whether it is reviewed.
+2. You approve the plan on the board or in your inbox, or answer with what to change.
+3. Steps that wait for nothing run at the same time, up to `maxAgents`. A Worker works in a git worktree of its own, on
+   the branch `goal-step/<goal>/<step>`. A Reviewer checks its commits, and the board merges the step into the branch
+   `goal/<goal>`, which starts at the commit you had checked out when you approved.
+4. When the steps are done, the Coordinator reports. Merging `goal/<goal>` is yours.
+
+In a folder that is not a git repository, the steps run one at a time in the folder itself.
+
+| What happens                                 | What the board does                                                                                  |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| A review asks for changes                    | The same worker makes them and the same reviewer looks again. After three such reviews you decide.   |
+| An agent stops without handing in its work   | It is reminded once. Then the Coordinator tries the step again, up to twice, before you decide.      |
+| A step conflicts with the goal's branch      | Its worker gets the conflicting files to resolve.                                                    |
+| The spending limit is reached                | The goal pauses: agents at work finish their turn and nothing new starts until you raise the limit.  |
+| You interrupt an agent of a goal             | It is left alone until you continue it.                                                              |
+
+When you decide about a step, you accept its work, give it one more try or stop it. You can also pause a goal, change its
+plan or cancel it. Cancelling interrupts its agents. The board removes worktrees it is done with and keeps those with
+uncommitted changes; the step branches stay. A model without a known price counts as $0 toward the limit.
 
 ### Usage
 
@@ -235,6 +264,9 @@ a watcher's message instead of polling. Set `context: false` to leave them out a
 | `agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
 | `agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |
 | `agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
+| `goal_plan`, `goal_retry`                                         | For the Coordinator of a [goal](#goals): hand in the plan, and try a failed step again. |
+| `goal_report`, `goal_verdict`                                     | For the Worker and the Reviewer of a step: hand in the work or the review.             |
+| `goal_status`, `goal_note`                                        | Show a goal, and save a note for its agents.                                           |
 
 ## How it works
 
