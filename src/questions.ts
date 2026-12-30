@@ -14,6 +14,8 @@ export type Question = {
   question: string
   context: string
   options: Option[]
+  /** Any number of options can be picked. Without it, one. */
+  multiple?: boolean
   status: "pending" | "answered" | "dismissed" | "lost"
   answer: string | null
   askedAt: number

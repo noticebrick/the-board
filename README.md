@@ -38,6 +38,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   so you can tell agents apart on the board.
 - **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to
   that agent, marked with the subagent's title.
+- **Desktop panel.** A Board tab in the side panel of OpenCode Desktop, drawn with the app's own controls and theme, with a
+  notification for each new question.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
   OpenCode server's own port. The web board runs on a WebAssembly build of OpenTUI, vendored in this repository
   ([VENDORED.md](VENDORED.md)), and draws with its own monospace font ([Commit Mono](https://commitmono.com), OFL), so
@@ -83,7 +85,8 @@ To pass options (see [docs/configuration.md](docs/configuration.md)):
 To run it from a checkout, point `plugins` at the directory: `"plugins": ["/path/to/the-board"]`. Installing straight
 from GitHub works too: `opencode plugin add github:LmanTW/the-board`.
 
-One entry loads every part: the server part (tools and hooks), the TUI part and the RPC contract between them.
+One entry loads every part: the server part (tools and hooks), the TUI part, the desktop part and the RPC contract between
+them.
 
 ## Use
 
@@ -100,6 +103,30 @@ Open the board with the `/board` slash command or **Open board** in the command 
 `up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A PR or
 a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a job in the
 queue panel at the bottom goes straight to the session that started it.
+
+### Desktop
+
+OpenCode Desktop 2.7 or later adds a **Board** panel to every session. Open it with the checklist button in the title bar,
+which shows the number of open questions, with `/board`, or with **Toggle board** in the command palette. In a narrow
+window it is under **More**.
+
+The first time, the app asks you to enable the plugin. It asks again after an update, because it ties your approval to
+the plugin's files. **Settings > Extensions > Plugins** has a switch for the panel and a **Reload** button.
+
+| Tab       | What you can do                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. |
+| Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
+| PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
+| Agents    | See who is working on what, and go to an agent's session.                                                |
+| Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
+
+A new question shows a system notification with the agent's name and the question, following the app's notification and
+sound settings. While the app is in front it is a toast instead. Clicking either one opens the question. This works with
+the panel closed, for every project on the servers the app is connected to.
+
+The panel shows the board of the session's project on the session's server. On another server the plugin has to be
+installed there too.
 
 ### Web
 

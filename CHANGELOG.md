@@ -4,6 +4,13 @@
 
 First public release.
 
+- The board is in OpenCode Desktop (2.7 or later): a Board panel in a session's side region with Questions, Roadmap, PRs, Agents and
+  Queue, drawn with the app's own controls and theme. Answer a question from its options or in your own words, ask the agent a side
+  question, dismiss it, open a PR in the browser, go to an agent's session, and archive or delete a task. A title bar button shows the
+  number of open questions, and `/board` and the command palette open the panel. It reads the board of the session's project on the
+  session's server, in pieces as the web board does, and says so when it is loading, empty, disconnected or not on that server.
+- OpenCode Desktop tells you about a new question with a system notification, or a toast while the app is in front, also with the panel
+  closed and for every project on the connected servers. One window tells, once per question; clicking opens the question.
 - Subagents can use the board. Their tasks, PRs, questions and queued commands belong to the main agent that started them, and results,
   answers and PR news go to that agent, marked with the subagent's title. Before, they went to the subagent, which had already ended.
 - An agent can coordinate others. When an agent started with `agent_dispatch` stops, the board sends its last reply to the agent that

@@ -83,6 +83,7 @@ const question = {
         additionalProperties: false,
       },
     },
+    multiple: { type: "boolean" },
     status: { enum: ["pending", "answered", "dismissed", "lost"] },
     answer: { type: ["string", "null"] },
     askedAt: { type: "number" },
