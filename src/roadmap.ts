@@ -99,3 +99,30 @@ export function outline(everything: Task[], toggled: ReadonlySet<string>, filter
   walk("", 0)
   return rows
 }
+
+/** The lines that draw rows of any depth as a tree, one prefix for each row. */
+export const treeLines = (rows: { depth: number }[]): string[] =>
+  rows.map(({ depth }, index) => {
+    const more = (level: number) => {
+      const next = rows.slice(index + 1).find((row) => row.depth <= level)
+      return next?.depth === level
+    }
+    if (depth === 0) return ""
+    return Array.from({ length: depth - 1 }, (_, i) => (more(i + 1) ? "│  " : "   ")).join("") + (more(depth) ? "├─ " : "└─ ")
+  })
+
+/** `toggled` changed so that the task has a row. */
+export function unfoldTo(all: Task[], toggled: ReadonlySet<string>, id: string): ReadonlySet<string> {
+  const byId = new Map(all.filter((task) => !task.archived).map((task) => [task.id, task]))
+  const path: Task[] = []
+  for (let task = byId.get(id); task && !path.includes(task); task = task.parent ? byId.get(task.parent) : undefined) path.unshift(task)
+  const next = new Set(toggled)
+  const flip = (key: string) => void (next.delete(key) || next.add(key))
+  path.forEach((task, index) => {
+    const row = () => outline(all, next).find((item) => item.key === task.id)
+    if (!row()) flip(`closed:${index === 0 ? "" : path[index - 1]!.id}`)
+    const shown = row()
+    if (index < path.length - 1 && shown?.kind === "task" && shown.folded) flip(task.id)
+  })
+  return next
+}

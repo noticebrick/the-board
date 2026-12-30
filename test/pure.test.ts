@@ -6,7 +6,7 @@ import { CommandQueue, loopScript, quote } from "../src/queue.js"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildRoadmap, outline, roadmapParts } from "../src/roadmap.js"
+import { buildRoadmap, outline, roadmapParts, treeLines, unfoldTo } from "../src/roadmap.js"
 import { QuestionStore, wakeText } from "../src/questions.js"
 import { renderTree } from "../src/tools/tasks.js"
 import { reviewRequestProblem, REVIEW_REQUEST } from "../src/tools/watcher.js"
@@ -444,6 +444,17 @@ describe("outline", () => {
     expect(keys(all)).toEqual(["r", "s", "closed:"])
     expect(keys(all, ["closed:"])).toEqual(["r", "s", "closed:", "p"])
     expect(keys(all, ["closed:", "p"])).toEqual(["r", "s", "closed:", "p", "closed:p"])
+  })
+
+  test("a task that is folded away can be unfolded to", () => {
+    const all = [task("p", { status: "completed" }), task("q", { status: "completed", parent: "p" }), task("r"), task("s", { parent: "r" })]
+    expect(keys(all, [...unfoldTo(all, new Set(), "q")])).toContain("q")
+    expect(keys(all, [...unfoldTo(all, new Set(["r"]), "s")])).toContain("s")
+    expect(unfoldTo(all, new Set(), "s").size).toBe(0)
+  })
+
+  test("the tree lines of rows", () => {
+    expect(treeLines([0, 1, 2, 1, 0].map((depth) => ({ depth })))).toEqual(["", "├─ ", "│  └─ ", "└─ ", ""])
   })
 
   test("progress counts every level and leaves cancelled tasks out", () => {

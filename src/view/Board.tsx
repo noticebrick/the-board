@@ -15,9 +15,9 @@ import { errorText as message } from "../refusal.js"
 import type { ProjectChoice } from "./host.js"
 import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
-import { buildRoadmap } from "../roadmap.js"
+import { buildRoadmap, outline, ROADMAP_PARTS, roadmapParts, treeLines, unfoldTo, type OutlineRow } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
-import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task } from "../tasks.js"
+import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task, type TaskTone } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
 import { createTemplates } from "./Templates.js"
@@ -45,6 +45,20 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 
 /** What the project dialog resolves with when its Accounts action is picked. Not a path, so it cannot be a project. */
 const ACCOUNTS = "\0accounts"
+
+/** A task's status as one character, which its color completes. */
+const GLYPHS: Record<Task["status"], string> = {
+  waiting_human: "!",
+  blocked: "✗",
+  in_review: "●",
+  ready: "✓",
+  verifying: "●",
+  working: "●",
+  pending: "○",
+  paused: "○",
+  completed: "✓",
+  cancelled: "✗",
+}
 
 /** What the Questions tab says about notifications, in each state. */
 const NOTIFICATIONS: Record<NotificationState, string> = {
@@ -74,6 +88,9 @@ export function Board(props: { host: BoardHost }) {
   const snapQueue = createMemo(() => snapshot().queue)
   const [tab, setTab] = createSignal<Tab>("prs")
   const [selectedTask, setSelectedTask] = createSignal<string | undefined>()
+  /** The roadmap's rows that were folded or unfolded, by key, and the part of its progress bar it is cut down to. */
+  const [toggled, setToggled] = createSignal<ReadonlySet<string>>(new Set<string>())
+  const [part, setPart] = createSignal<TaskTone | undefined>()
   const [selectedPr, setSelectedPr] = createSignal<string | undefined>()
   const [feed, setFeed] = createSignal<ActivityItem[]>([])
   const [feedLimit, setFeedLimit] = createSignal(100)
@@ -138,6 +155,8 @@ export function Board(props: { host: BoardHost }) {
         // The last board of this project, if the host kept one, is shown at once and replaced when the fresh one arrives.
         setSnapshot(api.cached?.(host.directory()) ?? emptySnapshot)
         setSelectedTask(undefined)
+        setToggled(new Set<string>())
+        setPart(undefined)
         setFeed([])
         resetSpend()
         subscribe()
@@ -212,9 +231,11 @@ export function Board(props: { host: BoardHost }) {
 
   const revealTask = (id: string) => {
     setTab("roadmap")
+    setPart(undefined)
+    setToggled((now) => unfoldTo(snapTasks(), now, id))
     setSelectedTask(id)
     setTimeout(() => {
-      const index = roadmapRows().findIndex((row) => row.task.id === id)
+      const index = roadmapRows().findIndex((row) => row.key === id)
       if (index >= 0) (mainScroll as any)?.scrollTo?.(Math.max(0, roadmapLine(index) - 2))
     }, 50)
   }
@@ -833,7 +854,7 @@ export function Board(props: { host: BoardHost }) {
   const onRoadmap = () => tab() === "roadmap" && !busy() && roadmapRows().length > 0
   const onPrs = () => tab() === "prs" && !busy() && snapEntries().length > 0
   const roadmapIndex = () => {
-    const index = roadmapRows().findIndex((row) => row.task.id === selectedTask())
+    const index = roadmapRows().findIndex((row) => row.key === selectedTask())
     return index === -1 ? 0 : index
   }
   const moveRoadmap = (delta: number) => {
@@ -841,7 +862,7 @@ export function Board(props: { host: BoardHost }) {
     if (rows.length === 0) return
     const next = (roadmapIndex() + delta + rows.length) % rows.length
     setKeyed(true)
-    setSelectedTask(rows[next].task.id)
+    setSelectedTask(rows[next].key)
     const scroll = mainScroll as any
     const top = scroll?.scrollTop ?? 0
     const height = scroll?.viewport?.height ?? 10
@@ -852,13 +873,35 @@ export function Board(props: { host: BoardHost }) {
   const startsArchive = (rows: { archived: boolean }[], i: number) => rows[i].archived && !rows[i - 1]?.archived
   const roadmapLine = (index: number) => {
     const rows = roadmapRows()
-    let line = 0
+    let line = (roadmapHeader as any)?.height ?? 0
     for (let i = 0; i <= index && i < rows.length; i++) {
+      const row = rows[i]
       if (startsArchive(rows, i)) line += i === 0 ? 2 : 3
-      else if (rows[i].depth === 0 && i > 0) line += 1
-      if (i < index) line += narrow() && spend()?.tasks[rows[i].task.id] ? 2 : 1
+      else if (startsGroup(rows, i)) line += 1
+      if (i < index) line += narrow() && row.kind === "task" && spend()?.tasks[row.task.id] ? 2 : 1
     }
     return line
+  }
+  let roadmapHeader: unknown
+  /** An empty line sets a task with others below it apart, and what follows them. */
+  const startsGroup = (rows: RoadmapLine[], i: number) => {
+    const row = rows[i]
+    return i > 0 && row.depth === 0 && !startsArchive(rows, i) && (rows[i - 1].depth > 0 || (row.kind === "task" && !!row.progress && !row.folded))
+  }
+  const fold = (key: string) =>
+    setToggled((now) => {
+      const next = new Set(now)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
+  /** Folds or unfolds the selected row, when it is one that folds. */
+  const foldSelected = () => {
+    const row = roadmapRows()[roadmapIndex()]
+    if (row && row.folded !== undefined) fold(row.key)
+  }
+  const nextPart = () => {
+    const tones = [undefined, ...roadmapParts(snapTasks()).map((item) => item.tone)]
+    setPart(tones[(tones.indexOf(shownPart()) + 1) % tones.length])
   }
   const prList = () => groups().flatMap((group) => group.entries)
   const prIndex = () => {
@@ -927,9 +970,12 @@ export function Board(props: { host: BoardHost }) {
       enabled: onRoadmap,
       run: () => {
         const row = roadmapRows()[roadmapIndex()]
-        if (row) void pickTask(row.task)
+        if (row?.kind === "closed") fold(row.key)
+        else if (row) void pickTask(row.task)
       },
     },
+    { id: "the-board.roadmap.fold", title: "Fold or unfold task", bind: "space", hidden: true, enabled: onRoadmap, run: () => foldSelected() },
+    { id: "the-board.roadmap.filter", title: "Show next kind of task", bind: "f", palette: true, enabled: onRoadmap, run: nextPart },
     { id: "the-board.question.up", title: "Previous question", bind: "up", hidden: true, enabled: onQuestions, run: () => void moveSelection(-1) },
     { id: "the-board.question.down", title: "Next question", bind: "down", hidden: true, enabled: onQuestions, run: () => void moveSelection(1) },
     {
@@ -954,7 +1000,18 @@ export function Board(props: { host: BoardHost }) {
       .map((state) => ({ state, entries: snapEntries().filter((e) => e.state === state.id) }))
       .filter((g) => g.entries.length > 0),
   )
-  const roadmapRows = createMemo(() => buildRoadmap(snapTasks()))
+  type RoadmapLine = OutlineRow & { prefix: string; archived: boolean }
+  /** The chosen part, while it still has tasks. */
+  const shownPart = createMemo(() => (roadmapParts(snapTasks()).some((item) => item.tone === part()) ? part() : undefined))
+  const roadmapRows = createMemo((): RoadmapLine[] => {
+    const rows = outline(snapTasks(), toggled(), shownPart())
+    const lines = treeLines(rows)
+    const archived = shownPart() ? [] : buildRoadmap(snapTasks()).filter((row) => row.archived)
+    return [
+      ...rows.map((row, index) => ({ ...row, prefix: lines[index]!, archived: false })),
+      ...archived.map((row) => ({ kind: "task" as const, key: row.task.id, ...row })),
+    ]
+  })
 
   const agents = createMemo(() => snapAgents())
   const [selectedAgent, setSelectedAgent] = createSignal<string | undefined>()
@@ -1397,87 +1454,167 @@ export function Board(props: { host: BoardHost }) {
     </box>
   )
 
+  /** The bar with a part for each kind of status, and the counts, which cut the list down to one kind. */
+  const RoadmapProgress = () => {
+    const parts = createMemo(() => roadmapParts(snapTasks()))
+    const total = () => parts().reduce((sum, item) => sum + item.count, 0)
+    const done = () => parts().find((item) => item.tone === "success")?.count ?? 0
+    const cells = createMemo(() => {
+      const width = Math.max(parts().length, (roadmapWidth() || host.columns() - 4) - 1)
+      let left = width
+      let rest = total()
+      return parts().map((item, index) => {
+        // Every part keeps at least one cell, whatever its share.
+        const size = Math.max(1, Math.min(left - (parts().length - 1 - index), Math.round((left * item.count) / rest)))
+        left -= size
+        rest -= item.count
+        return { tone: item.tone, size }
+      })
+    })
+    return (
+      <Show when={total() > 0}>
+        <box flexDirection="column" flexShrink={0} marginBottom={1}>
+          <text fg={theme.text.base}>{`${done()} of ${total()} completed · ${Math.round((done() / total()) * 100)}%`}</text>
+          <box flexDirection="row" flexShrink={0}>
+            <For each={cells()}>{(cell) => <text flexShrink={0} wrapMode="none" fg={cell.tone === "muted" ? theme.border : color(cell.tone)}>{"━".repeat(cell.size)}</text>}</For>
+          </box>
+          <box flexDirection="row" flexWrap="wrap" columnGap={3} flexShrink={0}>
+            <For each={ROADMAP_PARTS}>
+              {(item) => {
+                const count = () => parts().find((other) => other.tone === item.tone)?.count ?? 0
+                return (
+                  <Show when={count() > 0}>
+                    <box flexDirection="row" flexShrink={0} onMouseUp={() => void setPart(shownPart() === item.tone ? undefined : item.tone)}>
+                      <text flexShrink={0} fg={color(item.tone)}>
+                        {"● "}
+                      </text>
+                      <text flexShrink={0} fg={shownPart() === item.tone ? theme.selected.text : theme.text.muted}>{`${item.label} ${count()}`}</text>
+                    </box>
+                  </Show>
+                )
+              }}
+            </For>
+            <Show when={!narrow() && !host.touch()}>
+              <text flexShrink={0} fg={treeGray}>
+                f filter · space fold
+              </text>
+            </Show>
+          </box>
+        </box>
+      </Show>
+    )
+  }
+
+  const RoadmapRow = (props: { row: RoadmapLine; index: number }) => {
+    const row = props.row
+    const task = row.kind === "task" ? row.task : undefined
+    const selected = () => lit(roadmapIndex() === props.index)
+    const closed = !task || row.archived || task.status === "completed" || task.status === "cancelled"
+    const fg = () => (selected() ? theme.selected.text : row.archived ? treeGray : closed ? theme.text.muted : theme.text.base)
+    const mark = row.folded === undefined ? "" : row.folded ? "▶ " : "▼ "
+    // The character says it for the common ones; a word is for what is out of the ordinary.
+    const word = !task || closed || task.status === "working" || task.status === "pending" ? "" : ` ${TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status}`
+    const progress = row.kind === "task" && row.progress && row.progress.total > 0 ? ` ${row.progress.done}/${row.progress.total}` : ""
+    const about = () => {
+      if (!task || row.archived) return ""
+      const under = row.kind === "task" && row.under ? [clip(row.under, 24)] : []
+      const parts = [...(prsByTask().get(task.id) ?? []), ...under, ...(task.agent && !closed ? [task.agent] : [])]
+      return parts.length ? `  ${parts.join(" ")}` : ""
+    }
+    const spendText = () => {
+      const used = task && spend()?.tasks[task.id]
+      return used ? compactSpend(used) : ""
+    }
+    // At the end of the line, or on a narrow screen on a line of its own, so the title keeps its room.
+    const besideText = () => (spendText() && !narrow() ? `  ${spendText()}` : "")
+    const titleMax = () =>
+      roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - mark.length - 2 - progress.length - word.length - about().length - besideText().length) : 60
+    const firstArchived = () => startsArchive(roadmapRows(), props.index)
+    return (
+      <box flexDirection="column">
+        <Show when={firstArchived()}>
+          <text flexShrink={0} wrapMode="none" fg={treeGray} marginTop={props.index > 0 ? 1 : 0} marginBottom={1}>
+            {`─── Archived ${"─".repeat(Math.max(0, roadmapWidth() - 13))}`}
+          </text>
+        </Show>
+        <box
+          ref={(el: any) => {
+            el.onSizeChange = () => el.width > 0 && setRoadmapWidth(el.width)
+            if (el.width > 0) setRoadmapWidth(el.width)
+          }}
+          flexDirection="row"
+          marginTop={startsGroup(roadmapRows(), props.index) ? 1 : 0}
+          backgroundColor={selected() ? theme.selected.background : undefined}
+          onMouseMove={() => setSelectedTask(row.key)}
+          onMouseUp={() => (task ? void pickTask(task) : fold(row.key))}
+        >
+          <Show when={row.prefix}>
+            <text flexShrink={0} fg={treeGray}>
+              {row.prefix}
+            </text>
+          </Show>
+          <Show when={mark}>
+            <text
+              flexShrink={0}
+              fg={theme.text.muted}
+              onMouseUp={(event: { stopPropagation(): void }) => {
+                event.stopPropagation()
+                fold(row.key)
+              }}
+            >
+              {mark}
+            </text>
+          </Show>
+          <Show when={task}>
+            <text flexShrink={0} fg={row.archived ? treeGray : color(taskTone(task!.status))}>{`${GLYPHS[task!.status] ?? "○"} `}</text>
+          </Show>
+          <text flexShrink={1} wrapMode="none" fg={fg()}>
+            {task ? clip(task.title, titleMax()) : row.kind === "closed" ? `${row.count} ${row.completed ? "completed" : "closed"}` : ""}
+          </text>
+          <Show when={progress}>
+            <text flexShrink={0} fg={theme.text.muted}>
+              {progress}
+            </text>
+          </Show>
+          <Show when={word}>
+            <text flexShrink={0} fg={color(taskTone(task!.status))}>
+              {word}
+            </text>
+          </Show>
+          <Show when={about()}>
+            <text flexShrink={0} fg={treeGray}>
+              {about()}
+            </text>
+          </Show>
+          <Show when={besideText()}>
+            <text flexShrink={0} fg={treeGray}>
+              {besideText()}
+            </text>
+          </Show>
+        </box>
+        <Show when={narrow() && spendText()}>
+          <text flexShrink={0} wrapMode="none" fg={treeGray}>
+            {`${" ".repeat(row.prefix.length + 2)}${spendText()}`}
+          </text>
+        </Show>
+      </box>
+    )
+  }
+
   const Roadmap = () => (
     <box flexDirection="column">
-      <box flexDirection="column" flexShrink={0} marginBottom={spend() && tokenCount(spend()!.total) > 0 ? 1 : 0}>
-        <ProjectSpend />
+      <box ref={(el: any) => (roadmapHeader = el)} flexDirection="column" flexShrink={0}>
+        <box flexDirection="column" flexShrink={0} marginBottom={spend() && tokenCount(spend()!.total) > 0 ? 1 : 0}>
+          <ProjectSpend />
+        </box>
+        <RoadmapProgress />
       </box>
       <Show when={roadmapRows().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No active task.</text>
         </box>
       </Show>
-      <For each={roadmapRows()}>
-        {(row) => {
-          const status = () => TASK_STATUSES.find((s) => s.id === row.task.status)
-          const selected = () => lit(roadmapIndex() === roadmapRows().indexOf(row))
-          const fg = () => (selected() ? theme.selected.text : row.archived ? treeGray : theme.text.base)
-          const firstArchived = () => startsArchive(roadmapRows(), roadmapRows().indexOf(row))
-          const statusText = () => (row.archived ? "" : ` (${status()?.label ?? row.task.status})`)
-          const agentText = () => (row.task.agent && !row.archived ? `${row.task.agent}: ` : "")
-          const prText = () => (row.archived ? "" : (prsByTask().get(row.task.id) ?? []).map((pr) => ` ${pr}`).join(""))
-          const spendText = () => {
-            const used = spend()?.tasks[row.task.id]
-            return used ? compactSpend(used) : ""
-          }
-          // Beside the status, or on a narrow screen on a line of its own, so the title keeps its room.
-          const besideText = () => (spendText() && !narrow() ? `  ${spendText()}` : "")
-          const titleMax = () =>
-            roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - agentText().length - prText().length - statusText().length - besideText().length) : 60
-          return (
-            <box flexDirection="column">
-              <Show when={firstArchived()}>
-                <text flexShrink={0} wrapMode="none" fg={treeGray} marginTop={roadmapRows().indexOf(row) > 0 ? 1 : 0} marginBottom={1}>
-                  {`─── Archived ${"─".repeat(Math.max(0, roadmapWidth() - 13))}`}
-                </text>
-              </Show>
-              <box
-                ref={(el: any) => {
-                  el.onSizeChange = () => el.width > 0 && setRoadmapWidth(el.width)
-                  if (el.width > 0) setRoadmapWidth(el.width)
-                }}
-                flexDirection="row"
-                marginTop={row.depth === 0 && roadmapRows().indexOf(row) > 0 && !firstArchived() ? 1 : 0}
-                backgroundColor={selected() ? theme.selected.background : undefined}
-                onMouseMove={() => setSelectedTask(row.task.id)}
-                onMouseUp={() => void pickTask(row.task)}
-              >
-                <Show when={row.prefix}>
-                  <text flexShrink={0} fg={treeGray}>
-                    {row.prefix}
-                  </text>
-                </Show>
-                <Show when={agentText()}>
-                  <text flexShrink={0} fg={treeGray}>
-                    {agentText()}
-                  </text>
-                </Show>
-                <text flexShrink={1} wrapMode="none" fg={fg()}>
-                  {clip(row.task.title, titleMax())}
-                </text>
-                <Show when={prText()}>
-                  <text flexShrink={0} fg={treeGray}>
-                    {prText()}
-                  </text>
-                </Show>
-                <text flexShrink={0} fg={row.archived ? treeGray : color(taskTone(row.task.status))}>
-                  {statusText()}
-                </text>
-                <Show when={besideText()}>
-                  <text flexShrink={0} fg={treeGray}>
-                    {besideText()}
-                  </text>
-                </Show>
-              </box>
-              <Show when={narrow() && spendText()}>
-                <text flexShrink={0} wrapMode="none" fg={treeGray}>
-                  {`${" ".repeat(row.prefix.length + 2)}${spendText()}`}
-                </text>
-              </Show>
-            </box>
-          )
-        }}
-      </For>
+      <For each={roadmapRows()}>{(row, index) => <RoadmapRow row={row} index={index()} />}</For>
     </box>
   )
 
