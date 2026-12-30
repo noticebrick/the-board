@@ -7,7 +7,7 @@ import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
 import { findRole, permissionsFor, type AgentRole, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
-import { findSubagent, formatTeamMessage, listSubagents, workingSubagents } from "../subagents.js"
+import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
 
 // Kept outside the registration, which OpenCode runs again whenever it rebuilds the tool list.
@@ -29,6 +29,26 @@ export async function createSession(ctx: PluginContext, projectID: string, direc
     throw new Error(`"${directory}" belongs to another project: an agent there has to be started from that project.`)
   }
   return created.id
+}
+
+/**
+ * Starting agents takes turns across a project's plugin instances: counting the ones at work, starting the next and recording it
+ * with `dispatches.add` happen as one step, so that two starts at the same moment do not both take the last place.
+ */
+export const startsOf = (projectID: string) => globalState(`agent-starts:${projectID}`, () => new Serial(2 * 60_000))
+
+/** The names of the started agents that are at work, or will be when a command, a subagent or a message of theirs reports. */
+export async function atWork({ names, dispatches, queue, sessionInfo }: Pick<Services, "names" | "dispatches" | "queue" | "sessionInfo">) {
+  const named = await names.all()
+  const working = await Promise.all(
+    Object.keys(await dispatches.all()).map(async (id) => {
+      const info = named[id] ? await sessionInfo(id) : undefined
+      if (!info) return undefined
+      const busy = queue.willWake(id) || activity(info.time, Date.now()).busy || (await hasHelp(id, sessionInfo, (other) => queue.willWake(other)))
+      return busy ? named[id] : undefined
+    }),
+  )
+  return working.filter((name): name is string => !!name)
 }
 
 type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
@@ -136,16 +156,6 @@ export function registerDispatchTool(editor: Editor, services: Services) {
   // A started agent can start more: this keeps a mistake from becoming a flood.
   const limiter = limiters(projectID).dispatch
   let counter = 0
-  const starting = globalState(`agent-starts:${projectID}`, () => new Serial())
-
-  /** The started agents that are at work, or will be once their message arrives. */
-  const atWork = async () => {
-    const named = await names.all()
-    const working = await Promise.all(
-      Object.keys(await dispatches.all()).map(async (id) => named[id] && (queue.willWake(id) || activity((await sessionInfo(id))?.time, Date.now()).busy) && named[id]),
-    )
-    return working.filter((name) => !!name) as string[]
-  }
 
   editor.add({
     name: "agent_dispatch",
@@ -187,9 +197,8 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const directory = args.directory?.trim() || (reviewed && (await sessionInfo(reviewed))?.directory) || session?.directory || ctx.location.directory
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       requireFolder(directory)
-      // One at a time, so that two starts at the same moment do not both take the last place.
-      return starting.run(async () => {
-        const working = await atWork()
+      return startsOf(projectID).run(async () => {
+        const working = await atWork(services)
         if (working.length >= maxAgents()) throw new Error(`${working.length} started agents are at work (${working.join(", ")}), and the human allows ${maxAgents()} at once. End your turn: the next report wakes you, and then there is room.`)
         // The human gave the role that starts agents, and the limit above holds it back.
         const wait = mine?.starts ? 0 : limiter.take(context.sessionID, "dispatch")

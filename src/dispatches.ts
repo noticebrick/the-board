@@ -4,22 +4,37 @@ import { globalState, JsonStore } from "./json-store.js"
 /** Longest part of an agent's last reply that is passed on. */
 export const MAX_REPLY_CHARS = 4000
 
+/** The session that started an agent. A quiet start's stop is not reported to it: whoever started it handles that. */
+type Dispatch = string | { by: string; quiet: true }
+
+const starters = (entries: Record<string, Dispatch>, keep: (entry: Dispatch) => boolean = () => true): Record<string, string> =>
+  Object.fromEntries(Object.entries(entries).flatMap(([child, entry]) => (keep(entry) ? [[child, typeof entry === "string" ? entry : entry.by]] : [])))
+
 /** Which session started which agent, by the started agent's session. */
-export class DispatchStore extends JsonStore<Record<string, string>> {
+export class DispatchStore extends JsonStore<Record<string, Dispatch>> {
   private async read() {
     const stored = await this.readRaw()
     return stored && typeof stored === "object" ? { ...stored } : {}
   }
 
-  all() {
+  private entries() {
     return this.exclusive(() => this.read())
   }
 
+  async all() {
+    return starters(await this.entries())
+  }
+
+  /** The starts whose stop is reported to the one that started. */
+  async reporting() {
+    return starters(await this.entries(), (entry) => typeof entry === "string")
+  }
+
   /** Records who started an agent, and forgets the agents that have no name any more: their sessions are gone. */
-  add(child: string, by: string, names: Record<string, string>) {
+  add(child: string, by: string, names: Record<string, string>, { quiet }: { quiet?: boolean } = {}) {
     return this.exclusive(async () => {
       const kept = Object.entries(await this.read()).filter(([id]) => names[id])
-      await this.persist({ ...Object.fromEntries(kept), [child]: by })
+      await this.persist({ ...Object.fromEntries(kept), [child]: quiet ? { by, quiet } : by })
     })
   }
 }

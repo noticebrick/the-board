@@ -484,7 +484,7 @@ export default Plugin.define({
     // An agent that waits for its subagents, or for an agent it started, has not stopped: what they report wakes it.
     const waitsForOthers = async (sessionID: string) => {
       if (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id))) return true
-      for (const [child, by] of Object.entries(await dispatches.all()))
+      for (const [child, by] of Object.entries(await dispatches.reporting()))
         if (by === sessionID && (queue.willWake(child) || activity((await sessionInfo(child))?.time, Date.now()).busy)) return true
       return false
     }
@@ -493,7 +493,7 @@ export default Plugin.define({
     // the next turn first, and an agent whose own command is still to finish has not stopped: its result wakes it.
     const STOP_SETTLE_MS = 2_000
     const reportStop = async (stop: Stop) => {
-      const by = (await dispatches.all())[stop.sessionID]
+      const by = (await dispatches.reporting())[stop.sessionID]
       if (!by || !firstSight(stop.id)) return
       await new Promise<void>((resolve) => void setTimeout(resolve, STOP_SETTLE_MS).unref?.())
       // null: the session was deleted, which interrupts it first. Nothing else will ever tell the one that started it.

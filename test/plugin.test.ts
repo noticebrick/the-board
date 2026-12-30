@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DispatchStore } from "../src/dispatches.ts"
 import plugin from "../src/index.ts"
+import { NameStore } from "../src/names.ts"
 
 // The real setup against a stand-in for OpenCode that keeps what matters of it: storage returns copies, a plugin instance
 // belongs to one folder and hears only the events of sessions there, a refused tool call gets no execute.after, and the
@@ -164,7 +166,7 @@ function world() {
   }
 
   const to = (sessionID: string) => prompts.filter((p) => p.sessionID === sessionID).map((p) => p.text)
-  return { projectID, root, sessions, session, projects, prompts, generated, emit, boot, to }
+  return { projectID, root, storage, sessions, session, projects, prompts, generated, emit, boot, to }
 }
 
 describe("a side question", () => {
@@ -248,6 +250,9 @@ describe("agent_dispatch", () => {
     const boss = w.session("boss")
     const board = await w.boot()
     for (let i = 0; i < 3; i++) await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    // Delivered, and in the stand-in no turn follows: nothing is at work, so only the ten-minute limit holds.
+    await until(() => w.prompts.length === 3)
+    await sleep(50)
     board.replay()
     await expect(board.call("agent_dispatch", boss, { task: "One more" })).rejects.toThrow("several agents already")
   })
@@ -278,6 +283,52 @@ describe("agent_dispatch", () => {
     await expect(board.rpc("startAgent", { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
     expect(w.sessions.size).toBe(1)
   })
+})
+
+describe("how many started agents are at work", () => {
+  /** Puts a session's agent on the board as one that `by` started, the way the goal engine does: without reports. */
+  const quietly = async (w: ReturnType<typeof world>, board: Awaited<ReturnType<ReturnType<typeof world>["boot"]>>, child: string, by: string) => {
+    await board.request(child)
+    await board.request(by)
+    const names = await new NameStore(w.storage, `names/${w.projectID}`).all()
+    await new DispatchStore(w.storage, `dispatches/${w.projectID}`).add(child, by, names, { quiet: true })
+  }
+
+  test("is limited, also for starts made at the same moment", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const starts = await Promise.allSettled([1, 2, 3, 4, 5].map(() => board.call("agent_dispatch", boss, { task: "Do the thing" })))
+    expect(starts.filter((s) => s.status === "fulfilled")).toHaveLength(3)
+    expect(String((starts[4] as PromiseRejectedResult).reason)).toContain("the human allows 3 at once")
+    expect(w.sessions.size).toBe(4)
+  })
+
+  test("counts a quiet start, and one that only its subagent works for", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const busy = w.session("busy", { time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    const helped = w.session("helped", { ended: true })
+    const sub = w.session("sub", { parentID: helped, title: "Read", time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    for (const child of [busy, helped]) await quietly(w, board, child, boss)
+    await board.request(sub)
+    await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    await expect(board.call("agent_dispatch", boss, { task: "Do the thing" })).rejects.toThrow("3 started agents are at work")
+  })
+
+  test("a quiet start shows who started it and sends it no report", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const kid = w.session("kid", { ended: true })
+    await quietly(w, board, kid, boss)
+    w.emit("session.execution.succeeded", { sessionID: kid })
+    await sleep(SETTLED)
+    expect(w.to(boss)).toEqual([])
+    const [bossName, kidName] = [w.sessions.get(boss)!.title!, w.sessions.get(kid)!.title!]
+    expect(await board.call("agent_status", boss, { agent: kidName })).toContain(`started by ${bossName}`)
+  }, 10_000)
 })
 
 describe("the board's agent list", () => {
