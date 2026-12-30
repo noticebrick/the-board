@@ -166,7 +166,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
     AddTitlebarItem: (spec: any) => ((added.titlebar = spec), { Refresh() {}, Withdraw() {} }),
   }
   const later = (seconds: number, run: () => unknown) => timers.push({ at: clock.now + seconds * 1000, run })
-  const globals = { task: { delay: later, defer: (run: () => unknown) => later(0, run) }, setInterval: (run: () => unknown, ms: number) => timers.push({ at: clock.now + ms, run, every: ms }) }
+  const globals = { task: { delay: later, defer: (run: () => unknown) => later(0, run), wait: (seconds = 0) => new Promise<void>((resolve) => later(seconds, resolve)) }, setInterval: (run: () => unknown, ms: number) => timers.push({ at: clock.now + ms, run, every: ms }) }
   const settle = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve()
   }

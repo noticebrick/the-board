@@ -477,6 +477,38 @@ var KEEP = 100;
 var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
 var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
 
+// src/gui/menu.ts
+var spotKey = ({ key, x, y }) => `spot:${key}:${x},${y}`;
+var FRESH_MS = 1000;
+var DRAWN_SEC = 0.05;
+function createMenus(input) {
+  let hovered = false;
+  let last;
+  return {
+    mouse: () => hovered && !input.narrow(),
+    spot: () => last,
+    hover() {
+      if (hovered)
+        return;
+      hovered = true;
+      input.redraw();
+    },
+    down(spot) {
+      last = { ...spot, at: input.now() };
+      input.redraw();
+    },
+    async open(place, spec) {
+      if (typeof place !== "string")
+        return input.open({ ...spec, ...place });
+      const spot = last?.key === place && input.now() - last.at < FRESH_MS ? last : undefined;
+      if (!spot)
+        return input.open({ ...spec, anchorKey: place, align: "start" });
+      await task.wait(DRAWN_SEC);
+      return input.open({ ...spec, anchorKey: spotKey(spot), align: "start" });
+    }
+  };
+}
+
 // src/view/log.ts
 var LOG_LINES = 500;
 var ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -1339,20 +1371,30 @@ function drawPanel(ui, view, props, feed, state, act) {
   const muted = (content, more = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more });
   const small = (content, more = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more });
   const grown = { grow: 1, shrink: true, minW: 0 };
-  const pressable = (label, run, menu = false) => ({
+  const pressable = (label, run) => ({
     role: "button",
     label,
     focusable: true,
     hover: "surface-hover",
     press: "surface-press",
-    menuTrigger: menu || undefined,
     onPress: on(run)
   });
+  const opensMenu = (key, label, open) => ({
+    key,
+    ...pressable(label, () => open(key)),
+    menuTrigger: true,
+    onHover: view.Handler((event) => void (event.entered && state.menus.hover())),
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+    onDrag: state.menus.mouse() ? view.Handler(({ phase, x, y }) => void (phase === "down" && x !== undefined && y !== undefined && state.menus.down({ key, x, y }))) : undefined
+  });
+  const spot = state.menus.spot();
+  const menuMark = (key) => spot && spot.key === key ? ui.box({ key: spotKey(spot), pin: { left: spot.x, top: spot.y }, w: 1, h: 1 }) : null;
+  const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`;
   const strip = (props, children) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children);
   const dot = (tone, more = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more });
   const mark = (icon, tone) => ui.box({ w: 16, h: 16 }, [icon, tone ? dot(tone, { pin: { right: -2, top: -1 }, outline: "bg-base" }) : null]);
   const icon = (name) => ui.icon(name, { size: 16, color: "icon-weak" });
-  const listRow = (props, lead, lines, end = []) => strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end]);
+  const listRow = (props, lead, lines, end = []) => strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
   const listHeading = (name, amount, more = {}, lead, end) => strip({ direction: "row", gap: 6, px: 16, py: 8, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
     lead,
     ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
@@ -1514,7 +1556,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     ]);
   };
   const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
-  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children]);
+  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
   const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
     ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
   ]);
@@ -1533,7 +1575,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     const used = spend?.tasks[task2.id];
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
-    return roadmapRow({ key, pl: indent(row.depth), help: task2.note || undefined, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
+    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
       glyph(task2),
       ui.col({ ...grown, gap: 3 }, [
         title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
@@ -1600,7 +1642,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
-      version: `${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index].key,
       renderRow: (index) => {
         if (index === divider)
@@ -1647,7 +1689,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       ]);
     };
     return [start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-      listRow({ key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) }, mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
+      listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
         title(agent.name, { weight: "medium" }),
         small(lastSeen(agent, now)),
         agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
@@ -1655,7 +1697,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       ...agent.tasks.map((item) => {
         const key = `agent:${agent.sessionID}:task:${item.id}`;
         const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
-        return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => task2 ? act.taskMenu(task2, key) : act.session(agent.sessionID, agent.name), !!task2) }, icon("checklist"), [title(item.title, { maxLines: 2 })], [status(statusOf(item), taskTone2(item.status))]);
+        return listRow({ pl: 40, py: 8, ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, icon("checklist"), [title(item.title, { maxLines: 2 })], [status(statusOf(item), taskTone2(item.status))]);
       }),
       ...agent.prs.map((item) => {
         const key = `agent:${agent.sessionID}:pr:${item.url}`;
@@ -1739,7 +1781,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       minH: 0,
       count: rows.length,
       estimatedRowHeight: 57,
-      version: `${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
+      version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index];
         return "span" in row ? row.span : row.id;
@@ -1749,7 +1791,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         if ("span" in row)
           return listHeading(row.span, row.count);
         const key = `activity:${row.id}`;
-        return listRow({ key, ...pressable(row.text, () => act.item(row, key), row.kind === "task" || row.kind === "agent") }, mark(icon(KINDS[row.kind]), row.tone), [
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, mark(icon(KINDS[row.kind]), row.tone), [
           title(row.text, { maxLines: 2 }),
           small(dots(row.agent, ago(row.at, now)))
         ]);
@@ -1861,6 +1903,7 @@ function setup(ctx, ui) {
   const waiting = new Set;
   let shown;
   let asked = "";
+  const menus = createMenus({ open: (spec) => Menu.OpenAsync(spec), now: () => System.Now(), narrow: () => Layout.Narrow(), redraw: () => changed.Fire() });
   const extras = createExtras(() => System.Now(), () => changed.Fire());
   const isShown = (feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5;
   const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED;
@@ -2097,12 +2140,10 @@ function setup(ctx, ui) {
     if (sure)
       await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
   };
-  const taskMenu = async (feed, item, anchorKey) => {
+  const taskMenu = async (feed, item, place) => {
     const { tasks, entries } = feed.snapshot();
     const prs = entries.filter((entry) => entry.task === item.id);
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
@@ -2130,10 +2171,8 @@ function setup(ctx, ui) {
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
     closed: back
   });
-  const agentMenu = async (feed, agent, anchorKey) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+  const agentMenu = async (feed, agent, place) => {
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble" },
@@ -2210,7 +2249,7 @@ function setup(ctx, ui) {
     merged: (feed) => void load(feed),
     closed: back
   });
-  const openItem = (feed, item, anchorKey) => {
+  const openItem = (feed, item, place) => {
     const { tasks, entries, agents, queue } = feed.snapshot();
     if (item.kind === "command" && item.job) {
       const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job);
@@ -2226,10 +2265,10 @@ function setup(ctx, ui) {
     }
     const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined;
     if (about)
-      return void taskMenu(feed, about, anchorKey);
+      return void taskMenu(feed, about, place);
     const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined;
     if (agent)
-      return void agentMenu(feed, agent, anchorKey);
+      return void agentMenu(feed, agent, place);
     openSession(feed, item.session, item.agent ?? "This item");
   };
   const actionsFor = (feed) => ({
@@ -2281,7 +2320,7 @@ function setup(ctx, ui) {
     },
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
-    taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
+    taskMenu: (item, place) => void taskMenu(feed, item, place),
     review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived;
@@ -2304,10 +2343,10 @@ function setup(ctx, ui) {
       Layout.OpenSettings(SETTINGS);
     },
     output: (job) => output(feed, job),
-    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
-    item: (item, anchorKey) => openItem(feed, item, anchorKey)
+    item: (item, place) => openItem(feed, item, place)
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
@@ -2332,7 +2371,7 @@ function setup(ctx, ui) {
       });
     const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
     return view.Memo("board", version, () => {
-      const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side };
+      const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), menus, answer, side };
       return drawPanel(ui, view, props, feed, state, actionsFor(feed));
     });
   };

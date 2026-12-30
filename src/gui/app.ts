@@ -9,6 +9,7 @@ import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { createMenus, type MenuPlace } from "./menu.js"
 import { createOutput } from "./output.js"
 import { createReview } from "./review.js"
 import { addSettings, SETTINGS } from "./settings.js"
@@ -85,6 +86,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   let shown: { feed: Feed; at: number } | undefined
   let asked = ""
 
+  const menus = createMenus({ open: (spec) => Menu.OpenAsync(spec), now: () => System.Now(), narrow: () => Layout.Narrow(), redraw: () => changed.Fire() })
   const extras = createExtras(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
   const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED)
@@ -323,12 +325,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     if (sure) await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task")
   }
 
-  const taskMenu = async (feed: Feed, item: Task, anchorKey: string) => {
+  const taskMenu = async (feed: Feed, item: Task, place: MenuPlace) => {
     const { tasks, entries } = feed.snapshot()
     const prs = entries.filter((entry) => entry.task === item.id)
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
@@ -355,10 +355,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     closed: back,
   })
 
-  const agentMenu = async (feed: Feed, agent: AgentInfo, anchorKey: string) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+  const agentMenu = async (feed: Feed, agent: AgentInfo, place: MenuPlace) => {
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble" },
@@ -438,7 +436,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   })
 
   /** Opens what an item is about, and the agent's session when that is gone from the board. */
-  const openItem = (feed: Feed, item: ActivityItem, anchorKey: string) => {
+  const openItem = (feed: Feed, item: ActivityItem, place: MenuPlace) => {
     const { tasks, entries, agents, queue } = feed.snapshot()
     if (item.kind === "command" && item.job) {
       const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job)
@@ -453,9 +451,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       return entry ? review(feed, entry) : openUrl(item.url)
     }
     const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined
-    if (about) return void taskMenu(feed, about, anchorKey)
+    if (about) return void taskMenu(feed, about, place)
     const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined
-    if (agent) return void agentMenu(feed, agent, anchorKey)
+    if (agent) return void agentMenu(feed, agent, place)
     openSession(feed, item.session, item.agent ?? "This item")
   }
 
@@ -505,7 +503,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
-    taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
+    taskMenu: (item, place) => void taskMenu(feed, item, place),
     review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived
@@ -527,10 +525,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       Layout.OpenSettings(SETTINGS)
     },
     output: (job) => output(feed, job),
-    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
-    item: (item, anchorKey) => openItem(feed, item, anchorKey),
+    item: (item, place) => openItem(feed, item, place),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -558,7 +556,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       })
     const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
     return view.Memo("board", version, () => {
-      const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side }
+      const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), menus, answer, side }
       return drawPanel(ui, view, props, feed, state, actionsFor(feed))
     })
   }
