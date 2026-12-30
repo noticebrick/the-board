@@ -1001,6 +1001,7 @@ function createGoals(ctx, ui, host) {
   let showBriefs = false;
   let sending;
   let starting;
+  let startFolder = "";
   let saving = false;
   let kind;
   const picked = ctx.CreateSignal();
@@ -1068,6 +1069,15 @@ function createGoals(ctx, ui, host) {
     },
     start() {
       starting = feed;
+      startFolder = feed.directory;
+      feed.run("roles", {}).then(({ folder }) => {
+        if (!folder || starting !== feed)
+          return;
+        startFolder = folder;
+        picked.Fire();
+      }, () => {
+        return;
+      });
       kind = undefined;
       text.SetText("");
       limit.SetText("");
@@ -1145,7 +1155,7 @@ function createGoals(ctx, ui, host) {
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
           ui.text("Start goal", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
-          ui.text(`A Coordinator plans it in ${fitted(starting.directory, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
+          ui.text(`A Coordinator plans it in ${fitted(startFolder, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
         ]),
         ui.col({ w: "full", gap: 6, role: "group", label: "Kind" }, KINDS.map((item) => ui.radio({
           key: `goal-kind:${item.kind ?? "steps"}`,
@@ -2195,6 +2205,7 @@ var ROLE_DIALOG = "role";
 var SAME_MODEL = "Same as whoever starts it";
 var ACCESS_WORDS = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
 var AWAY_MS = 1e4;
+var RULES_MS = 5000;
 var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
@@ -2230,6 +2241,10 @@ function addSettings(ctx, ui, input) {
     open: input.session,
     roles: () => roles ?? []
   });
+  setInterval(() => {
+    if (from && System.Now() - drawnAt < AWAY_MS)
+      rules.load(from);
+  }, RULES_MS);
   const load = async (feed) => {
     rules.load(feed);
     try {

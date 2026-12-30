@@ -16,6 +16,8 @@ export const ACCESS_WORDS: Record<Access, string> = { lead: "Works in the projec
 type RoleDraft = { id?: string; access: Access; starts: boolean; model?: Role["model"] }
 /** A page that was not drawn for this long was closed, and is read again when it comes back. */
 const AWAY_MS = 10_000
+/** How often the runs of the rules are read again while the page is open. */
+const RULES_MS = 5_000
 
 /** The start of a text on one line, cut between words. */
 const shorten = (value: string, max = 110) => {
@@ -62,6 +64,11 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     open: input.session,
     roles: () => roles ?? [],
   })
+
+  // Reading them draws the page again when it is open, and a page that is no longer drawn is closed.
+  setInterval(() => {
+    if (from && System.Now() - drawnAt < AWAY_MS) void rules.load(from)
+  }, RULES_MS)
 
   const load = async (feed: Feed) => {
     void rules.load(feed)

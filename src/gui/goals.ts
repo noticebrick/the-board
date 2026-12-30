@@ -144,6 +144,7 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
   let showBriefs = false
   let sending: string | undefined
   let starting: Feed | undefined
+  let startFolder = ""
   let saving = false
   let kind: GoalKind | undefined
   const picked = ctx.CreateSignal()
@@ -209,6 +210,16 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
     },
     start() {
       starting = feed
+      startFolder = feed.directory
+      // From the board of an agent's copy a goal starts in the project itself, which only the server knows.
+      void feed.run<{ folder?: string }>("roles", {}).then(
+        ({ folder }) => {
+          if (!folder || starting !== feed) return
+          startFolder = folder
+          picked.Fire()
+        },
+        () => undefined,
+      )
       kind = undefined
       text.SetText("")
       limit.SetText("")
@@ -289,7 +300,7 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
           ui.text("Start goal", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
-          ui.text(`A Coordinator plans it in ${fitted(starting.directory, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
+          ui.text(`A Coordinator plans it in ${fitted(startFolder, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
         ]),
         ui.col(
           { w: "full", gap: 6, role: "group", label: "Kind" },

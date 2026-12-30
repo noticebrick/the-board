@@ -64,6 +64,18 @@ describe("rules in the settings", () => {
     }
   })
 
+  test("follows a run while the page is open, and stops when it is closed", async () => {
+    const { host, draw, called, said } = await settings([rule({ last: run({ state: "working" }) })])
+    host.server.outputs.rules = { rules: [rule({ last: run() })], folder: "/work/app" }
+    await host.pass(5000)
+    expect(said("row:run:r1")).toContain("Iris: Fixed it.")
+    await host.pass(20_000)
+    const before = called("rules").length
+    await host.pass(20_000)
+    expect(called("rules")).toHaveLength(before)
+    draw()
+  })
+
   test("adds one", async () => {
     const { host, draw, called, dialog, press } = await settings([])
     await press(draw(), "add-rule")
