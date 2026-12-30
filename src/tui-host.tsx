@@ -61,6 +61,9 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     messageAgent: (input) => raw.messageAgent(input, where()),
     stopAgent: (input) => raw.stopAgent(input, where()),
     startAgent: (input) => raw.startAgent(input, where()) as ReturnType<BoardApi["startAgent"]>,
+    prReview: (input) => raw.prReview(input, where()) as ReturnType<BoardApi["prReview"]>,
+    prDiff: (input) => raw.prDiff(input, where()) as ReturnType<BoardApi["prDiff"]>,
+    mergePr: (input) => raw.mergePr(input, where()),
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }

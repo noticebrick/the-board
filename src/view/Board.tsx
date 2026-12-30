@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
+import { createReview } from "./Review.js"
 import { fitStart } from "./fit.js"
 import { readableLog } from "./log.js"
 import type { ProjectChoice } from "./host.js"
@@ -246,6 +247,11 @@ export function Board(props: { host: BoardHost }) {
   }
 
   const pick = async (entry: { url: string; pr: number | null; task: string; title: string; sessionID: string | null }) => {
+    if (busy()) return
+    setBusy(true)
+    const opened = await review.open(entry).finally(() => setBusy(false))
+    if (opened !== "unsupported") return
+    // A server from before the review window: the menu it had.
     const owner = snapTasks().find((t) => t.id === entry.task)
     const choice = await host.dialogs.select<"browser" | "session" | "task">({
       title: `${entry.pr ? `#${entry.pr} ` : ""}${entry.title}`,
@@ -341,6 +347,17 @@ export function Board(props: { host: BoardHost }) {
   ])
   // The accounts the board signs in to git hosts with, and which one this project uses on each host.
   const accountsScreen = createAccounts({ host, resetKeys: () => setDialogKeys(undefined) })
+  const review = createReview({
+    host,
+    scrollbar,
+    keyed,
+    setKeyed,
+    resetKeys: () => setDialogKeys(undefined),
+    openSession: (entry) => openSession(entry.sessionID, entry.pr ? `PR #${entry.pr}` : "This PR"),
+    revealTask: (entry) => revealTask(entry.task),
+    hasTask: (entry) => snapTasks().some((t) => t.id === entry.task),
+    merged: () => load(),
+  })
   const askAgent = async (q: Parameters<typeof QuestionHeader>[0]["q"], id: string, text: string) => {
     type State = { status: "waiting" } | { status: "done"; reply: string } | { status: "error"; message: string }
     const [state, setState] = createSignal<State>({ status: "waiting" })

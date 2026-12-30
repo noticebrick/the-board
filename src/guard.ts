@@ -6,6 +6,15 @@ const RAW_GLAB_API = /(^|[\s;&|(`\\/])glab(?:\.exe)?[\"']?\s+api\b[^\n]*(merge_r
 // The accounts file holds tokens. The board's tools never need an agent to read it, and an agent has no business with a login.
 const TOKEN_FILE = /the-board[\\/]+accounts\.json|(?:gh(?:\.exe)?[\"']?\s+auth\s+token|glab(?:\.exe)?[\"']?\s+config\s+get\s+token|glab(?:\.exe)?[\"']?\s+auth\s+status\s+[^\n]*(?:-t|--show-token))/
 
+// The board's merge call is a person's: the path of the RPC method, or the method named beside the board's RPC.
+const MERGE_CALL = /the-board(?:[\\/]|%2f)+mergePr\b|rpc(?:[\\/]|%2f)+the-board[^\n]*\bmergePr\b|\bmergePr\b[^\n]*rpc(?:[\\/]|%2f)+the-board|\bTheBoard\b[^\n]*\.mergePr\b/i
+
+export function callsMerge(command: string) {
+  return MERGE_CALL.test(command)
+}
+
+export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+
 export function rawPrCommand(command: string) {
   return RAW_PR.test(command) || RAW_API.test(command) || RAW_MR.test(command) || RAW_GLAB_API.test(command)
 }

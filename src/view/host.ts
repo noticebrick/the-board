@@ -3,6 +3,7 @@ import type { ProjectAccountRow } from "./project-accounts.js"
 import type { PublicAccount as AccountRow } from "../forge/accounts.js"
 import type { JSX } from "@opentui/solid"
 import type { Snapshot } from "../board.js"
+import type { FileDiff, MergeMethod, Review } from "../forge/review.js"
 
 /**
  * Everything the board view needs from the program that shows it. The view itself imports only @opentui/core,
@@ -46,6 +47,11 @@ export interface BoardApi {
   importAccount(input: { kind: "github" | "gitlab"; host: string }): Promise<{ id: string; login: string }>
   /** For each project, the account it signs in to its git host with, shown at the right of its row in the project switcher. Never a token. */
   projectAccounts(input: { projects: { id: string; directory: string }[] }): Promise<{ rows: ProjectAccountRow[] }>
+  /** A PR's checks, files and whether it can be merged, read from its host when asked. */
+  prReview(input: { url: string }): Promise<Review>
+  prDiff(input: { url: string; path: string; head: string }): Promise<FileDiff>
+  /** A person's merge. `sha` is the head the person was looking at. */
+  mergePr(input: { url: string; sha: string; method: MergeMethod }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */
   onUpdated(listener: () => void): () => void
 }

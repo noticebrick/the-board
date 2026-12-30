@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton, type JobInfo } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, rawPrCommand, readsToken } from "./guard.js"
+import { MERGE_MESSAGE, QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, callsMerge, rawPrCommand, readsToken } from "./guard.js"
+import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -107,6 +108,7 @@ export default Plugin.define({
     }
 
     const registration = await ctx.rpc.register(TheBoard, {
+      ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       list: () => board(),
       // Only what the caller asked for and does not already hold, so a reload that changes nothing sends almost nothing.
       sync: async (input) => {
@@ -279,7 +281,7 @@ export default Plugin.define({
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
         const command = (event.input as { command?: unknown } | undefined)?.command
-        if (asksOffBoard(event.tool) || (typeof command === "string" && rawPrCommand(command))) return
+        if (asksOffBoard(event.tool) || (typeof command === "string" && (rawPrCommand(command) || callsMerge(command)))) return
         tracker.begin(event.id, event.sessionID, event.tool)
       }),
       ctx.tool.hook("execute.after", (event) => {
@@ -412,10 +414,14 @@ export default Plugin.define({
         const command = (event.input as { command?: unknown } | undefined)?.command
         if (typeof command === "string" && rawPrCommand(command)) throw new Error(RAW_PR_MESSAGE)
         if (typeof command === "string" && readsToken(command)) throw new Error(TOKEN_MESSAGE)
+        // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
+        const code = (event.input as { code?: unknown } | undefined)?.code
+        if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) throw new Error(MERGE_MESSAGE)
       }),
       ctx.shell.hook("create.before", (event) => {
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)
+        if (callsMerge(event.command)) throw new Error(MERGE_MESSAGE)
       }),
     ])
 

@@ -4,6 +4,8 @@
 
 First public release.
 
+- A PR opens a review window: state, checks, review decision, conflicts, changed files and diffs, and a Merge button with the
+  methods the repository allows (GitHub and GitLab). Only a person can merge: there is no agent tool for it.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
   (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
   instead of being lost.

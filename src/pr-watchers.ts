@@ -48,6 +48,7 @@ export type WatcherDeps = {
 export class PrWatchers {
   private timer: ReturnType<typeof setInterval> | undefined
   private running = false
+  private current: Promise<void> | undefined
   private failures = new Map<string, { count: number; next: number }>()
   /** When each PR is looked at next, and when something last happened to it: a quiet PR is polled less often. */
   private due = new Map<string, number>()
@@ -81,8 +82,21 @@ export class PrWatchers {
     return this.tick()
   }
 
-  async tick() {
-    if (this.running || this.stopped) return
+  /** Looks at one PR now, after a tick that is already under way: for a change the board made itself, such as a merge. */
+  async refresh(url: string) {
+    await this.current
+    this.failures.delete(url)
+    this.hurry(url)
+    await this.tick()
+  }
+
+  tick() {
+    if (this.running || this.stopped) return Promise.resolve()
+    this.current = this.look()
+    return this.current
+  }
+
+  private async look() {
     this.running = true
     try {
       const entries = (await this.deps.entries()).filter((e) => e.sessionID)
