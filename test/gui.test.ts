@@ -485,3 +485,14 @@ describe("the button and the built bundle", () => {
     expect(words(host.draw())).toContain("Which database?")
   })
 })
+
+test("starts in OpenCode Web, where a plugin hears only its own server", async () => {
+  const host = fakeHost(undefined, true)
+  host.start(setup)
+  host.draw()
+  await host.pass(1000)
+  const before = host.server.calls.length
+  host.event("/app")
+  await host.pass(1000)
+  expect(host.server.calls.length).toBeGreaterThan(before)
+})

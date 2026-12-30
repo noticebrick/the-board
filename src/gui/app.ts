@@ -582,7 +582,15 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   // What keeps the boards current
 
-  Server.OnEvent(EVENT, { server: "*" }).Connect((event) => {
+  // In OpenCode Web, and in the app for a plugin of a remote server, a plugin hears only the server it came from and is refused the others.
+  const updates = () => {
+    try {
+      return Server.OnEvent(EVENT, { server: "*" })
+    } catch {
+      return Server.OnEvent(EVENT)
+    }
+  }
+  updates().Connect((event) => {
     const server = event.server ?? event.serverId
     if (event.directory) loadSoon(feedFor(server, event.directory))
     // The folders of one project (its worktrees) share a board, but an event names only one of them.

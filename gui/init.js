@@ -2333,7 +2333,14 @@ function setup(ctx, ui) {
       return session ? feedFor(session.serverId, session.directory) : [...feeds.values()][0];
     }
   });
-  Server.OnEvent(EVENT, { server: "*" }).Connect((event) => {
+  const updates = () => {
+    try {
+      return Server.OnEvent(EVENT, { server: "*" });
+    } catch {
+      return Server.OnEvent(EVENT);
+    }
+  };
+  updates().Connect((event) => {
     const server = event.server ?? event.serverId;
     if (event.directory)
       loadSoon(feedFor(server, event.directory));

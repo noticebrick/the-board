@@ -105,7 +105,8 @@ export function fakeServer() {
   }
 }
 
-export function fakeHost(server = fakeServer()) {
+/** `remote`: the plugin came from the server it shows, as in OpenCode Web, and may not reach another. */
+export function fakeHost(server = fakeServer(), remote = false) {
   const clock = { now: 1_000_000 }
   const timers: { at: number; run: () => unknown; every?: number }[] = []
   const done = { toasts: [] as any[], notified: [] as any[], opened: [] as any[], panels: [] as any[], urls: [] as string[], copied: [] as string[], menus: [] as any[], confirms: [] as any[], prompts: [] as any[], dialogs: [] as any[], settings: [] as any[] }
@@ -122,7 +123,10 @@ export function fakeHost(server = fakeServer()) {
   const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, dialogs: new Map<string, any>(), commands: new Map<string, any>() }
   const toast = (variant: string) => (title: string, description?: string) => void done.toasts.push({ variant, title, description })
   const services: Record<string, any> = {
-    Server: { RpcAsync: (_id: string, method: string, input: any, options: any) => server.rpc(method, input, options), OnEvent: () => events, Connected: connected },
+    Server: { RpcAsync: (_id: string, method: string, input: any, options: any) => server.rpc(method, input, options), OnEvent: (_name: string, options?: any) => {
+        if (remote && options?.server === "*") throw new Error("Remote plugin cannot subscribe to events from another server")
+        return events
+      }, Connected: connected },
     Servers: { Current: () => "local", List: () => servers, Changed: changedServers },
     Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, RoutedChanged: routedChanged },
     Tabs: { Open: (spec: any) => (done.opened.push(spec), "tab"), Changed: signal() },

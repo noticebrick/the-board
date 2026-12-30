@@ -4,6 +4,7 @@
 
 First public release.
 
+- The Board panel works in OpenCode Web too, as in OpenCode Desktop.
 - Gitea and Forgejo work like GitHub and GitLab: accounts, the PR tools, the watcher and review and merge. Any number of
   instances with several accounts each, including ones on a port, under a sub-path, on plain http (chosen when the account
   is added) or with another host name for SSH. Forgejo has no API for resolving a review thread, so `pr_reply` says the
