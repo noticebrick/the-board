@@ -351,12 +351,22 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     if (sure) await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task")
   }
 
+  /** Opens or closes what folds: the subtasks of a task, the closed ones, or the progress of a task. */
+  const toggleFold = (key: string) => {
+    const next = new Set(toggled)
+    if (!next.delete(key)) next.add(key)
+    toggled = next
+    changed.Fire()
+  }
+
   const taskMenu = async (feed: Feed, item: Task, place: MenuPlace) => {
     const { tasks, entries } = feed.snapshot()
     const prs = entries.filter((entry) => entry.task === item.id)
+    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id)
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
+        ...(progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" as const }] : []),
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
         { id: "copy", title: "Copy title", icon: "copy" },
@@ -365,7 +375,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         { id: "delete", title: "Delete task", icon: "trash", danger: true },
       ],
     })
-    if (choice === "session") openSession(feed, item.sessionID, "This task")
+    if (choice === "work") toggleFold(`work:${item.id}`)
+    else if (choice === "session") openSession(feed, item.sessionID, "This task")
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
     else if (choice === "delete") await deleteTask(feed, item)
@@ -575,12 +586,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       showArchived = !showArchived
       changed.Fire()
     },
-    fold(key) {
-      const next = new Set(toggled)
-      if (!next.delete(key)) next.add(key)
-      toggled = next
-      changed.Fire()
-    },
+    fold: toggleFold,
     filter(tone) {
       filter = tone
       changed.Fire()

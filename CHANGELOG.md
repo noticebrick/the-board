@@ -4,6 +4,9 @@
 
 First public release.
 
+- Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
+  command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
+  last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.
 - Goals. Give the board a larger piece of work and a Coordinator splits it into steps. Once you approve the plan, the board starts an agent
   for each step, has the work reviewed and merges it into a branch of the goal, which is yours to merge. It asks you when a step keeps
   failing, and pauses the goal at its spending limit.

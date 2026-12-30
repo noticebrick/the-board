@@ -72,6 +72,11 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
           type: "string",
           description: "Optional short description. Leave it out to keep the current note; send an empty string to clear it.",
         },
+        waitsFor: {
+          type: "string",
+          description:
+            "Optional: what a blocked, paused or pending task waits for when the board cannot see it: the id of another task, or a few words. Commands, CI, reviews and questions show by themselves. Cleared when the task is worked on or closed.",
+        },
       },
       required: ["id", "title", "status"],
       additionalProperties: false,
@@ -79,7 +84,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     execute: async (input, context) => {
       requireCapital("title", (input as { title: string }).title)
       const { task, created } = await tasks.upsert(
-        input as { id: string; title: string; status: TaskStatusID; parent?: string; note?: string },
+        input as { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string },
         (await owner(context.sessionID)).sessionID,
       )
       notify()

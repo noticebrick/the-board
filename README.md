@@ -16,6 +16,10 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   `working` for hours gets a reminder attached to its next wake-up. Each row shows the agent working on it, the
   task, its PRs and its status. Finished root tasks can be archived, and any task can be deleted from its menu
   (after a confirmation that lists what goes with it).
+- **What each task is waiting for.** A task that is not finished has one line on its row: your answer, CI or a review, a
+  command and since when, its subagents, another task, or that nothing is running for it. Open it for everything: what runs
+  now with each subagent's last sign of life, what it waits for, and what was done. The board works this out from its queue,
+  PRs, questions, subagents and goal plans, without asking an agent.
 - **Pull requests.** `pr_create`, `pr_comment`, `pr_conversations`, `pr_reply`, `pr_edit`, `pr_close`, `pr_view`,
   and `pr_status` talk to the host's API directly (no `gh` or `glab` needed) and keep the board in sync, on GitHub, GitLab, Gitea and Forgejo. Raw `gh pr ...`, `glab mr ...`, `tea pr ...` and `fj pr ...` calls are rejected.
 - **Git accounts.** A person adds accounts on the board itself (press `a`, in the terminal panel and on the web page): GitHub, GitLab, Gitea or Forgejo, on a public
@@ -270,7 +274,7 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | --------- | -------------------------------------------------------------------------------------------------------- |
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Goals     | Start a goal of any [kind](#goals), approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. A bug shows its theories with their verdicts, one big change how many parts are done. |
-| Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
+| Roadmap   | Press the line under a task for what it is doing and waiting for. Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it. |
 | PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
 | Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
 | Queue     | See the running, waiting and finished commands, and the load of the machine.                             |

@@ -35,6 +35,19 @@ export type Task = {
   agent?: string | null
   createdAt: number
   updatedAt: number
+  /** When the status last changed. Left out by tasks from before it was kept. */
+  statusAt?: number
+  /** What the agent says it waits for, where the board cannot see it: a task id or a few words. */
+  waitsFor?: string
+}
+
+/** Statuses in which what a task said it waited for is over. */
+const MOVING: TaskStatusID[] = ["working", "verifying", "completed", "cancelled"]
+
+const move = (task: Task, status: TaskStatusID, now: number) => {
+  if (task.status !== status || task.statusAt === undefined) task.statusAt = now
+  task.status = status
+  if (MOVING.includes(status)) delete task.waitsFor
 }
 
 export const normalizeTaskId = (raw: string) => {
@@ -108,14 +121,14 @@ export class TaskStore extends JsonStore<Task[]> {
   }
 
   upsert(
-    input: { id: string; title: string; status: TaskStatusID; parent?: string; note?: string },
+    input: { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string },
     sessionID: string | null,
   ) {
     return this.exclusive(() => this.write(input, sessionID))
   }
 
   private async write(
-    input: { id: string; title: string; status: TaskStatusID; parent?: string; note?: string },
+    input: { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string },
     sessionID: string | null,
   ) {
     await this.refresh()
@@ -145,10 +158,14 @@ export class TaskStore extends JsonStore<Task[]> {
       this.tasks.push(task)
     }
     task.title = title
-    task.status = input.status
+    move(task, input.status, now)
     if (!isClosed(task)) task.archived = false
     if (parent !== undefined) task.parent = parent
     if (input.note !== undefined) task.note = input.note.trim()
+    if (input.waitsFor !== undefined) {
+      if (input.waitsFor.trim()) task.waitsFor = input.waitsFor.trim()
+      else delete task.waitsFor
+    }
     if (!task.sessionID) task.sessionID = sessionID
     task.updatedAt = now
     await this.save()
@@ -211,7 +228,7 @@ export class TaskStore extends JsonStore<Task[]> {
       await this.refresh()
       const task = this.tasks.find((t) => t.id === normalizeTaskId(id))
       if (!task || !from.includes(task.status)) return undefined
-      task.status = status
+      move(task, status, Date.now())
       task.updatedAt = Date.now()
       await this.save()
       return task
@@ -229,7 +246,7 @@ export class TaskStore extends JsonStore<Task[]> {
       const task = this.tasks.find((t) => t.id === key)
       if (!task || (task.status !== "in_review" && task.status !== "ready") || otherPrs > 0) return undefined
       if (this.below(key).some((t) => !isClosed(t))) return undefined
-      task.status = "completed"
+      move(task, "completed", Date.now())
       task.updatedAt = Date.now()
       await this.save()
       return task

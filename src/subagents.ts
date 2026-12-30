@@ -3,28 +3,40 @@ import { globalState } from "./json-store.js"
 
 export type Subagent = { sessionID: string; title: string; main: string }
 
+/** `started` is when the board first saw it, and `sign` its last tool call. */
+type Seen = Subagent & { started: number; sign?: number }
+
 type SessionInfo = (sessionID: string) => Promise<unknown>
 
 /** The subagents seen since the server started. Shared by a project's plugin instances: a subagent can work in another folder than its main agent. */
-const seen = () => globalState("subagents", () => new Map<string, Subagent>())
+const seen = () => globalState("subagents", () => new Map<string, Seen>())
 
 export function rememberSubagent(subagent: Subagent) {
   const all = seen()
+  const known = all.get(subagent.sessionID)
   all.delete(subagent.sessionID)
-  all.set(subagent.sessionID, subagent)
+  all.set(subagent.sessionID, { ...known, ...subagent, started: known?.started ?? Date.now() })
   if (all.size > 200) all.delete(all.keys().next().value!)
 }
 
-/** The subagents of one main agent that are in a turn now. */
-export async function workingSubagents(main: string, sessionInfo: SessionInfo): Promise<Subagent[]> {
+/** A tool call of a subagent. */
+export function signSubagent(sessionID: string) {
+  const known = seen().get(sessionID)
+  if (known) known.sign = Date.now()
+}
+
+/** The subagents of one main agent that are in a turn now, with since when and their last sign of life. */
+export async function workingSubagents(main: string, sessionInfo: SessionInfo): Promise<(Subagent & { since: number; seen?: number })[]> {
   const family = [...seen().values()].filter((s) => s.main === main)
   const working = await Promise.all(
     family.map(async (s) => {
       const info = (await sessionInfo(s.sessionID).catch(() => undefined)) as { time?: SessionTimes } | undefined
-      return !!info && !turnEnded(info.time)
+      if (!info || turnEnded(info.time)) return []
+      const last = Math.max(s.sign ?? 0, info.time?.updated ?? 0)
+      return [{ sessionID: s.sessionID, title: s.title, main: s.main, since: info.time?.busy ?? s.started, ...(last ? { seen: last } : {}) }]
     }),
   )
-  return family.filter((_, i) => working[i])
+  return working.flat()
 }
 
 /** True while a subagent of this main agent is in a turn, or something will still wake it. */

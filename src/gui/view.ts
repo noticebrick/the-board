@@ -7,6 +7,7 @@ import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap
 import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
 import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
+import { workLine, workSections } from "../work.js"
 import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
@@ -426,6 +427,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task.parent)?.agent : undefined
     const about = closed ? "" : dots(row.under, task.agent === above ? undefined : task.agent, prs.join(" "), task.note)
     const used = spend?.tasks[task.id]
+    const work = snapshot.work?.find((item) => item.task === task.id)
+    const line = work && workLine(work, now)
+    const opened = state.toggled.has(`work:${task.id}`)
     // The icon says it for the common ones; a word is for what is out of the ordinary.
     const worded = !closed && task.status !== "pending" && task.status !== "working"
     const tone = taskTone(task.status)
@@ -438,6 +442,22 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.col({ ...grown, gap: 3 }, [
           title(task.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
           about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+          line
+            ? ui.box({ key: `work:${task.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task.id}`)) }, [
+                small(line.text, { ...(opened ? { maxLines: 4 } : { truncate: true, noWrap: true }), color: line.alert ? "status-warning" : "text-muted" }),
+              ])
+            : null,
+          work && opened
+            ? ui.col(
+                { key: `progress:${task.id}`, w: "full", gap: 8, pt: 4, pb: 2 },
+                workSections(work, now).map((section) =>
+                  ui.col({ key: section.heading, w: "full", gap: 2 }, [
+                    small(section.heading, { weight: 500, color: "text-muted" }),
+                    ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" })),
+                  ]),
+                ),
+              )
+            : null,
           used ? small(spent(used), { tabular: true, help: spendParts(used).join("\n") }) : null,
         ]),
         worded ? ui.text(statusOf(task), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,

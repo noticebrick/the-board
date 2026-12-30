@@ -17,6 +17,7 @@ import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
 import { buildRoadmap, outline, ROADMAP_PARTS, roadmapParts, treeLines, unfoldTo, type OutlineRow } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
+import { workLine, workSections } from "../work.js"
 import { markedName } from "../role-marks.js"
 import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task, type TaskTone } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
@@ -86,6 +87,7 @@ export function Board(props: { host: BoardHost }) {
   const snapQuestions = createMemo(() => snapshot().questions)
   const snapStates = createMemo(() => snapshot().states)
   const snapAgents = createMemo(() => snapshot().agents)
+  const workByTask = createMemo(() => new Map((snapshot().work ?? []).map((item) => [item.task, item])))
   const snapQueue = createMemo(() => snapshot().queue)
   const [tab, setTab] = createSignal<Tab>("prs")
   const [selectedTask, setSelectedTask] = createSignal<string | undefined>()
@@ -276,6 +278,7 @@ export function Board(props: { host: BoardHost }) {
     const choice = await host.dialogs.select<string>({
       title: task.title,
       options: [
+        ...(workByTask().has(task.id) ? [{ title: toggled().has(`work:${task.id}`) ? "Hide progress" : "Show progress", value: "work" }] : []),
         { title: "Copy title", value: "copy" },
         { title: "Go to session", value: "session", disabled: !task.sessionID },
         ...(archivable ? [{ title: "Archive task", value: "archive" }] : []),
@@ -288,7 +291,8 @@ export function Board(props: { host: BoardHost }) {
         ...(used ? [compactSpend(used), spendParts(used).slice(0, 2).join(" · "), spendParts(used).slice(2, 4).join(" · ")].map((title, index) => ({ title, value: `usage:${index}`, disabled: true })) : []),
       ],
     })
-    if (choice === "session") openSession(task.sessionID, "This task")
+    if (choice === "work") fold(`work:${task.id}`)
+    else if (choice === "session") openSession(task.sessionID, "This task")
     else if (choice === "copy") {
       if (host.navigation.copy(task.title)) host.toast(`Copied "${task.title}"`, "success")
       else host.toast("Could not copy to the clipboard", "warning")
@@ -1526,6 +1530,11 @@ export function Board(props: { host: BoardHost }) {
       const used = task && spend()?.tasks[task.id]
       return used ? compactSpend(used) : ""
     }
+    // What the task waits for or what runs for it, under its title.
+    const work = () => (task && !row.archived ? workByTask().get(task.id) : undefined)
+    const line = () => (work() ? workLine(work()!, now()) : undefined)
+    const opened = () => !!task && toggled().has(`work:${task.id}`)
+    const under = () => row.prefix.length + 2
     // At the end of the line, or on a narrow screen on a line of its own, so the title keeps its room.
     const besideText = () => (spendText() && !narrow() ? `  ${spendText()}` : "")
     const titleMax = () =>
@@ -1593,6 +1602,26 @@ export function Board(props: { host: BoardHost }) {
             </text>
           </Show>
         </box>
+        <Show when={line()}>
+          <box flexDirection="row" onMouseUp={() => fold(`work:${task!.id}`)}>
+            <text flexShrink={0}>{" ".repeat(under())}</text>
+            <text flexShrink={1} wrapMode={opened() ? "word" : "none"} fg={line()!.alert ? color("warning") : theme.text.muted}>
+              {opened() || roadmapWidth() === 0 ? line()!.text : clip(line()!.text, Math.max(8, roadmapWidth() - under()))}
+            </text>
+          </box>
+        </Show>
+        <Show when={opened() && work()}>
+          <box flexDirection="column" paddingLeft={under()} marginBottom={1}>
+            <For each={workSections(work()!, now())}>
+              {(section) => (
+                <box flexDirection="column">
+                  <text fg={theme.text.base}>{section.heading}</text>
+                  <For each={section.lines}>{(item) => <text fg={item.alert ? color("warning") : theme.text.muted}>{`  ${item.text}`}</text>}</For>
+                </box>
+              )}
+            </For>
+          </box>
+        </Show>
         <Show when={narrow() && spendText()}>
           <text flexShrink={0} wrapMode="none" fg={treeGray}>
             {`${" ".repeat(row.prefix.length + 2)}${spendText()}`}

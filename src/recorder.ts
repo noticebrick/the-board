@@ -101,6 +101,7 @@ export function createRecorder(deps: RecorderDeps) {
     sign(sessionID: string) {
       shared.signs[sessionID] = Date.now()
     },
+    signed: (sessionID: string) => shared.signs[sessionID],
     /** The agent with its warning, when it has one. */
     mark(agent: AgentInfo): AgentInfo {
       const flag = shared.flags[agent.sessionID]

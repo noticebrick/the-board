@@ -5,6 +5,7 @@ import type { ProjectAccount } from "./view/project-accounts"
 import type { Question } from "./questions"
 import type { Entry } from "./store"
 import type { Task } from "./tasks"
+import type { TaskWork } from "./work"
 
 export type Snapshot = {
   states: { id: string; label: string; description: string; urgency: number; terminal: boolean }[]
@@ -12,6 +13,8 @@ export type Snapshot = {
   tasks: Task[]
   questions: Question[]
   agents: AgentInfo[]
+  /** What each unfinished task waits for, runs and has done. Left out by a server from before it. */
+  work?: TaskWork[]
   queue: {
     capacity: number
     used: number

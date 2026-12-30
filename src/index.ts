@@ -29,14 +29,15 @@ import { QUIET_MS } from "./stuck.js"
 import { REVIEW_REQUEST } from "./tools/watcher.js"
 import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
-import { QuestionStore, wakeText } from "./questions.js"
+import { QuestionStore, wakeText, type Question } from "./questions.js"
+import { taskWork, type Helper, type Sign } from "./work.js"
 import { TheBoard } from "./rpc.js"
 import { restartControl } from "./restart.js"
 import { refusing } from "./refusal.js"
-import { hasHelp, rememberSubagent, workingSubagents } from "./subagents.js"
+import { hasHelp, rememberSubagent, signSubagent, workingSubagents } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
-import { activity, buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
+import { activity, buildAgents, isActive, runningJobs, turnEnded, type AgentInfo, type SessionTimes } from "./agents.js"
 import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
 import { diffParts, hashPart } from "./sync-server.js"
 import { ActivityLog } from "./activity.js"
@@ -167,16 +168,43 @@ export default Plugin.define({
       quietMs: () => stuckMinutes() * 60_000,
     })
 
+    // What each unfinished task waits for and what runs for it.
+    const workOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], asked: Question[], found: AgentInfo[]) => {
+      const turns: Record<string, Sign> = {}
+      const helpers: Record<string, Helper[]> = {}
+      const cached = async (id: string) => {
+        const time = await sessionTimes(id)
+        return time ? { time } : undefined
+      }
+      await Promise.all(
+        found.filter(isActive).map(async ({ sessionID, busy }) => {
+          if (busy) {
+            const time = await sessionTimes(sessionID)
+            const seen = Math.max(recorder.signed(sessionID) ?? 0, time?.updated ?? 0)
+            turns[sessionID] = { since: time?.busy, ...(seen ? { seen } : {}) }
+          }
+          helpers[sessionID] = await workingSubagents(sessionID, cached)
+        }),
+      )
+      const [reporting, plans, items] = await Promise.all([dispatches.reporting(), goalDeps.goals.list(), recorder.list()])
+      const { jobs } = queue.snapshot(projectID)
+      const { recent } = queue.history(projectID)
+      return taskWork({ tasks: allTasks, entries, questions: asked, jobs, recent, agents: found, names: named, turns, helpers, reporting, goals: plans, activity: items })
+    }
+
     const board = async () => {
       const named = await names.all()
       const [allTasks, entries] = await Promise.all([tasks.list(), store.list()])
       const queueSnapshot = queue.snapshot(projectID)
+      const asked = await questions.list()
+      const found = (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark)
       return {
         states: STATES.map((s) => ({ ...s })),
         entries: entries.map((e) => ({ ...e, agent: (e.sessionID && named[e.sessionID]) || null })),
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
-        questions: await questions.list(),
-        agents: (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark),
+        questions: asked,
+        agents: found,
+        work: await workOf(named, allTasks, entries, asked, found),
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts, detect: detectHost }),
         queue: {
           ...queueSnapshot,
@@ -516,7 +544,14 @@ export default Plugin.define({
     const inToolCall = (sessionID: string) => tracker.busy(sessionID)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
-        void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
+        void ownerOf(sessionInfo, event.sessionID)
+          .then(({ sessionID, subagent }) => {
+            recorder.sign(sessionID)
+            if (!subagent) return
+            rememberSubagent({ ...subagent, main: sessionID })
+            signSubagent(subagent.sessionID)
+          })
+          .catch(() => undefined)
         // A refused call gets no execute.after.
         if (refusalFor(event.tool, event.input)) return
         tracker.begin(event.id, event.sessionID, event.tool)

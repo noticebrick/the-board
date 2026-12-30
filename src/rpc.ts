@@ -48,9 +48,44 @@ const task = {
     agent: { type: ["string", "null"] },
     createdAt: { type: "number" },
     updatedAt: { type: "number" },
+    statusAt: { type: "number" },
+    waitsFor: { type: "string" },
   },
   required: ["id", "title", "status", "parent", "note", "sessionID", "archived", "createdAt", "updatedAt"],
   additionalProperties: false,
+} as const
+
+// What each unfinished task waits for, runs and has done (see work.ts).
+const work = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      task: { type: "string" },
+      held: { const: true },
+      waits: {
+        type: "array",
+        items: { type: "object", properties: { text: { type: "string" }, since: { type: "number" }, you: { const: true } }, required: ["text"], additionalProperties: false },
+      },
+      now: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { kind: { enum: ["turn", "command", "subagent", "pr"] }, text: { type: "string" }, since: { type: "number" }, seen: { type: "number" } },
+          required: ["kind", "text"],
+          additionalProperties: false,
+        },
+      },
+      done: {
+        type: "array",
+        items: { type: "object", properties: { text: { type: "string" }, at: { type: "number" }, failed: { const: true } }, required: ["text", "at"], additionalProperties: false },
+      },
+      idle: { type: ["number", "null"] },
+      stuck: { type: "string" },
+    },
+    required: ["task", "waits", "now", "done"],
+    additionalProperties: false,
+  },
 } as const
 
 const state = {
@@ -300,6 +335,7 @@ const snapshot = {
     questions: { type: "array", items: question },
     agents: { type: "array", items: agent },
     account: projectAccount,
+    work,
     queue: {
       type: "object",
       properties: {
@@ -368,6 +404,7 @@ const usage = {
     memPercent: { type: "number" },
     cpuPercent: { type: "number" },
     restart,
+    work,
   },
   required: ["capacity", "used", "freeMemoryMb", "memPercent", "cpuPercent"],
   additionalProperties: false,

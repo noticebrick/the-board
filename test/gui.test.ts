@@ -28,6 +28,23 @@ async function open(snapshot: Snapshot, tab?: string) {
 const missing: Reply = { ok: false, status: 400, text: '{"_tag":"RpcError","type":"rpc.unavailable","message":"RPC is unavailable: the-board"}', json: { message: "RPC is unavailable: the-board" } }
 const offline: Reply = { ok: false, status: 0, text: "", error: "connection refused" }
 
+describe("what a task is waiting for", () => {
+  test("is one line on its row, and everything when opened", async () => {
+    const work = [{ task: "t1", waits: [], now: [{ kind: "command" as const, text: 'Running "Run tests"', since: 640_000 }], done: [{ text: '"Build" finished', at: 940_000 }] }]
+    const host = await open(board({ tasks: [task({})], work }), "roadmap")
+    const panel = host.draw()
+    expect(words(panel)).toContain('Running "Run tests" · 6m')
+    expect(words(panel)).not.toContain('"Build" finished')
+    byKey(panel, "work:t1")!.props.onPress()
+    expect(words(host.draw())).toContain('"Build" finished · 60s ago')
+    host.reply.menu = "work"
+    byKey(host.draw(), "task:t1")!.props.onPress()
+    await host.pass(10)
+    expect(host.done.menus.at(-1).items[0]).toMatchObject({ id: "work", title: "Hide progress" })
+    expect(words(host.draw())).not.toContain('"Build" finished')
+  })
+})
+
 describe("which questions to tell about", () => {
   test("not the ones already open when the project was first read", () => {
     const watch = createQuestionWatch(5000)
