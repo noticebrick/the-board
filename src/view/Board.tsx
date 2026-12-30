@@ -17,6 +17,7 @@ import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
 import { buildRoadmap, outline, ROADMAP_PARTS, roadmapParts, treeLines, unfoldTo, type OutlineRow } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
+import { markedName } from "../role-marks.js"
 import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task, type TaskTone } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
@@ -1124,7 +1125,7 @@ export function Board(props: { host: BoardHost }) {
               border
               borderStyle="rounded"
               borderColor={selected() || agent.stuck ? color("warning") : isActive(agent) ? color("success") : theme.border}
-              title={` ${clip(agent.name, 14)} · ${seen()} `}
+              title={` ${clip(markedName(agent.name, agent.role), 16)} · ${seen()} `}
               flexDirection="column"
               paddingLeft={1}
               paddingRight={1}

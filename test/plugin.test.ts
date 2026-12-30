@@ -366,7 +366,7 @@ describe("an agent with a role", () => {
     const start = async (by: string, input: object) => {
       const said = await board.call("agent_dispatch", by, { task: "Do the thing", ...input })
       const { sessionID, location, permissions, model } = w.created.at(-1)!
-      return { said, sessionID, directory: location.directory, permissions, model, name: w.sessions.get(sessionID)!.title! }
+      return { said, sessionID, directory: location.directory, permissions, model, name: w.sessions.get(sessionID)!.title!.replace(/^[^\w] /, "") }
     }
     return { w, board, boss, start }
   }
@@ -389,6 +389,7 @@ describe("an agent with a role", () => {
     w.sessions.get(worker.sessionID)!.time = { created: 1, updated: Date.now(), busy: Date.now() }
     const agent = (await board.rpc("list")).agents.find((a: { sessionID: string }) => a.sessionID === worker.sessionID)
     expect(agent).toMatchObject({ role: "Worker", startedBy: w.sessions.get(boss)!.title })
+    expect(w.sessions.get(worker.sessionID)!.title).toBe(`■ ${worker.name}`)
     expect(await board.call("agent_status", boss, { agent: worker.name })).toContain(`${worker.name}, Worker: `)
   })
 

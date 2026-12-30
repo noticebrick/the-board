@@ -51,6 +51,7 @@ import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { startFolder } from "./copies.js"
+import { markedName } from "./role-marks.js"
 import { endCut } from "./server-start.js"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
@@ -726,6 +727,7 @@ export default Plugin.define({
         return !notFound(error)
       }
     }
+    const titleOf = async (sessionID: string) => markedName(await names.assign(sessionID, sessionExists), (await agentRoles.get(sessionID))?.name)
     const named = new Set<string>()
     const naming = await ctx.session
       .hook("context", (event) => {
@@ -739,8 +741,8 @@ export default Plugin.define({
             if (subagent) rememberSubagent({ ...subagent, main })
             return
           }
-          const name = await names.assign(event.sessionID, sessionExists)
-          if (info.title !== name) await ctx.session.update({ sessionID: event.sessionID, title: name })
+          const title = await titleOf(event.sessionID)
+          if (info.title !== title) await ctx.session.update({ sessionID: event.sessionID, title })
         })().catch(() => named.delete(event.sessionID))
       })
       .catch(() => undefined)
@@ -748,12 +750,12 @@ export default Plugin.define({
     const keepName = await ctx.session
       .hook("title", async (event) => {
         try {
-          const name = await within(2000, (async () => {
+          const title = await within(2000, (async () => {
             const info = (await sessionInfo(event.sessionID)) as { parentID?: string } | undefined
             if (!info || info.parentID) return undefined
-            return names.assign(event.sessionID, sessionExists)
+            return titleOf(event.sessionID)
           })())
-          if (name) event.result = name
+          if (title) event.result = title
         } catch {}
       })
       .catch(() => undefined)

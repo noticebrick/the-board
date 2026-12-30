@@ -5,6 +5,7 @@ import { activity, starterName } from "../agents.js"
 import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
+import { markedName } from "../role-marks.js"
 import { deniesShell, findRole, permissionsFor, requireCopy, type AgentRole, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
@@ -69,7 +70,7 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
     const folder = made ? await folderIn(made, directory) : directory
     sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, asked: directory })
     const name = await names.assign(sessionID, async () => true)
-    await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
+    await ctx.session.update({ sessionID, title: markedName(name, role?.name) }).catch(() => undefined)
     const copy = input.copy ?? made
     if (role) {
       const given: AgentRole = {

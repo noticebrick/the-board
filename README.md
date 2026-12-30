@@ -287,6 +287,9 @@ decide, or a task or PR that waits for you. Each project with something going on
 on, and whether they are working, stuck or at rest. Select an agent to go to its session. One with a question or a goal
 also opens that project's board on it.
 
+A symbol before an agent's name shows its role, here and in the list of sessions: `◆` Coordinator, `■` Worker, `◎` Reviewer,
+`△` Investigator, `✕` Challenger and `○` a role of your own.
+
 The **Board** page in Settings adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
 

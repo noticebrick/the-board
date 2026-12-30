@@ -1,4 +1,5 @@
 import { lastSeen } from "../agents.js"
+import { markedName } from "../role-marks.js"
 import type { ProjectAgent, ProjectBoard, Projects } from "../projects.js"
 import { failureOfError, type Feed } from "./feed.js"
 import { ago, count, dots } from "./format.js"
@@ -101,7 +102,7 @@ export function drawProjects(kit: Kit, state: ProjectsState, act: ProjectsAction
     listRow(
       { key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) },
       lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined),
-      [title(agent.name, { weight: "medium" }), ...lines],
+      [title(markedName(agent.name, agent.role), { weight: "medium" }), ...lines],
     )
 
   const waiting = needsYou(data)

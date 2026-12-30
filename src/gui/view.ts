@@ -1,5 +1,6 @@
 import type { ActivityItem } from "../activity.js"
 import { isActive, lastSeen, type AgentInfo } from "../agents.js"
+import { markedName } from "../role-marks.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
 import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
@@ -602,7 +603,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)),
           mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
           [
-            title(agent.name, { weight: "medium" }),
+            title(markedName(agent.name, agent.role), { weight: "medium" }),
             origin(agent),
             small(lastSeen(agent, now)),
             agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,

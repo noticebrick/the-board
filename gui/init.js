@@ -1587,6 +1587,11 @@ function createOutput(ctx, ui, act) {
   };
 }
 
+// src/role-marks.ts
+var MARKS = { Coordinator: "◆", Worker: "■", Reviewer: "◎", Investigator: "△", Challenger: "✕" };
+var OWN = "○";
+var markedName = (name, role) => role ? `${Object.hasOwn(MARKS, role) && MARKS[role] || OWN} ${name}` : name;
+
 // src/gui/projects.ts
 var MISSING_MS = 60000;
 function createProjects(now, onChange) {
@@ -1660,7 +1665,7 @@ function drawProjects(kit, state, act, lead, retry) {
     return [
       state.problem ? message("circle-exclamation", "The projects did not load", state.problem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(retry) })) : ui.col({ w: "full", center: true, py: 48 }, [ui.loader({ size: 16 })])
     ];
-  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined), [title(agent.name, { weight: "medium" }), ...lines]);
+  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined), [title(markedName(agent.name, agent.role), { weight: "medium" }), ...lines]);
   const waiting = needsYou(data);
   const needs = waiting.length ? [
     listHeading("Needs you", waiting.length, { key: "needs-you" }, ui.box({ w: 6, h: 6, radius: 3, fill: "status-warning" })),
@@ -3058,7 +3063,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     };
     return [scope, start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
       listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
-        title(agent.name, { weight: "medium" }),
+        title(markedName(agent.name, agent.role), { weight: "medium" }),
         origin(agent),
         small(lastSeen(agent, now)),
         agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
