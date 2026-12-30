@@ -271,6 +271,23 @@ describe("roadmap and PRs", () => {
     expect(words(host.draw())).toContain("Old work")
   })
 
+  test("shows how far it is, folds what is done, and cuts down to one kind of status", async () => {
+    const tasks = [task({}), task({ id: "a", title: "Lexer", status: "completed", parent: "t1" }), task({ id: "b", title: "Errors", status: "blocked", parent: "t1", note: "Needs a spec." }), task({ id: "c", title: "Docs", status: "pending" })]
+    const host = await open(board({ tasks }), "roadmap")
+    const text = words(host.draw())
+    for (const part of ["1 of 4 completed", "25%", "1/2", "Errors", "Alma · Needs a spec.", "1 completed"]) expect(text).toContain(part)
+    expect(text).not.toContain("Lexer")
+    byKey(host.draw(), "closed:t1")!.props.onPress()
+    expect(words(host.draw())).toContain("Lexer")
+    byKey(host.draw(), "fold:t1")!.props.onPress()
+    expect(words(host.draw())).not.toContain("Errors")
+    byKey(host.draw(), "filter:danger")!.props.onPress()
+    expect(words(host.draw())).toContain("Build the parser · Alma · Needs a spec.")
+    expect(byKey(host.draw(), "task:c")).toBeUndefined()
+    byKey(host.draw(), "filter:danger")!.props.onPress()
+    expect(byKey(host.draw(), "task:c")).toBeDefined()
+  })
+
   test("deletes a task after saying what goes with it", async () => {
     const host = await open(work, "roadmap")
     host.reply.menu = "delete"
@@ -283,6 +300,7 @@ describe("roadmap and PRs", () => {
   test("offers to archive only what can be archived", async () => {
     const host = await open(board({ tasks: [task({}), task({ id: "done", title: "Done", status: "completed" })] }), "roadmap")
     byKey(host.draw(), "task:t1")!.props.onPress()
+    byKey(host.draw(), "closed:")!.props.onPress()
     host.reply.menu = "archive"
     byKey(host.draw(), "task:done")!.props.onPress()
     await host.pass(100)

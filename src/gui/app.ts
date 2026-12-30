@@ -1,7 +1,7 @@
 import type { Question } from "../questions.js"
 import type { Entry } from "../store.js"
 import { tabParts, type Part } from "../sync.js"
-import { canArchive, deletionScope, type Task } from "../tasks.js"
+import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
@@ -56,6 +56,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   let asking = false
   let sending: string | undefined
   let showArchived = false
+  let toggled: ReadonlySet<string> = new Set()
+  let filter: TaskTone | undefined
   /** What was typed for a question that is not open now. */
   const drafts = new Map<string, { answer: string; side: string; picked?: number[] }>()
 
@@ -341,6 +343,16 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       showArchived = !showArchived
       changed.Fire()
     },
+    fold(key) {
+      const next = new Set(toggled)
+      if (!next.delete(key)) next.add(key)
+      toggled = next
+      changed.Fire()
+    },
+    filter(tone) {
+      filter = tone
+      changed.Fire()
+    },
     retry: () => void load(feed),
   })
 
@@ -382,7 +394,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         })
       const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
       return view.Memo("board", version, () => {
-        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, answer, side }
+        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, answer, side }
         return drawPanel(ui, view, props, feed, state, actionsFor(feed))
       })
     },

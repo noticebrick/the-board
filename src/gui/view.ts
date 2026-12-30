@@ -1,10 +1,10 @@
 import { isActive, lastSeen } from "../agents.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
-import { buildRoadmap } from "../roadmap.js"
+import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
 import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
-import { isClosed, TASK_STATUSES, type Task } from "../tasks.js"
+import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Feed } from "./feed.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
@@ -40,6 +40,10 @@ export type PanelState = {
   /** The question an answer, a dismissal or a side question is being sent for. */
   sending?: string
   showArchived: boolean
+  /** The rows of the roadmap that were folded or unfolded, by key. */
+  toggled: ReadonlySet<string>
+  /** The part of the progress bar the roadmap is cut down to. */
+  filter?: TaskTone
   answer: Editor
   side: Editor
 }
@@ -57,6 +61,8 @@ export type Actions = {
   taskMenu(task: Task, anchorKey: string): void
   prMenu(entry: Entry, anchorKey: string): void
   toggleArchived(): void
+  fold(key: string): void
+  filter(tone: TaskTone | undefined): void
   retry(): void
 }
 
@@ -318,23 +324,134 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const prsOf = (id: string) => snapshot.entries.filter((entry) => entry.task === id)
   const statusOf = (task: Pick<Task, "status">) => TASK_STATUSES.find((status) => status.id === task.status)?.label ?? task.status
 
-  const taskRow = (task: Task, depth: number, archived: boolean) => {
+  /** A task's status as a shape and a color, so a list can be read without its words. */
+  const glyph = (task: Pick<Task, "status">) => {
+    const tone = taskTone(task.status)
+    const color: Color = tone === undefined ? "icon-weak" : tone === "accent" ? "accent" : `status-${tone}`
+    const named: Partial<Record<Task["status"], IconName>> = {
+      waiting_human: "circle-exclamation",
+      blocked: "circle-ban-sign",
+      in_review: "eye",
+      ready: "circle-check",
+      verifying: "flask",
+      completed: "circle-check",
+      cancelled: "circle-x",
+      paused: "clock",
+    }
+    const icon = named[task.status]
+    if (icon) return ui.icon(icon, { size: 16, color })
+    // Not started is an empty ring, and being worked on a filled one.
+    return ui.box({ w: 16, h: 16, pad: 2 }, [
+      ui.frame({ w: 12, h: 12, radius: 6, border: color, align: "center", justify: "center" }, [task.status === "working" ? dot("accent") : null]),
+    ])
+  }
+
+  const indent = (depth: number) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 16 : 24)
+
+  /** The roadmap's rows stand close together, with a hairline only where the next top-level task starts. */
+  const roadmapRow = (props: UiFrameProps & { key: string }, last: boolean, fold: Child, children: Child[]) =>
+    ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...(last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}), ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children])
+
+  const foldButton = (key: string, folded: boolean, name: string) =>
+    ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
+      ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }),
+    ])
+
+  const meterOf = ({ done, total }: { done: number; total: number }) =>
+    total === 0
+      ? null
+      : ui.row({ gap: 8, align: "center", h: 16 }, [
+          narrow ? null : ui.progressBar({ w: 56, value: done, max: total, height: 4, tone: done === total ? "success" : "accent", label: "Completed" }),
+          ui.text(`${done}/${total}`, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
+        ])
+
+  const taskRow = (row: Extract<OutlineRow, { kind: "task" }>, last: boolean) => {
+    const { task } = row
     const key = `task:${task.id}`
     const prs = prsOf(task.id).map((entry) => (entry.pr ? `#${entry.pr}` : "PR"))
-    const about = dots(task.agent, prs.join(" "), task.note)
-    return listRow(
-      { key, pl: 16 + Math.min(depth, narrow ? 4 : 8) * 16, ...pressable(`${task.title}, ${statusOf(task)}`, () => act.taskMenu(task, key), true) },
-      null,
-      [title(task.title, { maxLines: 2, color: archived || isClosed(task) ? "text-muted" : "text-chrome" }), archived || !about ? null : small(about, { maxLines: 2 })],
-      [status(statusOf(task), taskTone(task.status))],
+    const closed = isClosed(task) || task.archived
+    const urgent = task.status === "waiting_human" || task.status === "blocked"
+    const about = closed ? "" : dots(row.under, task.agent, prs.join(" "), task.note)
+    // The icon says it for the common ones; a word is for what is out of the ordinary.
+    const worded = !closed && task.status !== "pending" && task.status !== "working"
+    const tone = taskTone(task.status)
+    return roadmapRow(
+      { key, pl: indent(row.depth), help: task.note || undefined, ...pressable(`${task.title}, ${statusOf(task)}`, () => act.taskMenu(task, key), true) },
+      last,
+      row.folded === undefined ? null : foldButton(task.id, row.folded, task.title),
+      [
+        glyph(task),
+        ui.col({ ...grown, gap: 3 }, [
+          title(task.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
+          about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+        ]),
+        worded ? ui.text(statusOf(task), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
+        row.progress ? meterOf(row.progress) : null,
+      ],
     )
   }
 
+  const closedRow = (row: Extract<OutlineRow, { kind: "closed" }>, last: boolean) =>
+    roadmapRow(
+      { key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) },
+      last,
+      ui.icon(row.folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }),
+      [muted(`${row.count} ${row.completed ? "completed" : "closed"}`)],
+    )
+
+  /** How far the project is: a bar with a part for each kind of status, and the counts, which cut the list down to one kind. */
+  const progress = () => {
+    const parts = roadmapParts(snapshot.tasks)
+    const total = parts.reduce((sum, part) => sum + part.count, 0)
+    if (total === 0) return null
+    const done = parts.find((part) => part.tone === "success")?.count ?? 0
+    const fill = (tone: TaskTone): Color => (tone === "accent" ? "accent" : tone === "muted" ? "surface-press" : `status-${tone}`)
+    return strip({ key: "progress", direction: "col", gap: 10, pt: 14, pb: 8 }, [
+      ui.row({ w: "full", px: 16, justify: "between", align: "center" }, [
+        title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
+        title(`${Math.round((done / total) * 100)}%`, { weight: "medium", tabular: true }),
+      ]),
+      ui.box({ w: "full", px: 16 }, [
+        ui.row(
+          { w: "full", h: 8, gap: 2, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") },
+          parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })),
+        ),
+      ]),
+      ui.box({ w: "full", scrollX: true, px: 8 }, [
+        ui.frame(
+          { direction: "row", gap: 2, role: "group", label: "Show only", focusGroup: true },
+          parts.map((part) => {
+            const current = state.filter === part.tone
+            return ui.frame(
+              {
+                key: `filter:${part.tone}`,
+                direction: "row",
+                gap: 6,
+                h: 24,
+                px: 8,
+                radius: 6,
+                align: "center",
+                fill: current ? "surface-selected" : undefined,
+                selected: current,
+                ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)),
+              },
+              [
+                ui.box({ w: 6, h: 6, radius: 3, fill: part.tone === "muted" ? "icon-weak" : fill(part.tone) }),
+                ui.text(part.label, { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-muted" }),
+                ui.text(String(part.count), { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-faint", tabular: true }),
+              ],
+            )
+          }),
+        ),
+      ]),
+    ])
+  }
+
   const roadmap = () => {
-    const all = buildRoadmap(snapshot.tasks)
-    const active = all.filter((row) => !row.archived)
-    const archived = all.filter((row) => row.archived)
-    if (all.length === 0) return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work")
+    if (snapshot.tasks.length === 0) return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work")
+    const filter = roadmapParts(snapshot.tasks).some((part) => part.tone === state.filter) ? state.filter : undefined
+    const active = outline(snapshot.tasks, state.toggled, filter)
+    const archived = filter ? [] : buildRoadmap(snapshot.tasks).flatMap((row): OutlineRow[] => (row.archived ? [{ kind: "task", key: row.task.id, task: row.task, depth: row.depth }] : []))
     const rows = [...active, ...(state.showArchived ? archived : [])]
     const divider = archived.length ? active.length : -1
     return ui.virtualList({
@@ -344,9 +461,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       grow: 1,
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 56,
-      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}`,
-      rowKey: (index) => (index === divider ? "archived" : `task:${rows[index > divider && divider >= 0 ? index - 1 : index]!.task.id}`),
+      estimatedRowHeight: 44,
+      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      rowKey: (index) => (index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index]!.key),
       renderRow: (index) => {
         if (index === divider)
           return listHeading(
@@ -356,8 +473,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             null,
             ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }),
           )
-        const row = rows[index > divider && divider >= 0 ? index - 1 : index]!
-        return taskRow(row.task, row.depth, row.archived)
+        const at = index > divider && divider >= 0 ? index - 1 : index
+        const row = rows[at]!
+        const last = !rows[at + 1] || rows[at + 1]!.depth === 0
+        return row.kind === "closed" ? closedRow(row, last) : taskRow(row, last)
       },
     })
   }
@@ -531,7 +650,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const body = !NEEDS[state.tab].every((part) => feed.has(part))
     ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })])
     : state.tab === "roadmap"
-      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [roadmap()])
+      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()])
       : ui.col(
           { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),

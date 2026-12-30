@@ -6,7 +6,7 @@ import { CommandQueue, loopScript, quote } from "../src/queue.js"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildRoadmap } from "../src/roadmap.js"
+import { buildRoadmap, outline, roadmapParts } from "../src/roadmap.js"
 import { QuestionStore, wakeText } from "../src/questions.js"
 import { renderTree } from "../src/tools/tasks.js"
 import { reviewRequestProblem, REVIEW_REQUEST } from "../src/tools/watcher.js"
@@ -433,5 +433,22 @@ describe("reviewRequestProblem", () => {
     ok("See claude@example.com for details")
     ok("this is not an @claude-ish mention")
     ok("")
+  })
+})
+
+describe("outline", () => {
+  const keys = (all: Task[], toggled: string[] = []) => outline(all, new Set(toggled)).map((row) => row.key)
+
+  test("a closed parent hides its tasks, one with open work below it does not", () => {
+    const all = [task("p", { status: "completed" }), task("q", { status: "completed", parent: "p" }), task("r", { status: "completed" }), task("s", { parent: "r" })]
+    expect(keys(all)).toEqual(["r", "s", "closed:"])
+    expect(keys(all, ["closed:"])).toEqual(["r", "s", "closed:", "p"])
+    expect(keys(all, ["closed:", "p"])).toEqual(["r", "s", "closed:", "p", "closed:p"])
+  })
+
+  test("progress counts every level and leaves cancelled tasks out", () => {
+    const all = [task("p"), task("a", { parent: "p" }), task("b", { parent: "a", status: "completed" }), task("c", { parent: "p", status: "cancelled" })]
+    expect(outline(all, new Set())[0]).toMatchObject({ progress: { done: 1, total: 2 } })
+    expect(roadmapParts(all).map((part) => [part.label, part.count])).toEqual([["Completed", 1], ["In progress", 2]])
   })
 })
