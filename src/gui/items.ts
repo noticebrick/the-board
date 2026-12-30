@@ -1,4 +1,4 @@
-import { buttonsFor, goalFromIssue, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { buttonsFor, goalFromIssue, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -22,14 +22,9 @@ export const entryTarget = (entry: Entry): Target => ({ on: "pr", number: entry.
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 /** The open pull request of the project's repository a row of the board is about. */
 export const pullOf = (items: HostItems | undefined, entry: Entry) => items?.pulls.find((item) => same(item.url, entry.url))
-/** The open pull requests nobody on the board opened. */
-export const otherPulls = (items: HostItems | undefined, entries: Entry[]) => items?.pulls.filter((item) => !entries.some((entry) => same(entry.url, item.url))) ?? []
-
 export const workFor = (acts: Acts | undefined, url: string): Work => workOn(url, acts?.actions ?? [], acts?.findings ?? {})
 
-/** The agent of an entry is on these already. */
-const BROKEN = ["resolving_conflicts", "fixing_ci"]
-export const rowButtons = (target: Target, work: Work) => buttonsFor(target.on, work, { head: target.head, broken: BROKEN.includes(target.entry?.state ?? "") })
+const buttonsOf = (target: Target, work: Work) => rowButtons(target.on, work, target.head, target.entry?.state)
 
 const TONES = { working: "accent", stopped: "status-warning", findings: "status-warning", done: "status-success" } as const
 
@@ -62,7 +57,7 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
   const { ui, narrow, on } = kit
   const work = workFor(acts, target.url)
   const latest = work.working[0] ?? work.latest
-  const button = acts && offered ? mainButton(kit, target, rowButtons(target, work).main, act) : null
+  const button = acts && offered ? mainButton(kit, target, buttonsOf(target, work).main, act) : null
   const what = target.on === "issue" ? "issue" : "PR"
   return kit.listRow(
     { key, ...kit.pressable(target.title, () => act.open(target)), ...(offered ? kit.context(key, (place) => act.menu(target, place)) : {}) },
@@ -330,7 +325,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     const choice = await host.menus.open(place, {
       minWidth: 200,
       items: [
-        ...rowButtons(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: (kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line") as IconName })),
+        ...buttonsOf(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: (kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line") as IconName })),
         ...(target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" as const }] : []),
         { id: "comment", title: "Comment", icon: "comment" },
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),

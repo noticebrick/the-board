@@ -1,7 +1,9 @@
 /**
  * The actions on issues and pull requests: their words, which of them fit and the message one ends in. Everything here is
- * pure and imports nothing, so the panel, the web board and the terminal view read the same words from it.
+ * pure and imports only types, so the panel, the web board and the terminal view read the same words from it.
  */
+
+import type { Item } from "./forge/issues.js"
 
 export type ActionKind = "implement" | "investigate" | "review" | "fix"
 export type ActionState = "working" | "done" | "stopped"
@@ -103,6 +105,20 @@ export function buttonsFor(on: "issue" | "pr", work: Work, state: { head?: strin
     more: [...(work.working.length && fitting.main ? [fitting.main] : []), ...fitting.more].filter((kind) => !busy(kind)),
   }
 }
+
+/** What the board has done and is doing, as the `actions` call answers. */
+export type ActionsView = { actions: Action[]; findings: Record<string, Finding[]>; post: Partial<Record<ActionKind, boolean>>; roles: { kind: ActionKind; roles: string[]; standard?: string }[] }
+
+/** The open issues and pull requests of the repository, as the `hostItems` call answers. */
+export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[] }
+
+/** The agent that has a pull request in one of these states is on it already. */
+const BROKEN = ["resolving_conflicts", "fixing_ci"]
+
+export const rowButtons = (on: "issue" | "pr", work: Work, head?: string, state?: string) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") })
+
+/** The open pull requests nobody on the board opened. */
+export const otherPulls = (items: HostItems | undefined, entries: { url: string }[]) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? []
 
 export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined
 

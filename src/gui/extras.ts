@@ -1,6 +1,5 @@
-import type { Action, ActionKind, Finding } from "../action-text.js"
+import type { ActionsView, HostItems } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
-import type { Item } from "../forge/issues.js"
 import type { GoalView } from "../goals.js"
 import type { Spend } from "../usage.js"
 import { failureOfError, type Feed } from "./feed.js"
@@ -11,9 +10,9 @@ const SPEND_MS = 5000
 const NO_GOALS_MS = 60_000
 
 /** What the board did and does on issues and pull requests, and the roles that can be picked for more. */
-export type Acts = { actions: Action[]; findings: Record<string, Finding[]>; post: Partial<Record<ActionKind, boolean>>; roles: { kind: ActionKind; roles: string[]; standard?: string }[] }
+export type Acts = ActionsView
 /** The open issues and pull requests of the project's repository, or why they could not be read. */
-export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[] }
+export type { HostItems }
 
 /** `noGoals`, `noIssues`: the server's board plugin has none, and the panel leaves the tab out. */
 export type Extras = { spend?: Spend; activity?: ActivityItem[]; problem?: string; goals?: GoalView[]; goalsProblem?: string; noGoals?: boolean; acts?: Acts; items?: HostItems; noIssues?: boolean }

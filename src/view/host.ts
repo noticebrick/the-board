@@ -7,6 +7,8 @@ import type { ActivityItem } from "../activity.js"
 import type { Template } from "../templates.js"
 import type { Spend } from "../usage.js"
 import type { FileDiff, MergeMethod, Review } from "../forge/review.js"
+import type { ActionKind, ActionsView, HostItems } from "../action-text.js"
+import type { Detail, On } from "../forge/issues.js"
 
 /**
  * Everything the board view needs from the program that shows it. The view itself imports only @opentui/core,
@@ -15,6 +17,8 @@ import type { FileDiff, MergeMethod, Review } from "../forge/review.js"
  */
 
 export type JobLog = { text: string; next: number; skipped: boolean; state: "queued" | "running" | "finished"; exitCode: number | null }
+
+export type HostDetail = Detail & { writer?: boolean; failing?: string[]; conflicts?: boolean }
 
 /** The calls the view makes to the board server. Mirrors the TheBoard RPC in ../rpc.ts. */
 export interface BoardApi {
@@ -67,6 +71,15 @@ export interface BoardApi {
   prDiff(input: { url: string; path: string; head: string }): Promise<FileDiff>
   /** A person's merge. `sha` is the head the person was looking at. */
   mergePr(input: { url: string; sha: string; method: MergeMethod }): Promise<unknown>
+  /** Work on issues and pull requests (see ../issue-rpc.ts). Left out by a source without it. */
+  actions?(): Promise<ActionsView>
+  hostItems?(input: { fresh?: boolean }): Promise<HostItems>
+  hostItem?(input: { on: On; number: number }): Promise<HostDetail>
+  startAction?(input: { kind: ActionKind; number: number; role?: string; instruction?: string; post?: boolean }): Promise<{ id: string; agent: string; sessionID: string }>
+  commentItem?(input: { on: On; number: number; body: string }): Promise<unknown>
+  closeItem?(input: { on: On; number: number; comment?: string }): Promise<unknown>
+  resultText?(input: { id: string }): Promise<{ text: string }>
+  postResult?(input: { id: string; text?: string }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */
   onUpdated(listener: () => void): () => void
 }

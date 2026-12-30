@@ -8,7 +8,8 @@ import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
 import { Restart } from "./Restart.js"
-import { createReview } from "./Review.js"
+import { createReview, type ReviewEntry } from "./Review.js"
+import { createItems } from "./Items.js"
 import { fitStart } from "./fit.js"
 import { readableLog } from "./log.js"
 import { errorText as message } from "../refusal.js"
@@ -25,14 +26,15 @@ import { createTemplates } from "./Templates.js"
 import type { BoardHost, NotificationState } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "accent" | "neutral"
-type Tab = "prs" | "questions" | "roadmap" | "agents" | "activity"
+type Tab = "prs" | "issues" | "questions" | "roadmap" | "agents" | "activity"
 
 const TABS: { id: Tab; label: string; key: string }[] = [
   { id: "prs", label: "PRs", key: "1" },
-  { id: "questions", label: "Questions", key: "2" },
-  { id: "roadmap", label: "Roadmap", key: "3" },
-  { id: "agents", label: "Agents", key: "4" },
-  { id: "activity", label: "Activity", key: "5" },
+  { id: "issues", label: "Issues", key: "2" },
+  { id: "questions", label: "Questions", key: "3" },
+  { id: "roadmap", label: "Roadmap", key: "4" },
+  { id: "agents", label: "Agents", key: "5" },
+  { id: "activity", label: "Activity", key: "6" },
 ]
 
 const [now, setNow] = createSignal(Date.now())
@@ -112,6 +114,8 @@ export function Board(props: { host: BoardHost }) {
   const load = () => {
     if (hidden()) return
     if (tab() === "agents" || tab() === "roadmap") loadSpend()
+    // The repository's lists are read from the host only while one of them is on screen.
+    if (tab() !== "questions" && tab() !== "activity") void items.load(tab() === "prs" || tab() === "issues")
     // One request at a time: what arrives while one is out is a single request after it, however many events came.
     if (inFlight) {
       again = true
@@ -160,6 +164,7 @@ export function Board(props: { host: BoardHost }) {
         setPart(undefined)
         setFeed([])
         resetSpend()
+        items.reset()
         subscribe()
         // A request still out is for the project that was left: the new one gets its own.
         inFlight = false
@@ -273,9 +278,11 @@ export function Board(props: { host: BoardHost }) {
     const prs = snapEntries().filter((e) => e.task === task.id)
     const used = spend()?.tasks[task.id]
     const archivable = canArchive(snapTasks(), task)
+    const about = items.about((action) => action.taskID === task.id)
     const choice = await host.dialogs.select<string>({
       title: task.title,
       options: [
+        ...(about ? [{ title: about.title, value: "about" }] : []),
         { title: "Copy title", value: "copy" },
         { title: "Go to session", value: "session", disabled: !task.sessionID },
         ...(archivable ? [{ title: "Archive task", value: "archive" }] : []),
@@ -289,6 +296,7 @@ export function Board(props: { host: BoardHost }) {
       ],
     })
     if (choice === "session") openSession(task.sessionID, "This task")
+    else if (choice === "about") about!.open()
     else if (choice === "copy") {
       if (host.navigation.copy(task.title)) host.toast(`Copied "${task.title}"`, "success")
       else host.toast("Could not copy to the clipboard", "warning")
@@ -308,7 +316,7 @@ export function Board(props: { host: BoardHost }) {
     }
   }
 
-  const pick = async (entry: { url: string; pr: number | null; task: string; title: string; sessionID: string | null }) => {
+  const pick = async (entry: ReviewEntry) => {
     if (busy()) return
     setBusy(true)
     const opened = await review.open(entry).finally(() => setBusy(false))
@@ -426,7 +434,26 @@ export function Board(props: { host: BoardHost }) {
     revealTask: (entry) => revealTask(entry.task),
     hasTask: (entry) => snapTasks().some((t) => t.id === entry.task),
     merged: () => load(),
+    work: () => items.review,
   })
+  const items = createItems({
+    host,
+    scrollbar,
+    lit,
+    setKeyed,
+    narrow,
+    now,
+    setDialogKeys,
+    ask: (q, heading, placeholder) => askText(q, heading, placeholder),
+    openSession: (sessionID, label) => openSession(sessionID, label, ""),
+    revealTask,
+    entries: snapEntries,
+    openPull: (entry) => void pick(entry),
+    signIn: () => void accountsScreen.switchAccount(account()),
+    reveal: (id) => (mainScroll as any)?.scrollChildIntoView?.(id),
+  })
+  /** The tabs there are: a server without issues has no Issues tab. */
+  const tabs = () => (items.unsupported() ? TABS.filter((item) => item.id !== "issues") : TABS)
   const askAgent = async (q: Parameters<typeof QuestionHeader>[0]["q"], id: string, text: string) => {
     type State = { status: "waiting" } | { status: "done"; reply: string } | { status: "error"; message: string }
     const [state, setState] = createSignal<State>({ status: "waiting" })
@@ -779,14 +806,17 @@ export function Board(props: { host: BoardHost }) {
   }
 
   const pickAgent = async (agent: { sessionID: string; name: string; busy: boolean }) => {
-    const choice = await host.dialogs.select<"session" | "message" | "stop">({
+    const about = items.about((action) => action.sessionID === agent.sessionID)
+    const choice = await host.dialogs.select<"about" | "session" | "message" | "stop">({
       title: agent.name,
       options: [
+        ...(about ? [{ title: about.title, value: "about" as const }] : []),
         { title: "Go to session", value: "session" },
         { title: "Send message", value: "message" },
         { title: "Stop agent", value: "stop", disabled: !agent.busy, description: agent.busy ? "ends its current turn; its queued commands go on" : "it is not working now" },
       ],
     })
+    if (choice === "about") about!.open()
     if (choice === "session") openSession(agent.sessionID, agent.name, "")
     if (choice === "message") {
       const text = await askText({ question: `Message ${agent.name}`, context: agent.busy ? "It reads the message during its current turn." : "It starts working on the message at once." }, "Your message:", "What should it do?")
@@ -838,7 +868,7 @@ export function Board(props: { host: BoardHost }) {
   })
 
   const cycle = (delta: number) => {
-    const order: Tab[] = TABS.map((t) => t.id)
+    const order: Tab[] = tabs().map((t) => t.id)
     setTab((t) => order[(order.indexOf(t) + delta + order.length) % order.length])
   }
   const flip = () => cycle(1)
@@ -857,7 +887,8 @@ export function Board(props: { host: BoardHost }) {
   }
   const onQuestions = () => tab() === "questions" && !busy() && pending().length > 0
   const onRoadmap = () => tab() === "roadmap" && !busy() && roadmapRows().length > 0
-  const onPrs = () => tab() === "prs" && !busy() && snapEntries().length > 0
+  const onPrs = () => tab() === "prs" && !busy() && prList().length > 0
+  const onIssues = () => tab() === "issues" && !busy() && items.hasIssues()
   const roadmapIndex = () => {
     const index = roadmapRows().findIndex((row) => row.key === selectedTask())
     return index === -1 ? 0 : index
@@ -908,7 +939,8 @@ export function Board(props: { host: BoardHost }) {
     const tones = [undefined, ...roadmapParts(snapTasks()).map((item) => item.tone)]
     setPart(tones[(tones.indexOf(shownPart()) + 1) % tones.length])
   }
-  const prList = () => groups().flatMap((group) => group.entries)
+  // The board's own, then those nobody on the board opened.
+  const prList = (): ReviewEntry[] => [...groups().flatMap((group) => group.entries), ...items.others()]
   const prIndex = () => {
     const index = prList().findIndex((entry) => entry.url === selectedPr())
     return index === -1 ? 0 : index
@@ -938,13 +970,18 @@ export function Board(props: { host: BoardHost }) {
     ...(host.signOut ? [{ id: "the-board.signout", title: "Sign out", bind: "shift+o", palette: true, run: () => host.signOut!() }] : []),
     { id: "the-board.account", title: "Switch account", bind: "a", palette: true, run: () => void accountsScreen.switchAccount(account()) },
     { id: "the-board.tab.prs", title: "Show PRs", bind: "1", run: () => void setTab("prs") },
-    { id: "the-board.tab.questions", title: "Show questions", bind: "2", run: () => void setTab("questions") },
+    { id: "the-board.tab.issues", title: "Show issues", bind: "2", enabled: () => !items.unsupported(), run: () => void setTab("issues") },
+    { id: "the-board.tab.questions", title: "Show questions", bind: "3", run: () => void setTab("questions") },
+    { id: "the-board.issues.up", title: "Previous issue", bind: "up", hidden: true, enabled: onIssues, run: () => items.move(-1) },
+    { id: "the-board.issues.down", title: "Next issue", bind: "down", hidden: true, enabled: onIssues, run: () => items.move(1) },
+    { id: "the-board.issues.open", title: "Open selected issue", bind: "return", hidden: true, enabled: onIssues, run: () => items.openSelected() },
+    { id: "the-board.issues.reload", title: "Read the issues again", bind: "r", hidden: true, enabled: () => tab() === "issues" && !busy(), run: () => items.refresh() },
     { id: "the-board.tab.next", title: "Next tab", bind: "tab", run: flip },
     { id: "the-board.tab.right", title: "Next tab", bind: "right", hidden: true, run: flip },
     { id: "the-board.tab.left", title: "Previous tab", bind: "left", hidden: true, run: () => cycle(-1) },
-    { id: "the-board.tab.roadmap", title: "Show roadmap", bind: "3", run: () => void setTab("roadmap") },
-    { id: "the-board.tab.agents", title: "Show agents", bind: "4", run: () => void setTab("agents") },
-    { id: "the-board.tab.activity", title: "Show activity", bind: "5", run: () => void setTab("activity") },
+    { id: "the-board.tab.roadmap", title: "Show roadmap", bind: "4", run: () => void setTab("roadmap") },
+    { id: "the-board.tab.agents", title: "Show agents", bind: "5", run: () => void setTab("agents") },
+    { id: "the-board.tab.activity", title: "Show activity", bind: "6", run: () => void setTab("activity") },
     { id: "the-board.activity.up", title: "Previous activity", bind: "up", hidden: true, enabled: onActivity, run: () => void moveItem(-1) },
     { id: "the-board.activity.down", title: "Next activity", bind: "down", hidden: true, enabled: onActivity, run: () => void moveItem(1) },
     { id: "the-board.activity.open", title: "Open selected activity", bind: "return", hidden: true, enabled: onActivity, run: () => void (feed()[itemIndex()] && openItem(feed()[itemIndex()]!)) },
@@ -1234,7 +1271,7 @@ export function Board(props: { host: BoardHost }) {
   const [prsWidth, setPrsWidth] = createSignal(0)
   // The numbers on the tabs. The server counts them when it sends only part of the board; otherwise they are counted here.
   const counts = createMemo(() => snapshot().counts ?? countsOf({ entries: snapEntries(), questions: snapQuestions(), tasks: snapTasks(), agents: snapAgents() }))
-  const badge = (id: Tab) => (id === "prs" ? counts().prs : id === "questions" ? counts().questions : id === "agents" ? counts().agents : id === "roadmap" ? counts().roadmap : 0)
+  const badge = (id: Tab) => (id === "issues" ? items.count() : id === "prs" ? counts().prs : id === "questions" ? counts().questions : id === "agents" ? counts().agents : id === "roadmap" ? counts().roadmap : 0)
 
   // The account this project signs in to its git host with: shown on the project bar, and switched with `a` or by tapping it.
   const account = () => snapshot().account ?? NO_ACCOUNT
@@ -1358,7 +1395,7 @@ export function Board(props: { host: BoardHost }) {
   const Tabs = () => {
     return (
       <box flexDirection="row" flexWrap={narrow() ? "wrap" : "no-wrap"} gap={narrow() ? 0 : 1} paddingLeft={1} border={["bottom"]} borderStyle="single" borderColor={theme.border} flexShrink={0}>
-        <For each={TABS}>
+        <For each={tabs()}>
           {(item) => {
             const active = () => tab() === item.id
             const alert = () => item.id === "questions" && pending().length > 0
@@ -1392,7 +1429,7 @@ export function Board(props: { host: BoardHost }) {
 
   const Prs = () => (
     <box flexDirection="column" gap={1}>
-      <Show when={groups().length === 0}>
+      <Show when={groups().length === 0 && items.others().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No active PR.</text>
         </box>
@@ -1449,6 +1486,7 @@ export function Board(props: { host: BoardHost }) {
                         {entry.note}
                       </text>
                     </Show>
+                    <items.EntryLine entry={entry} />
                   </box>
                 )
               }}
@@ -1456,6 +1494,7 @@ export function Board(props: { host: BoardHost }) {
           </box>
         )}
       </For>
+      <items.Others selected={lit(true) ? prList()[prIndex()]?.url : undefined} select={setSelectedPr} from={prList().length - items.others().length} />
     </box>
   )
 
@@ -1768,7 +1807,14 @@ export function Board(props: { host: BoardHost }) {
             <Show
               when={tab() === "roadmap"}
               fallback={
-                <Show when={tab() === "prs"} fallback={<Show when={tab() === "agents"} fallback={<Questions />}><Agents /></Show>}>
+                <Show
+                  when={tab() === "prs"}
+                  fallback={
+                    <Show when={tab() === "issues"} fallback={<Show when={tab() === "agents"} fallback={<Questions />}><Agents /></Show>}>
+                      <items.Issues />
+                    </Show>
+                  }
+                >
                   <Prs />
                 </Show>
               }

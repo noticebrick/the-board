@@ -348,6 +348,14 @@ export function createHttpApi(
     prReview: (input) => call("prReview", input),
     prDiff: (input) => call("prDiff", input),
     mergePr: (input) => call("mergePr", input),
+    actions: () => call("actions"),
+    hostItems: (input) => call("hostItems", input),
+    hostItem: (input) => call("hostItem", input),
+    startAction: (input) => call("startAction", input),
+    commentItem: (input) => call("commentItem", input),
+    closeItem: (input) => call("closeItem", input),
+    resultText: (input) => call("resultText", input),
+    postResult: (input) => call("postResult", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

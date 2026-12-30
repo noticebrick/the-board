@@ -7,11 +7,13 @@ import { unpassed } from "./checks.js"
 import { diffRuns, printable, type LineKind } from "./diff.js"
 import { fitStart } from "./fit.js"
 import type { BoardHost } from "./host.js"
+import { KINDS, type ActionKind } from "../action-text.js"
+import type { createItems } from "./Items.js"
 
 export type ReviewEntry = { url: string; pr: number | null; task: string; title: string; sessionID: string | null }
 
 type View = "files" | "diff" | "method" | "confirm"
-type Keys = { up(): void; down(): void; enter(): void; back(): void; merge(): void; browser(): void; session(): void; task(): void; reload(): void }
+type Keys = { up(): void; down(): void; enter(): void; back(): void; merge(): void; browser(): void; session(): void; task(): void; reload(): void; fix(): void; review(): void; more(): void }
 
 const DECISIONS: Record<string, string> = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required", NONE: "No review" }
 const CONFLICTS = { none: "No conflicts", conflicting: "Has conflicts", unknown: "Conflicts not checked yet" }
@@ -30,6 +32,8 @@ export function createReview(input: {
   revealTask: (entry: ReviewEntry) => void
   hasTask: (entry: ReviewEntry) => boolean
   merged: () => void
+  /** The work on a pull request: what was done, what fits now and the rest. */
+  work: () => ReturnType<typeof createItems>["review"]
 }) {
   const host = input.host
   const theme = host.theme
@@ -44,6 +48,9 @@ export function createReview(input: {
     ["session", "s", "Go to session"],
     ["task", "t", "Reveal task"],
     ["reload", "r", "Reload"],
+    ["fix", "f", "Fix"],
+    ["review", "v", "Review"],
+    ["more", "o", "More actions"],
   ]
   host.commands(() =>
     binds.map(([name, bind, title]) => ({ id: `the-board.review.${name}`, title, bind, hidden: true, dialog: true, enabled: () => !!keys(), run: () => keys()?.[name]() })),
@@ -90,6 +97,23 @@ export function createReview(input: {
         setProblem(undefined)
         setView("files")
         void read()
+        work.load(entry)
+      }
+
+      const work = input.work()
+      const outside = work.outside(entry)
+      const broken = () => data()?.conflicts === "conflicting" || !!data()?.checks.some((check) => check.state === "fail")
+      const main = () => (data()?.state === "OPEN" ? work.main(entry, broken()) : undefined)
+      const again = () => void open(entry)
+      const begin = (kind: "fix" | "review") => {
+        if (main() !== kind) return
+        close()
+        work.start(entry, kind, again)
+      }
+      const more = () => {
+        if (data()?.state !== "OPEN" || !work.offered(entry)) return
+        close()
+        work.menu(entry, again)
       }
 
       const showDiff = async (next: ReviewFile) => {
@@ -108,7 +132,7 @@ export function createReview(input: {
 
       const startMerge = () => {
         const review = data()
-        if (!review || merging()) return
+        if (!review || merging() || outside) return
         if (review.blocked) return host.toast(review.blocked, "warning")
         const only = review.methods.length === 1 ? review.methods[0] : undefined
         setMethod(only)
@@ -201,10 +225,15 @@ export function createReview(input: {
             {`${props.review.draft ? "Draft" : props.review.state[0] + props.review.state.slice(1).toLowerCase()} · ${printable(props.review.branch)} → ${printable(props.review.base)}`}
           </text>
           <text wrapMode="word" fg={theme.text.base}>
-            {`${DECISIONS[props.review.review] ?? props.review.review} · ${CONFLICTS[props.review.conflicts]}`}
+            {[props.review.review === "NONE" && work.standing(entry.url).reviewed ? "" : (DECISIONS[props.review.review] ?? props.review.review), CONFLICTS[props.review.conflicts]].filter(Boolean).join(" · ")}
           </text>
-          <Show when={props.review.blocked}>
+          <Show when={props.review.blocked && !outside}>
             <text wrapMode="word" fg={theme.warning}>{`Cannot merge: ${props.review.blocked}`}</text>
+          </Show>
+          <Show when={work.standing(entry.url).actions}>
+            <box flexDirection="column" flexShrink={0} marginTop={1}>
+              <work.Work entry={entry} back={again} leave={() => close()} />
+            </box>
           </Show>
           <text attributes={TextAttributes.BOLD} marginTop={1} fg={theme.text.base}>
             {props.review.checks.length ? `Checks (${props.review.checks.length})` : "No checks"}
@@ -258,6 +287,12 @@ export function createReview(input: {
           </For>
           <Show when={props.review.omitted > 0}>
             <text wrapMode="word" fg={theme.text.muted}>{`${count(props.review.omitted, "more file")} not listed.`}</text>
+          </Show>
+          <Show when={work.offered(entry)}>
+            <box flexDirection="column" flexShrink={0} marginTop={1}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text.base}>Description</text>
+              <work.Conversation entry={entry} />
+            </box>
           </Show>
         </box>
       )
@@ -313,7 +348,9 @@ export function createReview(input: {
       )
 
       input.resetKeys()
-      setKeys({ up: () => step(-1), down: () => step(1), enter, back, merge: startMerge, browser, session, task, reload })
+      work.reset()
+      work.load(entry)
+      setKeys({ up: () => step(-1), down: () => step(1), enter, back, merge: startMerge, browser, session, task, reload, fix: () => begin("fix"), review: () => begin("review"), more })
       host.dialogs.show(
         () => {
           // As tall as what is in it, up to the screen; a diff takes all of it.
@@ -322,6 +359,7 @@ export function createReview(input: {
             const review = data()
             if (view() === "diff") return max
             if (!review) return 3
+            if (view() === "files" && (work.standing(entry.url).actions || work.offered(entry))) return max
             if (view() !== "files") return Math.min(max, rows().length + 3 + (view() === "confirm" && unpassed(review.checks) ? (narrow() ? 3 : 2) : 0))
             return Math.min(max, 6 + review.checks.length + review.files.length + (review.blocked ? (narrow() ? 3 : 1) : 0) + (review.omitted ? 1 : 0))
           }
@@ -361,7 +399,13 @@ export function createReview(input: {
                 <Show when={view() === "diff"}>
                   <Button label="‹ Files" key_="" run={back} />
                 </Show>
-                <Show when={view() === "files" && data()?.state === "OPEN"}>
+                <Show when={view() === "files" && main()}>
+                  {(kind: () => ActionKind) => <Button label={KINDS[kind()].label} key_={kind() === "fix" ? "f" : "v"} run={() => begin(kind() as "fix" | "review")} />}
+                </Show>
+                <Show when={view() === "files" && data()?.state === "OPEN" && work.offered(entry)}>
+                  <Button label="More" key_="o" run={more} />
+                </Show>
+                <Show when={view() === "files" && data()?.state === "OPEN" && !outside}>
                   <Button label="Merge" key_="m" off={!!data()!.blocked} run={startMerge} />
                 </Show>
                 <Button label="Open in browser" key_="b" run={browser} />

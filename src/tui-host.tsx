@@ -76,6 +76,14 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     prReview: (input) => raw.prReview(input, where()) as ReturnType<BoardApi["prReview"]>,
     prDiff: (input) => raw.prDiff(input, where()) as ReturnType<BoardApi["prDiff"]>,
     mergePr: (input) => raw.mergePr(input, where()),
+    actions: () => raw.actions({}, where()) as ReturnType<NonNullable<BoardApi["actions"]>>,
+    hostItems: (input) => raw.hostItems(input, where()) as ReturnType<NonNullable<BoardApi["hostItems"]>>,
+    hostItem: (input) => raw.hostItem(input, where()) as ReturnType<NonNullable<BoardApi["hostItem"]>>,
+    startAction: (input) => raw.startAction(input, where()) as ReturnType<NonNullable<BoardApi["startAction"]>>,
+    commentItem: (input) => raw.commentItem(input, where()),
+    closeItem: (input) => raw.closeItem(input, where()),
+    resultText: (input) => raw.resultText(input, where()) as ReturnType<NonNullable<BoardApi["resultText"]>>,
+    postResult: (input) => raw.postResult(input, where()),
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }
