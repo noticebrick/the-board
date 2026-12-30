@@ -23,7 +23,7 @@ describe("formatMessage", () => {
     expect(text).toContain("not from the human")
     expect(text).toContain("Is the schema final?")
     expect(text).not.toContain("  Is the schema")
-    expect(text).toContain('agent_send with `to: "Alma"`')
+    expect(text).toContain('board_agent_send with `to: "Alma"`')
   })
 })
 
@@ -69,9 +69,9 @@ describe("formatDispatch", () => {
 
   test("says how to report back, and not to start agents of its own", () => {
     expect(text).toContain("the board sends your last reply to Alma by itself")
-    expect(text).toContain('agent_send (to: "Alma")')
-    expect(text).toContain("task_update")
-    expect(text).toContain("Do not start other agents with agent_dispatch")
+    expect(text).toContain('board_agent_send (to: "Alma")')
+    expect(text).toContain("board_task_update")
+    expect(text).toContain("Do not start other agents with board_agent_dispatch")
   })
 })
 

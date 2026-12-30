@@ -284,7 +284,7 @@ describe("deleting a task", () => {
     expect(deletionScope(tree, entries, "other").subtasks).toEqual([])
   })
 
-  test("task_remove still refuses an active subtask, a forced delete does not", async () => {
+  test("board_task_remove still refuses an active subtask, a forced delete does not", async () => {
     const store = new TaskStore(memory(), "tasks")
     for (const item of tree) await store.upsert({ id: item.id, title: item.title, status: item.status, parent: item.parent ?? undefined }, null)
     await expect(store.remove("root")).rejects.toThrow(/not completed/)
@@ -404,7 +404,7 @@ describe("roadmap reminder", () => {
     expect(text).toContain("# Reminder: check the roadmap")
     expect(text).toContain("- a: Parser [working] (last updated 7h ago)")
     expect(text).toContain("- b: Lexer [working] (last updated 4h ago)")
-    expect(text).toContain("task_update")
+    expect(text).toContain("board_task_update")
   })
 })
 

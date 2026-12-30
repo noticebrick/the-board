@@ -202,7 +202,7 @@ export async function replyToThread(ref: PrRef, thread: string, body: string, re
   const id = Number(thread.trim())
   const threads = Number.isInteger(id) ? threadsOf(await reviewComments(api, ref, await readReviews(api, ref))) : []
   const first = threads.find((t) => t.some((c) => c.id === id))?.[0]
-  if (!first) throw new Error(`"${thread}" is not a thread id of this pull request: take it from pr_conversations.`)
+  if (!first) throw new Error(`"${thread}" is not a thread id of this pull request: take it from board_pr_conversations.`)
   let link = ref.url
   try {
     const made = await api.rest("POST", `${prPath(ref)}/comments/${first.id}/replies`, { body })

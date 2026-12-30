@@ -82,7 +82,7 @@ describe("formatStop", () => {
     expect(text).toContain('Waiting for the human to answer: "Merge now?"')
     expect(text).toContain("Fix the test [in_review]")
     expect(text).toContain("https://github.com/a/b/pull/1 [waiting_review]")
-    expect(text).toContain('agent_send with `to: "Otis"`')
+    expect(text).toContain('board_agent_send with `to: "Otis"`')
   })
 
   test("names the error of a failed agent, and leaves out what is not there", () => {

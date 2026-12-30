@@ -51,7 +51,7 @@ export function formatWake(
   const { tier, stats, advice } = describeResult(r)
   return [
     "# Queued Command Result",
-    `Your run_queued command "${job.description}" (${job.id}) has finished.`,
+    `Your board_run_queued command "${job.description}" (${job.id}) has finished.`,
     fence(job.command, "sh"),
     "## Status",
     ...tier.map((line) => `> ${line}`),

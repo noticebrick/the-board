@@ -48,12 +48,12 @@ export function formatTeamMessage(from: { title: string; sessionID: string } | "
     return [
       "# Message from Your Main Agent",
       message.trim(),
-      'Take it into account and go on with your work. If your main agent needs an answer before you finish, call agent_send with `to: "main"`.',
+      'Take it into account and go on with your work. If your main agent needs an answer before you finish, call board_agent_send with `to: "main"`.',
     ].join("\n\n")
   return [
     `# Message from Subagent "${from.title}"`,
     "It works for the same main agent, is still working, and is not the human.",
     message.trim(),
-    `To answer, call agent_send with \`to: "${from.sessionID}"\`. A message that needs no answer needs none.`,
+    `To answer, call board_agent_send with \`to: "${from.sessionID}"\`. A message that needs no answer needs none.`,
   ].join("\n\n")
 }

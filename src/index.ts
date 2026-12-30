@@ -4,7 +4,7 @@ import { Plugin } from "@opencode/plugin"
 import { askedStore } from "./asked.js"
 import { projectEnvFile, queueSingleton, type Wake } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor } from "./guard.js"
+import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
 import { reviewHandlers } from "./review-handlers.js"
@@ -371,7 +371,7 @@ export default Plugin.define({
         notify()
         return {}
       },
-      // The human's delete: unlike task_remove it also takes active tasks, their subtasks and their PR rows. The PRs
+      // The human's delete: unlike board_task_remove it also takes active tasks, their subtasks and their PR rows. The PRs
       // stay open on GitHub; only the board forgets them, and their watchers stop.
       deleteTask: async (input) => {
         const id = normalizeTaskId((input as { id: string }).id)
@@ -515,11 +515,13 @@ export default Plugin.define({
     // Shared by the project's plugin instances: each hears the tool calls of its own folder, and any of them may send.
     const tracker = globalState(`tool-calls:${projectID}`, () => new ToolTracker())
     const inToolCall = (sessionID: string) => tracker.busy(sessionID)
+    // The hook runs for a name no tool has as well, without `info`: only then is an old name of the board's meant.
+    const refusalOf = (event: { tool: string; input: unknown; info?: unknown }) => (event.info ? undefined : renamedTool(event.tool)) ?? refusalFor(event.tool, event.input)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
         void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
         // A refused call gets no execute.after.
-        if (refusalFor(event.tool, event.input)) return
+        if (refusalOf(event)) return
         tracker.begin(event.id, event.sessionID, event.tool)
       }),
       ctx.tool.hook("execute.after", (event) => {
@@ -722,7 +724,7 @@ export default Plugin.define({
 
     const rawGuards = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
-        const refusal = refusalFor(event.tool, event.input)
+        const refusal = refusalOf(event)
         if (refusal) throw new Error(refusal)
       }),
       ctx.shell.hook("create.before", (event) => {
@@ -738,7 +740,7 @@ export default Plugin.define({
 
     // The roadmap is never injected into the request. It used to be, and every change to it cost a
     // full prompt-cache rewrite of the whole conversation (see token-burn). The agent calls
-    // task_list when it needs the roadmap instead.
+    // board_task_list when it needs the roadmap instead.
     //
     // The rules are injected from AGENTS.md, unless OpenCode already loaded that file as a project
     // instruction (which it does when the project is this plugin's own repository).

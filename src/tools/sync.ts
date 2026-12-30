@@ -6,7 +6,7 @@ import type { Services } from "./context.js"
 export type SyncPr = ReturnType<typeof createSyncPr>
 
 export const untracked = (tracked: boolean) =>
-  tracked ? "" : "\n\nThis PR is not on the board yet. Call pr_status with its task id to add it."
+  tracked ? "" : "\n\nThis PR is not on the board yet. Call board_pr_status with its task id to add it."
 
 export type Synced = {
   info: Awaited<ReturnType<typeof prInfo>>
@@ -40,7 +40,7 @@ export function createSyncPr({
       if (gone && info.state === "MERGED") {
         const others = (await store.list()).filter((e) => e.task === gone.task).length
         const done = await tasks.finish(gone.task, others)
-        if (done) auto = `The board marked task "${done.id}" completed: its last PR was merged and its subtasks are done. If more work remains, set it back with task_update.`
+        if (done) auto = `The board marked task "${done.id}" completed: its last PR was merged and its subtasks are done. If more work remains, set it back with board_task_update.`
       }
       notify()
       return { info, state: undefined, tracked: false, auto }
@@ -51,7 +51,7 @@ export function createSyncPr({
       if (opts.optional) return { info, state: boardState(info) ?? "waiting_review", tracked: false }
       throw new Error(`PR #${ref.number} is not on the board yet: pass the id of its task as \`task\`.`)
     }
-    if (!(await tasks.get(taskId))) throw new Error(`unknown task "${taskId}": create it with task_update first, then call again.`)
+    if (!(await tasks.get(taskId))) throw new Error(`unknown task "${taskId}": create it with board_task_update first, then call again.`)
     // waiting_human stays until someone sets another state. A conflict stands while the host is still computing.
     const held = (existing?.state === "waiting_human" && !opts.release) || (existing?.state === "resolving_conflicts" && info.mergeable === "UNKNOWN")
     const state = opts.state ?? (held ? existing!.state : boardState(info) ?? "waiting_review")
