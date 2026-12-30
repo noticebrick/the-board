@@ -4,6 +4,11 @@
 
 First public release.
 
+- On Linux, commands of two OpenCode servers on one host each have a memory limit of their own. They shared it before, which could stop
+  a small command because of a large one of the other server.
+- Subagents take part in the conversation: while they work they can write to their main agent and to each other with `agent_send`, and
+  `agent_status` shows which subagents are at work.
+- When the board refuses an action, it says why instead of reporting an internal error.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
   (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
   instead of being lost.

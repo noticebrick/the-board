@@ -8,6 +8,7 @@ import { buildRoadmap } from "../src/roadmap.ts"
 import { canArchive, TASK_STATUS_IDS, TaskStore } from "../src/tasks.ts"
 import { formatAnswer } from "../src/view/answer.ts"
 import { readableLog } from "../src/view/log.ts"
+import { errorText, refusalIn, refusing, withRefusal } from "../src/refusal.ts"
 
 describe("formatAnswer", () => {
   test("one label is sent as it is, several as a list", () => {
@@ -49,6 +50,30 @@ describe("task statuses", () => {
     const rows = buildRoadmap(all.toReversed()).map((row) => row.task.id)
     expect(rows[0]).toBe("waiting_human")
     expect(rows.slice(-2)).toEqual(["completed", "cancelled"])
+  })
+})
+
+describe("refusals", () => {
+  test("a handler's error reaches the caller with its message", async () => {
+    const context = { error: (type: string, message: string, data: object) => ({ type, message, data }) }
+    const handlers = refusing({
+      fails: async (_input: unknown, _context: unknown) => {
+        throw new Error("That session is not an agent of this project.")
+      },
+      works: async (input: unknown, _context: unknown) => ({ input }),
+    })
+    const failed = await handlers.fails({}, context)
+    expect(failed as unknown).toEqual({ type: "refused", message: "That session is not an agent of this project.", data: {} })
+    expect(await handlers.works(1, context)).toEqual({ input: 1 })
+    expect(refusalIn(JSON.stringify(failed))).toBe("That session is not an agent of this project.")
+  })
+  test("every method declares it, or OpenCode would drop the message", () => {
+    expect(Object.keys(withRefusal({ a: { input: {} }, b: {} }).b.errors)).toEqual(["refused"])
+  })
+  test("other failures are not taken for a message to the person", () => {
+    expect(refusalIn('{"type":"rpc.internal","message":"x"}')).toBeUndefined()
+    expect(refusalIn("<html>")).toBeUndefined()
+    expect(errorText({ message: "plain object" })).toBe("plain object")
   })
 })
 

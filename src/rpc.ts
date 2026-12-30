@@ -2,6 +2,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
+import { withRefusal } from "./refusal.js"
 
 const none = { type: "object", additionalProperties: false } as const
 const idOnly = {
@@ -410,7 +411,7 @@ const accountId = {
 
 export const TheBoard = Rpc.define({
   id: "the-board",
-  methods: {
+  methods: withRefusal({
     list: { input: none, output: snapshot },
     // The board in pieces: only the wanted ones the caller does not already hold, by hash (see sync.ts).
     sync: { input: syncInput, output: syncOutput },
@@ -514,7 +515,7 @@ export const TheBoard = Rpc.define({
       },
       output: none,
     },
-  },
+  }),
   events: {
     updated: { schema: none },
   },

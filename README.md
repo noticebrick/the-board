@@ -102,6 +102,9 @@ a task opens a menu with *Go to the session*, *Open the PR in the browser* and *
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
 
+Agents write to each other with `agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
+the same main agent by title. `agent_status` lists the subagents at work.
+
 ### Web
 
 The board is also served at `/api/board` (alias `/board`) on the port the OpenCode server already listens on, behind

@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { forSubagent } from "../src/format.ts"
+import { findSubagent, formatTeamMessage, rememberSubagent, workingSubagents } from "../src/subagents.ts"
 import { QuestionStore, wakeText } from "../src/questions.ts"
 import { CommandQueue } from "../src/queue.ts"
 import { ownerOf } from "../src/tools/context.ts"
@@ -30,6 +31,33 @@ describe("ownerOf", () => {
   test("a subagent without a main agent keeps its own, and a loop ends", async () => {
     expect(await ownerOf(info, "orphan")).toEqual({ sessionID: "orphan" })
     expect(await ownerOf(info, "loop")).toEqual({ sessionID: "loop" })
+  })
+})
+
+describe("subagents that write to each other", () => {
+  const times: Record<string, object> = { a: { busy: 2, idle: 1 }, b: { busy: 1, idle: 2 }, c: { busy: 2, idle: 1 } }
+  const team = [
+    { sessionID: "a", title: "Read the docs", main: "m1" },
+    { sessionID: "b", title: "Fix the tests", main: "m1" },
+    { sessionID: "c", title: "Elsewhere", main: "m2" },
+  ]
+
+  test("only the ones of the same main agent that are at work can be reached", async () => {
+    team.forEach(rememberSubagent)
+    const working = await workingSubagents("m1", async (id) => ({ time: times[id] }))
+    expect(working.map((s) => s.sessionID)).toEqual(["a"])
+  })
+
+  test("a title or a session ID finds one, and a shared title is not guessed", () => {
+    expect(findSubagent(team, "read THE docs")).toBe(team[0])
+    expect(findSubagent(team, "b")).toBe(team[1])
+    expect(findSubagent([...team, { ...team[0], sessionID: "d" }], "Read the docs")).toBe("several")
+    expect(findSubagent(team, "nobody")).toBeUndefined()
+  })
+
+  test("the reader learns who wrote and how to answer", () => {
+    expect(formatTeamMessage({ title: "Read the docs", sessionID: "a" }, "The API changed.")).toContain('to: "a"')
+    expect(formatTeamMessage("main", "Skip step 2.")).toContain('to: "main"')
   })
 })
 
