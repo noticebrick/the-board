@@ -7,14 +7,19 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
+import { createReview } from "./Review.js"
 import { fitStart } from "./fit.js"
 import { readableLog } from "./log.js"
+import { errorText as message } from "../refusal.js"
 import type { ProjectChoice } from "./host.js"
 import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
 import { buildRoadmap } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
 import { canArchive, deletionScope, TASK_STATUSES, type Task } from "../tasks.js"
+import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
+import { createSpend } from "./spend.js"
+import { createTemplates } from "./Templates.js"
 import type { BoardHost } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "neutral"
@@ -40,8 +45,6 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 /** What the project dialog resolves with when its Accounts action is picked. Not a path, so it cannot be a project. */
 const ACCOUNTS = "\0accounts"
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
 /** The board: PRs, questions, roadmap and the queue. It only talks to the program around it through `host`. */
 export function Board(props: { host: BoardHost }) {
   const host = props.host
@@ -66,6 +69,7 @@ export function Board(props: { host: BoardHost }) {
   const [feedLimit, setFeedLimit] = createSignal(100)
   const [selectedItem, setSelectedItem] = createSignal<string | undefined>()
 
+  const { spend, load: loadSpend, reset: resetSpend } = createSpend(api)
   let latest = 0
   let lastLoad = 0
   let inFlight = false
@@ -79,6 +83,7 @@ export function Board(props: { host: BoardHost }) {
   const hidden = () => host.visible?.() === false
   const load = () => {
     if (hidden()) return
+    if (tab() === "agents" || tab() === "roadmap") loadSpend()
     // One request at a time: what arrives while one is out is a single request after it, however many events came.
     if (inFlight) {
       again = true
@@ -124,6 +129,7 @@ export function Board(props: { host: BoardHost }) {
         setSnapshot(api.cached?.(host.directory()) ?? emptySnapshot)
         setSelectedTask(undefined)
         setFeed([])
+        resetSpend()
         subscribe()
         // A request still out is for the project that was left: the new one gets its own.
         inFlight = false
@@ -232,6 +238,7 @@ export function Board(props: { host: BoardHost }) {
 
   const pickTask = async (task: Task) => {
     const prs = snapEntries().filter((e) => e.task === task.id)
+    const used = spend()?.tasks[task.id]
     const archivable = canArchive(snapTasks(), task)
     const choice = await host.dialogs.select<string>({
       title: task.title,
@@ -244,6 +251,8 @@ export function Board(props: { host: BoardHost }) {
           title: prs.length === 1 ? "Open PR" : e.pr ? `Open PR #${e.pr}` : `Open PR ${index + 1}`,
           value: `pr:${e.url}`,
         })),
+        // Short rows: a menu does not wrap one, and a phone is narrow.
+        ...(used ? [compactSpend(used), spendParts(used).slice(0, 2).join(" · "), spendParts(used).slice(2, 4).join(" · ")].map((title, index) => ({ title, value: `usage:${index}`, disabled: true })) : []),
       ],
     })
     if (choice === "session") openSession(task.sessionID, "This task")
@@ -267,6 +276,11 @@ export function Board(props: { host: BoardHost }) {
   }
 
   const pick = async (entry: { url: string; pr: number | null; task: string; title: string; sessionID: string | null }) => {
+    if (busy()) return
+    setBusy(true)
+    const opened = await review.open(entry).finally(() => setBusy(false))
+    if (opened !== "unsupported") return
+    // A server from before the review window: the menu it had.
     const owner = snapTasks().find((t) => t.id === entry.task)
     const choice = await host.dialogs.select<"browser" | "session" | "task">({
       title: `${entry.pr ? `#${entry.pr} ` : ""}${entry.title}`,
@@ -314,7 +328,7 @@ export function Board(props: { host: BoardHost }) {
     )
   }
 
-  const askText = (q: Parameters<typeof QuestionHeader>[0]["q"], heading: string, placeholder: string) =>
+  const askText = (q: Parameters<typeof QuestionHeader>[0]["q"], heading: string, placeholder: string, initial = "") =>
     new Promise<string | undefined>((resolve) => {
       let done = false
       const finish = (value: string | undefined) => {
@@ -323,7 +337,7 @@ export function Board(props: { host: BoardHost }) {
         host.dialogs.clear()
         resolve(value?.trim() ? value.trim() : undefined)
       }
-      let typed = ""
+      let typed = initial
       setDialogKeys(undefined)
       host.dialogs.show(
         () => (
@@ -335,6 +349,8 @@ export function Board(props: { host: BoardHost }) {
             <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1} flexShrink={0}>
               <input
                 focused
+                value={initial}
+                maxLength={4000}
                 textColor={theme.text.base}
                 focusedTextColor={theme.text.base}
                 placeholderColor={theme.text.muted}
@@ -362,6 +378,17 @@ export function Board(props: { host: BoardHost }) {
   ])
   // The accounts the board signs in to git hosts with, and which one this project uses on each host.
   const accountsScreen = createAccounts({ host, resetKeys: () => setDialogKeys(undefined) })
+  const review = createReview({
+    host,
+    scrollbar,
+    keyed,
+    setKeyed,
+    resetKeys: () => setDialogKeys(undefined),
+    openSession: (entry) => openSession(entry.sessionID, entry.pr ? `PR #${entry.pr}` : "This PR"),
+    revealTask: (entry) => revealTask(entry.task),
+    hasTask: (entry) => snapTasks().some((t) => t.id === entry.task),
+    merged: () => load(),
+  })
   const askAgent = async (q: Parameters<typeof QuestionHeader>[0]["q"], id: string, text: string) => {
     type State = { status: "waiting" } | { status: "done"; reply: string } | { status: "error"; message: string }
     const [state, setState] = createSignal<State>({ status: "waiting" })
@@ -730,8 +757,9 @@ export function Board(props: { host: BoardHost }) {
     if (choice === "stop") await run(() => api.stopAgent({ sessionID: agent.sessionID }), `Stopped ${agent.name}`, "Could not stop")
   }
 
+  const templates = createTemplates({ host, ask: askText })
   const startAgent = async () => {
-    const task = await askText({ question: "Start agent", context: `It works in ${host.directory() ?? "this project's folder"}, in a session of its own.` }, "Task:", "What should it do?")
+    const task = await templates.startTask(`It works in ${host.directory() ?? "this project's folder"}, in a session of its own.`)
     if (!task) return
     try {
       const { name } = await api.startAgent({ task })
@@ -789,7 +817,7 @@ export function Board(props: { host: BoardHost }) {
     for (let i = 0; i <= index && i < rows.length; i++) {
       if (startsArchive(rows, i)) line += i === 0 ? 2 : 3
       else if (rows[i].depth === 0 && i > 0) line += 1
-      if (i < index) line += 1
+      if (i < index) line += narrow() && spend()?.tasks[rows[i].task.id] ? 2 : 1
     }
     return line
   }
@@ -947,9 +975,38 @@ export function Board(props: { host: BoardHost }) {
     if (agent) return void pickAgent(agent)
     openSession(item.session ?? null, item.agent ?? "This item", "")
   }
+  // One line where it fits, and on a narrow screen as many as its parts need.
+  const SpendLines = (props: { label?: string; used: Totals }) => {
+    const lines = () => {
+      const parts = [...(props.label ? [props.label] : []), ...spendParts(props.used)]
+      const width = Math.max(20, host.columns() - 8)
+      return parts.reduce<string[]>((out, part) => {
+        const last = out.at(-1)
+        if (last !== undefined && last.length + 3 + part.length <= width) out[out.length - 1] = `${last} · ${part}`
+        else out.push(part)
+        return out
+      }, [])
+    }
+    return (
+      <box flexDirection="column" flexShrink={0}>
+        <For each={lines()}>{(line) => <text wrapMode="none" fg={color("muted")}>{line}</text>}</For>
+      </box>
+    )
+  }
+  const ProjectSpend = () => (
+    <Show when={spend() && tokenCount(spend()!.total) > 0}>
+      <box flexDirection="column" flexShrink={0}>
+        <SpendLines label="Project" used={spend()!.total} />
+        <Show when={tab() === "roadmap" && tokenCount(spend()!.untied) > 0}>
+          <text wrapMode="none" fg={color("muted")}>{`Not tied to a task  ${compactSpend(spend()!.untied)}`}</text>
+        </Show>
+      </box>
+    </Show>
+  )
 
   const Agents = () => (
     <box flexDirection="column" gap={1}>
+      <ProjectSpend />
       <text flexShrink={0} fg={theme.action} onMouseUp={() => void startAgent()}>
         {host.touch() ? "Start agent" : "Start agent  n"}
       </text>
@@ -982,6 +1039,9 @@ export function Board(props: { host: BoardHost }) {
                 <text wrapMode="word" fg={color("warning")}>
                   {`Stuck: ${agent.stuck!.reason} · ${age(agent.stuck!.since)}`}
                 </text>
+              </Show>
+              <Show when={spend()?.agents[agent.sessionID]}>
+                <SpendLines used={spend()!.agents[agent.sessionID]!} />
               </Show>
               <Show when={agent.tasks.length === 0 && agent.prs.length === 0}>
                 <text fg={color("muted")}>Nothing open.</text>
@@ -1297,6 +1357,9 @@ export function Board(props: { host: BoardHost }) {
 
   const Roadmap = () => (
     <box flexDirection="column">
+      <box flexDirection="column" flexShrink={0} marginBottom={spend() && tokenCount(spend()!.total) > 0 ? 1 : 0}>
+        <ProjectSpend />
+      </box>
       <Show when={roadmapRows().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No active task.</text>
@@ -1311,8 +1374,14 @@ export function Board(props: { host: BoardHost }) {
           const statusText = () => (row.archived ? "" : ` (${status()?.label ?? row.task.status})`)
           const agentText = () => (row.task.agent && !row.archived ? `${row.task.agent}: ` : "")
           const prText = () => (row.archived ? "" : (prsByTask().get(row.task.id) ?? []).map((pr) => ` ${pr}`).join(""))
+          const spendText = () => {
+            const used = spend()?.tasks[row.task.id]
+            return used ? compactSpend(used) : ""
+          }
+          // Beside the status, or on a narrow screen on a line of its own, so the title keeps its room.
+          const besideText = () => (spendText() && !narrow() ? `  ${spendText()}` : "")
           const titleMax = () =>
-            roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - agentText().length - prText().length - statusText().length) : 60
+            roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - agentText().length - prText().length - statusText().length - besideText().length) : 60
           return (
             <box flexDirection="column">
               <Show when={firstArchived()}>
@@ -1352,7 +1421,17 @@ export function Board(props: { host: BoardHost }) {
                 <text flexShrink={0} fg={row.archived ? treeGray : ramp(status()?.urgency ?? 1)}>
                   {statusText()}
                 </text>
+                <Show when={besideText()}>
+                  <text flexShrink={0} fg={treeGray}>
+                    {besideText()}
+                  </text>
+                </Show>
               </box>
+              <Show when={narrow() && spendText()}>
+                <text flexShrink={0} wrapMode="none" fg={treeGray}>
+                  {`${" ".repeat(row.prefix.length + 2)}${spendText()}`}
+                </text>
+              </Show>
             </box>
           )
         }}

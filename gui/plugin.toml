@@ -1,0 +1,15 @@
+id = "the-board"
+name = "The Board"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "The project's questions, roadmap, pull requests, agents and command queue in a session's side panel"
+capabilities = ["server-rpc"]
+homepage = "https://github.com/LmanTW/the-board"
+license = "MIT"
+
+[[stores]]
+name = "tab"
+
+[[stores]]
+name = "told"

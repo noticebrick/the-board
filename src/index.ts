@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, rawPrCommand, readsToken } from "./guard.js"
+import { MERGE_MESSAGE, QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, callsMerge, rawPrCommand, readsToken } from "./guard.js"
+import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -15,6 +16,8 @@ import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
+import { refusing } from "./refusal.js"
+import { rememberSubagent } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
 import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
@@ -30,6 +33,8 @@ import { gitOrigin, verifyToken } from "./forge.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
+import { templateStore } from "./template-store.js"
+import { trackUsage } from "./usage-tracker.js"
 
 // The board's rules live in AGENTS.md, the same file an agent reads in the repository. OpenCode
 // loads a project's AGENTS.md by itself, so the context hook below injects ours only when the
@@ -124,7 +129,23 @@ export default Plugin.define({
       return name
     }
 
-    const registration = await ctx.rpc.register(TheBoard, {
+    const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
+    const templates = templateStore()
+
+    const registration = await ctx.rpc.register(TheBoard, refusing({
+      spend: (input) => usage.answer((input as { have?: string }).have),
+      templates: async () => ({ templates: templates.list() }),
+      saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
+      removeTemplate: async (input) => {
+        templates.remove((input as { id: string }).id)
+        return {}
+      },
+      hideTemplate: async (input) => {
+        const { id, hidden } = input as { id: string; hidden: boolean }
+        templates.hide(id, hidden)
+        return {}
+      },
+      ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()
@@ -291,7 +312,7 @@ export default Plugin.define({
         }
         return {}
       },
-    })
+    }))
     changed = () => void registration.events.emit("updated", {})
     const notify = () => {
       changed()
@@ -307,7 +328,7 @@ export default Plugin.define({
       ctx.tool.hook("execute.before", (event) => {
         void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
         const command = (event.input as { command?: unknown } | undefined)?.command
-        if (asksOffBoard(event.tool) || (typeof command === "string" && rawPrCommand(command))) return
+        if (asksOffBoard(event.tool) || (typeof command === "string" && (rawPrCommand(command) || callsMerge(command)))) return
         tracker.begin(event.id, event.sessionID, event.tool)
       }),
       ctx.tool.hook("execute.after", (event) => {
@@ -442,10 +463,14 @@ export default Plugin.define({
         const command = (event.input as { command?: unknown } | undefined)?.command
         if (typeof command === "string" && rawPrCommand(command)) throw new Error(RAW_PR_MESSAGE)
         if (typeof command === "string" && readsToken(command)) throw new Error(TOKEN_MESSAGE)
+        // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
+        const code = (event.input as { code?: unknown } | undefined)?.code
+        if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) throw new Error(MERGE_MESSAGE)
       }),
       ctx.shell.hook("create.before", (event) => {
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)
+        if (callsMerge(event.command)) throw new Error(MERGE_MESSAGE)
       }),
     ])
 
@@ -481,7 +506,12 @@ export default Plugin.define({
         named.add(event.sessionID)
         void (async () => {
           const info = (await sessionInfo(event.sessionID)) as { title?: string; parentID?: string } | undefined
-          if (!info || info.parentID) return
+          if (!info) return
+          if (info.parentID) {
+            const { sessionID: main, subagent } = await ownerOf(sessionInfo, event.sessionID)
+            if (subagent) rememberSubagent({ ...subagent, main })
+            return
+          }
           const name = await names.assign(event.sessionID, sessionExists)
           if (info.title !== name) await ctx.session.update({ sessionID: event.sessionID, title: name })
         })().catch(() => named.delete(event.sessionID))
@@ -520,6 +550,7 @@ export default Plugin.define({
       clearInterval(retry)
       prWatchers.stop()
       recorder.dispose()
+      usage.stop()
       userActive.abort()
       for (const guard of rawGuards) void guard.dispose()
       void rules?.dispose()

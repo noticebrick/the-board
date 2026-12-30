@@ -1,12 +1,32 @@
 import { isAbsolute } from "node:path"
 import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter } from "../agent-messages.js"
 import { formatStatus } from "../dispatches.js"
+import { findSubagent, formatTeamMessage, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type Services } from "./context.js"
 
 export function registerAgentTools(editor: Editor, services: Services) {
-  const { queue, projectID, names, sessionInfo } = services
+  const { queue, projectID, names, sessionInfo, owner } = services
   const limiter = new MessageLimiter()
   let counter = 0
+
+  /** Between a main agent and its subagents. Undefined when `to` names none of them. */
+  const sendInTeam = async (sender: string, to: string, message: string) => {
+    const { sessionID: main, subagent } = await owner(sender)
+    const team = (await workingSubagents(main, sessionInfo)).filter((s) => s.sessionID !== sender)
+    const toMain = !!subagent && (to.trim().toLowerCase() === "main" || findAgent(await names.all(), to) === main)
+    const found = toMain ? undefined : findSubagent(team, to)
+    if (found === "several") throw new Error(`Several subagents are called "${to}". Use the session ID: ${listSubagents(team)}.`)
+    if (!toMain && !found) {
+      if (!subagent) return undefined
+      throw new Error(`A subagent can message its main agent (to: "main") and the other subagents at work for it: ${listSubagents(team) || "none now"}.`)
+    }
+    const target = found ? found.sessionID : main
+    const wait = limiter.take(sender, target)
+    if (wait > 0) throw new Error(`You have sent several messages there already. Go on with your work; you can send again in ${wait}s.`)
+    queue.deliver({ id: `team:${sender}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatTeamMessage(subagent ?? "main", message) })
+    const who = found ? `subagent "${found.title}"` : "your main agent"
+    return text(`Sent to ${who}. ${subagent ? "Go on with your work: an answer reaches you while you are still working, and your final reply goes to your main agent as always." : "It reads the message during its current turn."}`)
+  }
 
   editor.add({
     name: "agent_send",
@@ -19,11 +39,13 @@ export function registerAgentTools(editor: Editor, services: Services) {
       "Do not use it to report to the human (use board_ask) and do not send a message that needs no action.",
       "Write the message so the other agent can act on it with no other context: say what you need and what you already know.",
       "An agent that you message again and again is refused for a while: wait for its answer.",
+      "Subagents use it too, while they work: a subagent writes to its main agent with `to: \"main\"`, and to another subagent of the same main agent by its title or session ID;",
+      "a main agent reaches its own working subagents the same way.",
     ].join(" "),
     input: {
       type: "object",
       properties: {
-        to: { type: "string", description: "Name of the agent, as task_list shows it (for example Alma)." },
+        to: { type: "string", description: "Name of the agent, as task_list shows it (for example Alma); \"main\" for a subagent's main agent; or the title or session ID of a working subagent." },
         message: { type: "string", description: `What to tell it, at most ${MAX_MESSAGE_CHARS} characters.` },
       },
       required: ["to", "message"],
@@ -35,12 +57,17 @@ export function registerAgentTools(editor: Editor, services: Services) {
       if (!message) throw new Error("The message is empty.")
       if (message.length > MAX_MESSAGE_CHARS) throw new Error(`The message is ${message.length} characters; the limit is ${MAX_MESSAGE_CHARS}. Shorten it, or put the details in a file and name it.`)
       const from = await agentName(services, context.sessionID)
-      if (!from) throw new Error("A subagent has no name, so it cannot send messages. Return what it found to the agent that started it.")
       const all = await names.all()
       const target = findAgent(all, args.to)
+      if (!from || !target) {
+        const sent = await sendInTeam(context.sessionID, args.to, message)
+        if (sent) return sent
+      }
+      if (!from) throw new Error("This session has no name on the board.")
       if (!target) {
+        const team = await workingSubagents(context.sessionID, sessionInfo)
         const others = Object.values(all).filter((name) => name !== from).toSorted()
-        throw new Error(`No agent named "${args.to}". ${others.length ? `Agents: ${others.join(", ")}.` : "There is no other agent yet."}`)
+        throw new Error(`No agent named "${args.to}". ${others.length ? `Agents: ${others.join(", ")}.` : "There is no other agent yet."}${team.length ? ` Your working subagents: ${listSubagents(team)}.` : ""}`)
       }
       if (target === context.sessionID) throw new Error("That is you. Send the message to another agent.")
       if (!(await sessionInfo(target).catch(() => undefined))) throw new Error(`${all[target]}'s session no longer exists.`)
@@ -105,14 +132,14 @@ export function registerDispatchTool(editor: Editor, services: Services) {
 }
 
 export function registerStatusTool(editor: Editor, services: Services) {
-  const { queue, projectID, names, questions, dispatches, agents, reply, owner } = services
+  const { queue, projectID, names, questions, dispatches, agents, reply, owner, sessionInfo } = services
 
   editor.add({
     name: "agent_status",
     options: { codemode: false },
     description: [
       "Show what the agents of this project are doing: whether each one is working or when it was last active, who started it, its queued and running commands,",
-      "its open tasks and pull requests, and the questions it is waiting for the human to answer.",
+      "its subagents at work, its open tasks and pull requests, and the questions it is waiting for the human to answer.",
       "Pass `agent` to see one agent, with its last reply.",
       "Use it to look in on agents you started with agent_dispatch, or before you message one. Do not poll it: an agent you started reports to you by itself when it stops.",
     ].join(" "),
@@ -131,7 +158,7 @@ export function registerStatusTool(editor: Editor, services: Services) {
       const [infos, startedBy, asked] = await Promise.all([agents(), dispatches.all(), questions.list()])
       const { jobs } = queue.snapshot(projectID)
       const mine = (await owner(context.sessionID)).sessionID
-      const status = (sessionID: string) =>
+      const status = async (sessionID: string) =>
         formatStatus(
           {
             name: all[sessionID],
@@ -139,13 +166,14 @@ export function registerStatusTool(editor: Editor, services: Services) {
             startedBy: all[startedBy[sessionID]],
             agent: infos.find((a) => a.sessionID === sessionID),
             jobs: jobs.filter((j) => j.sessionID === sessionID),
+            subagents: (await workingSubagents(sessionID, sessionInfo)).map((s) => `${s.title} (${s.sessionID})${s.sessionID === context.sessionID ? " (you)" : ""}`),
             questions: asked.filter((q) => q.sessionID === sessionID && q.status === "pending").map((q) => q.question),
           },
           Date.now(),
         )
-      if (!target) return text(infos.map((a) => status(a.sessionID)).join("\n\n") || "No agent was active lately or has anything open.")
+      if (!target) return text((await Promise.all(infos.map((a) => status(a.sessionID)))).join("\n\n") || "No agent was active lately or has anything open.")
       const said = await reply(target).catch(() => undefined)
-      return text(`${status(target)}\n\nLast reply:\n\n${said ?? "(none)"}`)
+      return text(`${await status(target)}\n\nLast reply:\n\n${said ?? "(none)"}`)
     },
   })
 }

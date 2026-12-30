@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createJail, readJail, removeJail, sweepJails } from "./cgroup.js"
+import { createJail, jailName, readJail, removeJail, sweepJails } from "./cgroup.js"
 import { fence, formatWake, forSubagent } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
@@ -764,7 +764,7 @@ export class CommandQueue {
     // Never above what all jobs together may hold: a heavy budget of 75% times 1.25 would be past the whole machine.
     job.hardMb = Math.round(Math.min(budget * Math.max(1, this.options.hardLimitFactor), this.totalBudgetMb() ?? Infinity))
     if (WINDOWS) return this.startOnWindows(job)
-    job.jail = this.options.hardLimit ? createJail(job.id, { limitMb: job.hardMb }, this.totalBudgetMb()) : undefined
+    job.jail = this.options.hardLimit ? createJail(jailName(job.id), { limitMb: job.hardMb }, this.totalBudgetMb()) : undefined
     if (this.options.hardLimit && !job.jail) this.note("nojail", `no memory jail for ${job.id}: cgroups cannot be written here, so only the poll limits its memory`, 60 * 60_000)
     const child = spawn(
       "nice",

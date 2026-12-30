@@ -6,15 +6,18 @@
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p src/gui",
+    "build:gui": "bun build src/gui/init.ts --format=cjs --target=browser --external=@opencode/* --outfile=gui/init.js",
     "build:web": "sh scripts/build-web.sh"
   },
   "files": [
     "src",
+    "gui",
     "web/bundle.js",
     "web/opentui.wasm",
     "web/fonts",
