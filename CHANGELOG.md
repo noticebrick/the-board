@@ -4,6 +4,8 @@
 
 First public release.
 
+- `pr_create` takes an optional `directory`, the folder of the repository, for an agent whose session runs somewhere else (a worktree, or a
+  folder above several repositories). Before, it could only open a request from the session's own folder.
 - Fixed: the web board's colors did not match the TUI. They were OpenCode's default theme of an older version (white-grey text, orange
   selection, #0a0a0a page). They now are the ones OpenCode v2.4 draws with, read off a truecolor capture of the TUI: white text, blue
   selection and headings, the panel's #141414, and a dialog one step lighter. The light palette follows the theme's light values.

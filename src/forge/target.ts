@@ -40,7 +40,7 @@ const place = (remotes: Record<string, string>, name: string) => (remotes[name] 
 export function chooseTarget(input: TargetInput): { target: Target; head: { branch: string; owner?: string } | undefined; notes: string[] } {
   const names = remoteOrder(Object.keys(input.remotes)).filter((name) => place(input.remotes, name))
   const first = names[0]
-  if (!first) throw new Error(`No git remote of this folder points at a repository (${Object.keys(input.remotes).join(", ") || "it has none"}). Add one, or pass \`repo\`.`)
+  if (!first) throw new Error(`No git remote of this folder points at a repository (${Object.keys(input.remotes).join(", ") || "it has none"}). Pass the repository's folder as \`directory\`, or add a remote.`)
   const notes: string[] = []
   let target: Target
   if (input.repo?.trim()) {
