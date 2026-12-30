@@ -19,6 +19,11 @@ export type Snapshot = {
   seen: string[]
   /** What CI looked like when it was last reported for this head, "" if not yet. */
   ci: string
+  /** What the board row is drawn from that no event announces: what CI is doing now, and the title. */
+  checks?: CheckState | "none"
+  title?: string
+  /** The board row could not be updated, so it is tried again. */
+  stale?: boolean
 }
 
 export type Item = { id: string; kind: "comment" | "review" | "reply"; author: string; text: string; state?: string; path?: string }
@@ -26,19 +31,44 @@ export type Item = { id: string; kind: "comment" | "review" | "reply"; author: s
 export type Check = { name: string; state: CheckState }
 
 export type Poll = {
-  snapshot: Omit<Snapshot, "ci">
+  snapshot: Omit<Snapshot, "ci" | "checks" | "title" | "stale">
   items: Item[]
   checks: Check[]
   pr: { number: number; title: string; url: string; base: string }
 }
 
+const PAGE = "pageInfo{ hasNextPage endCursor }"
+
+/** The checks of the head commit, for a query. */
+export const checksQuery = (after = "") => `commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100${after}){ ${PAGE} nodes{ __typename ... on CheckRun{ name status conclusion } ... on StatusContext{ context state } } } } } } }`
+
+const THREAD = "path comments(last:100){ nodes{ id author{login} body } }"
+/** The review threads of a pull request, for a query. */
+export const threadsQuery = (fields: string, after = "") => `reviewThreads(first:100${after}){ ${PAGE} nodes{ ${fields} } }`
+
 const QUERY = `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){
   number title url state isDraft mergeable reviewDecision headRefOid baseRefName
   comments(last:100){ nodes{ id author{login} body } }
   reviews(last:100){ nodes{ id author{login} state body } }
-  reviewThreads(first:100){ nodes{ path comments(last:100){ nodes{ id author{login} body } } } }
-  commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename ... on CheckRun{ name status conclusion } ... on StatusContext{ context state } } } } } } }
+  ${threadsQuery(THREAD)}
+  ${checksQuery()}
 } } }`
+
+/** GitHub hands out 100 entries at a time: reads the rest of the checks, and of the review threads with `thread` fields, into `pull`. */
+export async function readRest(api: ForgeApi, ref: PrRef, pull: Raw, thread?: string) {
+  const follow = async (pick: (pull: Raw) => Raw | undefined, select: string) => {
+    const list = pick(pull)
+    for (let page = list?.pageInfo, n = 0; page?.hasNextPage && n < 20; n++) {
+      const query = `query($owner:String!,$name:String!,$number:Int!,$after:String!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ ${select} } } }`
+      const json = await api.graphql(query, { owner: ref.owner, name: ref.repo, number: ref.number, after: page.endCursor })
+      const more = pick(json.data.repository.pullRequest)!
+      list!.nodes.push(...more.nodes)
+      page = more.pageInfo
+    }
+  }
+  await follow((p) => p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts, checksQuery(", after:$after"))
+  if (thread) await follow((p) => p.reviewThreads, threadsQuery(thread, ", after:$after"))
+}
 
 const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"]
 
@@ -94,7 +124,10 @@ export function readPoll(data: Raw): Poll {
 }
 
 export async function pollPr(ref: PrRef, api: ForgeApi): Promise<Poll> {
-  return readPoll(await api.graphql(QUERY, { owner: ref.owner, name: ref.repo, number: ref.number }))
+  const answer = await api.graphql(QUERY, { owner: ref.owner, name: ref.repo, number: ref.number })
+  const pull = answer.data?.repository?.pullRequest
+  if (pull) await readRest(api, ref, pull, THREAD)
+  return readPoll(answer)
 }
 
 export type Event =
@@ -116,6 +149,8 @@ export function ciKey(checks: Check[]) {
   return approval ? `approval:${approval}` : "pass"
 }
 
+const phase = (checks: Check[]) => (["approval", "fail", "pending", "pass"] as const).find((state) => checks.some((c) => c.state === state)) ?? "none"
+
 /**
  * What changed since the last snapshot, and the snapshot to keep. `me` is the account the agents write with (the gh
  * login): what it wrote is not news. The first poll of a PR has no `previous` and reports nothing but its end.
@@ -126,10 +161,12 @@ export function next(previous: Snapshot | undefined, poll: Poll, me: string): { 
   const headChanged = previous !== undefined && now.head !== previous.head
   // A new commit starts CI over, so the last report no longer counts.
   const reported = previous && !headChanged ? previous.ci : ""
-  const snapshot: Snapshot = { ...now, ci: key || reported }
+  // UNKNOWN is the host still computing: what it said last stands.
+  const mergeable = now.mergeable === "UNKNOWN" && previous ? previous.mergeable : now.mergeable
+  const snapshot: Snapshot = { ...now, mergeable, ci: key || reported, checks: phase(poll.checks), title: poll.pr.title }
   if (now.state === "MERGED") return { events: [{ type: "merged" }], snapshot }
   if (now.state === "CLOSED") return { events: [{ type: "closed" }], snapshot }
-  if (!previous) return { events: [], snapshot: { ...now, ci: key } }
+  if (!previous) return { events: [], snapshot: { ...snapshot, ci: key } }
 
   const events: Event[] = []
   const seen = new Set(previous.seen)
@@ -139,7 +176,7 @@ export function next(previous: Snapshot | undefined, poll: Poll, me: string): { 
     events.push({ type: item.kind, item })
   }
   if (now.decision !== previous.decision) events.push({ type: "decision", from: previous.decision, to: now.decision })
-  const conflicting = now.mergeable === "CONFLICTING"
+  const conflicting = mergeable === "CONFLICTING"
   if (conflicting !== (previous.mergeable === "CONFLICTING")) events.push({ type: "conflict", conflicting })
   if (headChanged) events.push({ type: "head", head: now.head })
   if (previous.draft && !now.draft) events.push({ type: "ready" })

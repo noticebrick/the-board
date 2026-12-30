@@ -1,8 +1,8 @@
 import { apiOf, kindOf, parsePr, type Context } from "../forge.js"
 import * as gitea from "../gitea.js"
 import { readPrInfo, type PrRef } from "../github.js"
-import { readChecks, readDecision } from "../gitlab.js"
-import { checkState, type CheckState } from "../pr-watcher.js"
+import { jobsQuery, readChecks, readDecision, readJobs } from "../gitlab.js"
+import { checksQuery, checkState, readRest, type CheckState } from "../pr-watcher.js"
 import { ForgeError, type ForgeApi } from "./http.js"
 import { NAMES } from "./instance.js"
 
@@ -62,7 +62,7 @@ export function cutPatch(patch: string, max = MAX_PATCH_BYTES): { patch: string;
 const GITHUB = `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed pullRequest(number:$number){
   number title url state isDraft mergeable mergeStateStatus reviewDecision headRefOid headRefName baseRefName createdAt additions deletions changedFiles
   reviews(last:100){ nodes{ author{login} state } }
-  commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename ... on CheckRun{ name status conclusion } ... on StatusContext{ context state } } } } } } }
+  ${checksQuery()}
 } } }`
 
 function githubBlocked(pull: Raw, review: string, failing: boolean): string | null {
@@ -119,6 +119,7 @@ async function githubHeader(ref: PrRef, api: ForgeApi) {
   const json = await api.graphql(GITHUB, { owner: ref.owner, name: ref.repo, number: ref.number })
   const repo = json.data?.repository
   if (!repo?.pullRequest) throw new Error(`pull request not found, or no access to it: ${ref.url}`)
+  await readRest(api, ref, repo.pullRequest)
   return readGithubHeader(repo, ref)
 }
 
@@ -149,7 +150,7 @@ const GITLAB = `query($path:ID!,$iid:String!){ project(fullPath:$path){ mergeReq
   iid title state draft sourceBranch targetBranch diffHeadSha conflicts detailedMergeStatus approved
   approvedBy{ nodes{ username } }
   reviewers{ nodes{ username mergeRequestInteraction{ reviewState } } }
-  headPipeline{ status jobs(first:100){ nodes{ name status allowFailure } } }
+  headPipeline{ status ${jobsQuery()} }
   diffStats{ path additions deletions }
 } } }`
 
@@ -221,6 +222,7 @@ async function gitlabHeader(ref: PrRef, api: ForgeApi): Promise<{ header: Header
   const json = await api.graphql(GITLAB, { path: `${ref.owner}/${ref.repo}`, iid: String(ref.number) })
   const mr = json.data?.project?.mergeRequest
   if (!mr) throw new Error(`merge request not found, or no access to it: ${ref.url}`)
+  await readJobs(api, ref, mr)
   return { header: readGitlabHeader(mr, await api.rest("GET", project(ref)), ref), stats: mr.diffStats ?? [] }
 }
 

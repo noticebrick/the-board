@@ -1,5 +1,5 @@
 import type { ForgeApi } from "./forge/http.js"
-import type { PrInfo, PrRef } from "./github.js"
+import { resolveAfterReply, type PrInfo, type PrRef } from "./github.js"
 import { clip, type Check, type CheckState, type Item, type Poll } from "./pr-watcher.js"
 
 type Raw = Record<string, any>
@@ -22,12 +22,32 @@ export function parseMr(url: string): PrRef {
 const projectPath = (ref: PrRef) => encodeURIComponent(`${ref.owner}/${ref.repo}`)
 const mrPath = (ref: PrRef) => `projects/${projectPath(ref)}/merge_requests/${ref.number}`
 
+/** The jobs of a pipeline, for a query. `retried: false` leaves out the runs a retry replaced. */
+export function jobsQuery(after = "") {
+  return `jobs(first:100, retried:false${after}){ pageInfo{ hasNextPage endCursor } nodes{ name status allowFailure } }`
+}
+
+/** GitLab hands out 100 entries at a time: reads the rest of a list of a merge request into `mr`. */
+export async function readRest(api: ForgeApi, ref: PrRef, mr: Raw, pick: (mr: Raw) => Raw | undefined, select: string) {
+  const list = pick(mr)
+  for (let page = list?.pageInfo, n = 0; page?.hasNextPage && n < 20; n++) {
+    const query = `query($path:ID!,$iid:String!,$after:String!){ project(fullPath:$path){ mergeRequest(iid:$iid){ ${select} } } }`
+    const json = await api.graphql(query, { path: `${ref.owner}/${ref.repo}`, iid: String(ref.number), after: page.endCursor })
+    const more = pick(json.data.project.mergeRequest)!
+    list!.nodes.push(...more.nodes)
+    page = more.pageInfo
+  }
+}
+
+export const readJobs = (api: ForgeApi, ref: PrRef, mr: Raw) => readRest(api, ref, mr, (m) => m.headPipeline?.jobs, `headPipeline{ ${jobsQuery(", after:$after")} }`)
+
 const CORE = `iid title webUrl state draft createdAt sourceBranch targetBranch diffHeadSha conflicts detailedMergeStatus approved
   author{ username }
   approvedBy{ nodes{ username } }
   reviewers{ nodes{ username mergeRequestInteraction{ reviewState } } }
-  headPipeline{ status jobs(first:100){ nodes{ name status allowFailure } } }`
-const DISCUSSIONS = `discussions(first:100){ nodes{ id resolvable resolved notes(first:100){ nodes{ id body system author{ username } position{ newPath oldPath newLine oldLine } } } } }`
+  headPipeline{ status ${jobsQuery()} }`
+const discussionsQuery = (after = "") => `discussions(first:100${after}){ pageInfo{ hasNextPage endCursor } nodes{ id resolvable resolved notes(first:100){ nodes{ id body system author{ username } position{ newPath oldPath newLine oldLine } } } } }`
+const DISCUSSIONS = discussionsQuery()
 const VIEW = `description updatedAt mergedAt closedAt labels{ nodes{ title } } assignees{ nodes{ username } } milestone{ title } diffStatsSummary{ additions deletions fileCount }`
 const FILES = `diffStats{ path additions deletions }`
 
@@ -36,6 +56,8 @@ async function readMr(ref: PrRef, extra: string, api: ForgeApi): Promise<Raw> {
   const json = await api.graphql(query, { path: `${ref.owner}/${ref.repo}`, iid: String(ref.number) })
   const mr = json.data?.project?.mergeRequest
   if (!mr) throw new Error(`merge request not found, or no access to it: ${ref.url}`)
+  await readJobs(api, ref, mr)
+  await readRest(api, ref, mr, (m) => m.discussions, discussionsQuery(", after:$after"))
   return mr
 }
 
@@ -218,15 +240,23 @@ export async function viewMr(ref: PrRef, files: boolean, api: ForgeApi) {
 
 export type NewMr = { title: string; body: string; base?: string; head?: string; draft?: boolean }
 
-/** `where` is the project and the branch the folder is on, read from git. A draft is a title that starts with "Draft:", which is how GitLab marks one. */
-export async function createMr(input: NewMr, where: { path: string; branch: string | undefined }, api: ForgeApi) {
+const DRAFT = /^(draft|wip):/i
+
+/**
+ * `where` is the project and the branch the folder is on, read from git; `from` is the fork the branch is in, when it is not in that
+ * project. A draft is a title that starts with "Draft:", which is how GitLab marks one.
+ */
+export async function createMr(input: NewMr, where: { path: string; branch: string | undefined; from?: string }, api: ForgeApi) {
   const head = input.head ?? where.branch
   if (!head) throw new Error("There is no branch to open the merge request from: pass `head`, or check out a branch.")
   const project = encodeURIComponent(where.path)
-  const base = input.base ?? ((await api.rest("GET", `projects/${project}`)).default_branch as string | undefined)
+  // A fork's request is made on the fork and names the project it is for by id.
+  const target = !input.base || where.from ? await api.rest("GET", `projects/${project}`) : undefined
+  const base = input.base ?? (target?.default_branch as string | undefined)
   if (!base) throw new Error("Could not find the project's default branch: pass `base`.")
-  const title = input.draft && !/^(draft|wip):/i.test(input.title.trim()) ? `Draft: ${input.title}` : input.title
-  const made = await api.rest("POST", `projects/${project}/merge_requests`, { source_branch: head, target_branch: base, title, description: input.body })
+  const title = input.draft && !DRAFT.test(input.title.trim()) ? `Draft: ${input.title}` : input.title
+  const source = where.from ? encodeURIComponent(where.from) : project
+  const made = await api.rest("POST", `projects/${source}/merge_requests`, { source_branch: head, target_branch: base, title, description: input.body, ...(where.from ? { target_project_id: target!.id } : {}) })
   const url = made?.web_url as string | undefined
   if (!url) throw new Error("GitLab did not return the merge request's address.")
   return url
@@ -242,8 +272,7 @@ export async function replyToDiscussion(ref: PrRef, thread: string, body: string
   const id = threadId(thread.trim())
   if (!/^[0-9a-f]{8,64}$/i.test(id)) throw new Error(`"${thread}" is not a thread id: take it from pr_conversations.`)
   const note = await api.rest("POST", `${mrPath(ref)}/discussions/${id}/notes`, { body })
-  if (resolve) await api.rest("PUT", `${mrPath(ref)}/discussions/${id}`, { resolved: true })
-  return { link: `${ref.url}#note_${note.id}`, resolved: resolve }
+  return resolveAfterReply(`${ref.url}#note_${note.id}`, resolve, () => api.rest("PUT", `${mrPath(ref)}/discussions/${id}`, { resolved: true }))
 }
 
 export async function editMr(ref: PrRef, input: { title?: string; body?: string }, api: ForgeApi) {
@@ -252,7 +281,9 @@ export async function editMr(ref: PrRef, input: { title?: string; body?: string 
     const name = input.title.trim()
     if (!name) throw new Error("the title must not be empty")
     if (name.includes("\n")) throw new Error("the title must be a single line")
-    change.title = name
+    // A draft is one by its title, and a new title is not meant to change that.
+    const draft = !DRAFT.test(name) && (await api.rest("GET", mrPath(ref))).draft === true
+    change.title = draft ? `Draft: ${name}` : name
   }
   if (input.body !== undefined) change.description = input.body
   if (Object.keys(change).length === 0) throw new Error("pass a title, a body or both")

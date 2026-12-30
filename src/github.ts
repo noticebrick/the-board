@@ -1,5 +1,5 @@
 import type { ForgeApi } from "./forge/http.js"
-import { checkState } from "./pr-watcher.js"
+import { checksQuery, checkState, decide, readRest, threadsQuery } from "./pr-watcher.js"
 import type { StateID } from "./states.js"
 
 /**
@@ -43,21 +43,19 @@ const login = (user: Raw | null | undefined) => user?.login ?? user?.name ?? "un
 const INFO = `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){
   number title url state isDraft mergeable reviewDecision headRefName baseRefName createdAt
   reviews(last:100){ nodes{ author{login} state } }
-  commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{ __typename ... on CheckRun{ name status conclusion } ... on StatusContext{ context state } } } } } } }
+  ${checksQuery()}
 } } }`
 
-async function readPull(api: ForgeApi, ref: PrRef, query: string): Promise<Raw> {
+async function readPull(api: ForgeApi, ref: PrRef, query: string, thread?: string): Promise<Raw> {
   const json = await api.graphql(query, { owner: ref.owner, name: ref.repo, number: ref.number })
   const pull = json.data?.repository?.pullRequest
   if (!pull) throw new Error(`pull request not found, or no access to it: ${ref.url}`)
+  await readRest(api, ref, pull, thread)
   return pull
 }
 
 /** What the board needs of a pull request. Pure, so it can be tested. */
 export function readPrInfo(pull: Raw, ref: PrRef): PrInfo {
-  const latest = new Map<string, string>()
-  for (const review of nodes(pull.reviews)) if (!["COMMENTED", "PENDING", "DISMISSED"].includes(review.state)) latest.set(review.author?.login ?? "", review.state)
-  const changesRequested = [...latest.values()].includes("CHANGES_REQUESTED")
   const checks = { total: 0, pass: 0, fail: 0, pending: 0, approval: 0, failing: [] as string[] }
   const contexts = nodes(pull.commits?.nodes?.[0] ? { nodes: pull.commits.nodes[0].commit?.statusCheckRollup?.contexts?.nodes } : undefined)
   for (const item of contexts) {
@@ -73,7 +71,7 @@ export function readPrInfo(pull: Raw, ref: PrRef): PrInfo {
     state: pull.state,
     draft: Boolean(pull.isDraft),
     mergeable: pull.mergeable ?? "UNKNOWN",
-    review: pull.reviewDecision || (changesRequested ? "CHANGES_REQUESTED" : "NONE"),
+    review: decide(pull.reviewDecision, nodes(pull.reviews).map((r) => ({ author: r.author?.login ?? "", state: r.state }))),
     head: pull.headRefName,
     base: pull.baseRefName,
     createdAt: Date.parse(pull.createdAt) || Date.now(),
@@ -93,7 +91,7 @@ export function boardState(info: PrInfo): StateID | undefined {
   if (info.review === "CHANGES_REQUESTED") return "addressing_review"
   const young = Date.now() - info.createdAt < NEW_PR_GRACE_MS
   if (info.checks.pending > 0 || (info.checks.total === 0 && young)) return "waiting_ci"
-  if (info.review === "APPROVED") return "ready_to_merge"
+  if (info.review === "APPROVED" && !info.draft) return "ready_to_merge"
   return "waiting_review"
 }
 
@@ -127,11 +125,12 @@ export async function whoAmI(api: ForgeApi): Promise<string> {
   return String(user.login)
 }
 
+const THREAD = "id isResolved isOutdated path line comments(first:100){ nodes{ author{login} body createdAt } }"
 const THREADS = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){
-    reviewThreads(first:100){ nodes{ id isResolved isOutdated path line comments(first:50){ nodes{ author{login} body createdAt } } } }
-    comments(first:100){ nodes{ author{login} body createdAt } }
-    reviews(first:100){ nodes{ author{login} state body createdAt } }
+    ${threadsQuery(THREAD)}
+    comments(last:100){ nodes{ author{login} body createdAt } }
+    reviews(last:100){ nodes{ author{login} state body createdAt } }
   } }
 }`
 
@@ -171,17 +170,27 @@ export function renderConversations(
 }
 
 export async function conversations(ref: PrRef, all: boolean, api: ForgeApi) {
-  return renderConversations((await readPull(api, ref, THREADS)) as Parameters<typeof renderConversations>[0], all)
+  return renderConversations((await readPull(api, ref, THREADS, THREAD)) as Parameters<typeof renderConversations>[0], all)
 }
 
 const REPLY = `mutation($thread:ID!,$body:String!){ addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread, body:$body}){ comment{ url } } }`
 const RESOLVE = `mutation($thread:ID!){ resolveReviewThread(input:{threadId:$thread}){ thread{ isResolved } } }`
 
+/** The reply is already posted: a failure to resolve is a note, so nobody posts it twice. */
+export async function resolveAfterReply(link: string, resolve: boolean, run: () => Promise<unknown>): Promise<{ link: string; resolved: boolean; note?: string }> {
+  if (!resolve) return { link, resolved: false }
+  try {
+    await run()
+    return { link, resolved: true }
+  } catch (error) {
+    return { link, resolved: false, note: `The reply is posted, but the thread could not be resolved: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
 export async function replyToThread(thread: string, body: string, resolve: boolean, api: ForgeApi) {
   const out = await api.graphql(REPLY, { thread, body })
   const link = out.data.addPullRequestReviewThreadReply.comment.url as string
-  if (resolve) await api.graphql(RESOLVE, { thread })
-  return { link, resolved: resolve }
+  return resolveAfterReply(link, resolve, () => api.graphql(RESOLVE, { thread }))
 }
 
 /** The repository a git remote url points at: `https://host/owner/repo.git`, `git@host:owner/repo.git`, `ssh://git@host:22/owner/repo`. */

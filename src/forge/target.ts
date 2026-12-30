@@ -37,7 +37,8 @@ const ORDER = ["upstream", "github", "origin"]
 /** The remote names in the order they are tried. */
 export const remoteOrder = (names: string[]) => [...ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !ORDER.includes(n)).toSorted()]
 
-export function chooseTarget(input: TargetInput): { target: Target; head: { branch: string; owner?: string } | undefined; notes: string[] } {
+/** `from` is the whole path of the fork the branch is in, when it is not on the target. */
+export function chooseTarget(input: TargetInput): { target: Target; head: { branch: string; owner?: string } | undefined; from?: string; notes: string[] } {
   const read = input.place ?? remotePath
   const place = (remotes: Record<string, string>, name: string) => (remotes[name] !== undefined ? read(remotes[name]) : undefined)
   const names = remoteOrder(Object.keys(input.remotes)).filter((name) => place(input.remotes, name))
@@ -63,5 +64,5 @@ export function chooseTarget(input: TargetInput): { target: Target; head: { bran
   const source = place(input.remotes, holder)!
   if (source.host !== target.host) throw new Error(`The branch "${input.branch}" is on ${source.host}, and the request is for ${target.host}: a request cannot cross hosts.`)
   notes.push(`The branch is on "${holder}" (${source.path}), not on ${target.path}, so the request comes from ${source.path.split("/")[0]}:${input.branch}.`)
-  return { target, head: { branch: input.branch, owner: source.path.split("/")[0] }, notes }
+  return { target, head: { branch: input.branch, owner: source.path.split("/")[0] }, from: source.path, notes }
 }

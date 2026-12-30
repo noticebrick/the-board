@@ -276,7 +276,8 @@ describe("writing", () => {
   test("edit sends the title and the description, and needs one of them", async () => {
     const { exec, calls } = answering({})
     await editMr(ref(), { title: "  New title ", body: "New body" }, exec)
-    expect(calls).toEqual([{ type: "rest", method: "PUT", path: MR, body: { title: "New title", description: "New body" } }])
+    // The read before it tells whether the request is a draft.
+    expect(calls).toEqual([{ type: "rest", method: "GET", path: MR, body: undefined }, { type: "rest", method: "PUT", path: MR, body: { title: "New title", description: "New body" } }])
     await expect(editMr(ref(), {}, exec)).rejects.toThrow(/pass a title, a body or both/)
     await expect(editMr(ref(), { title: "  " }, exec)).rejects.toThrow(/must not be empty/)
     await expect(editMr(ref(), { title: "a\nb" }, exec)).rejects.toThrow(/single line/)

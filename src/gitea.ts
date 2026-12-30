@@ -1,6 +1,6 @@
 import { ForgeError, type ForgeApi, type Kind } from "./forge/http.js"
 import type { Header, LoadedFile, MergeMethod } from "./forge/review.js"
-import { renderConversations, renderView, type NewPr, type PrInfo, type PrRef } from "./github.js"
+import { renderConversations, renderView, resolveAfterReply, type NewPr, type PrInfo, type PrRef } from "./github.js"
 import { clip, type Check, type CheckState, type Item, type Poll } from "./pr-watcher.js"
 
 /** Gitea and Forgejo. One REST API under `/api/v1`; where the two differ, the code asks and falls back. */
@@ -216,14 +216,14 @@ export async function replyToThread(ref: PrRef, thread: string, body: string, re
       comments: [{ path: first.path, body, new_position: first.position || 0, old_position: first.position ? 0 : first.original_position || 0 }],
     })
   }
-  if (!resolve) return { link, resolved: false }
-  try {
-    await api.rest("POST", `${repoPath(ref)}/pulls/comments/${first.id}/resolve`)
-    return { link, resolved: true }
-  } catch (error) {
-    if (!missing(error)) throw error
-    return { link, resolved: false, note: `The reply is posted. This ${name} server has no API for resolving a review thread, so it stays open: a person can resolve it on the web page.` }
-  }
+  let unsupported = false
+  const done = await resolveAfterReply(link, resolve, () =>
+    api.rest("POST", `${repoPath(ref)}/pulls/comments/${first.id}/resolve`).catch((error) => {
+      unsupported = missing(error)
+      throw error
+    }),
+  )
+  return unsupported ? { ...done, note: `The reply is posted. This ${name} server has no API for resolving a review thread, so it stays open: a person can resolve it on the web page.` } : done
 }
 
 export async function commentOnPr(ref: PrRef, body: string, api: ForgeApi) {

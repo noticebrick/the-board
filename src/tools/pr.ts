@@ -12,6 +12,9 @@ const stateHelp = STATES.map((s) => `- ${s.id}: ${s.description}`).join("\n")
 export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, reviewRequest, forge }: Services, sync: SyncPr, watchers: PrWatchers) {
   // A subagent's PR belongs to its main agent, which is there when the review arrives.
   const syncPr: SyncPr = async (url, sessionID, opts) => sync(url, (await owner(sessionID)).sessionID, opts)
+  // The host already has the change: a board that cannot read it back must not look like a failure, or the agent does it twice.
+  const written = (what: string, report: () => Promise<string>, then = "Call pr_status with its url later instead of repeating this call.") =>
+    report().catch((error) => `${what}\n\nThe board could not be updated: ${error instanceof Error ? error.message : String(error)}\n${then}`)
   editor.add({
     name: "pr_create",
     options: { codemode: false },
@@ -51,25 +54,29 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       const directory = folder?.trim() || (await sessionInfo(context.sessionID))?.directory || ctx.location.directory
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       const { url, notes: chosen } = await createPr(forge, request, directory, options.gitlabHosts)
-      const opened = await syncPr(url, context.sessionID, { task: taskId, note: args.note })
-      const { info, state } = opened
-      const lines = [`Opened ${describe(info, state)}`, ...chosen, ""]
-      if (opened.auto) lines.push(opened.auto, "")
       const comment = reviewRequest()
-      if (comment) {
-        try {
-          await commentOnPr(forge, url, comment)
-          lines.push("Posted the review request on the PR.")
-        } catch (error) {
-          lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with pr_comment.`)
+      const report = async () => {
+        const opened = await syncPr(url, context.sessionID, { task: taskId, note: args.note })
+        const { info, state } = opened
+        const lines = [`Opened ${describe(info, state)}`, ...chosen, ""]
+        if (opened.auto) lines.push(opened.auto, "")
+        if (comment) {
+          try {
+            await commentOnPr(forge, url, comment)
+            lines.push("Posted the review request on the PR.")
+          } catch (error) {
+            lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with pr_comment.`)
+          }
         }
+        watchers.hurry(url)
+        lines.push(
+          "The PR is watched from now on: everything that happens to it (comments, reviews, review status, CI, conflicts, and when it is merged or closed) arrives as a new message. Nothing to start; carry on with other work, or end your turn.",
+        )
+        if (info.mergeable === "CONFLICTING") lines.push("It has merge conflicts with its base: resolve them, push and check with pr_status.")
+        return lines.join("\n")
       }
-      watchers.hurry(url)
-      lines.push(
-        "The PR is watched from now on: everything that happens to it (comments, reviews, review status, CI, conflicts, and when it is merged or closed) arrives as a new message. Nothing to start; carry on with other work, or end your turn.",
-      )
-      if (info.mergeable === "CONFLICTING") lines.push("It has merge conflicts with its base: resolve them, push and check with pr_status.")
-      return text(lines.join("\n"))
+      const next = `It is open but not on the board or watched yet: call pr_status with its url and task "${taskId}"${comment ? `, then post "${comment}" with pr_comment` : ""}. Do not call pr_create again.`
+      return text(await written([`Opened ${url}`, ...chosen].join("\n"), report, next))
     },
   })
 
@@ -143,8 +150,12 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       const problem = reviewRequestProblem(args.body)
       if (problem) throw new Error(problem)
       const link = await commentOnPr(forge, args.url, args.body)
-      const synced = await syncPr(args.url, context.sessionID, { optional: true })
-      return text(withAuto([`Commented: ${link}`, "", describe(synced.info, synced.state)].join("\n") + untracked(synced.tracked), synced))
+      return text(
+        await written(`Commented: ${link}`, async () => {
+          const synced = await syncPr(args.url, context.sessionID, { optional: true })
+          return withAuto([`Commented: ${link}`, "", describe(synced.info, synced.state)].join("\n") + untracked(synced.tracked), synced)
+        }),
+      )
     },
   })
 
@@ -170,11 +181,15 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     execute: async (input, context) => {
       const args = input as { url: string; title?: string; body?: string }
       await editPr(forge, args.url, args)
-      const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
-      const changed = [args.title !== undefined ? `title to "${info.title}"` : "", args.body !== undefined ? "description" : ""]
-        .filter(Boolean)
-        .join(" and ")
-      return text([`Updated the ${changed} of PR #${info.number}.`, "", describe(info, state)].join("\n") + untracked(tracked))
+      return text(
+        await written(`Updated ${args.url}`, async () => {
+          const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
+          const changed = [args.title !== undefined ? `title to "${info.title}"` : "", args.body !== undefined ? "description" : ""]
+            .filter(Boolean)
+            .join(" and ")
+          return [`Updated the ${changed} of PR #${info.number}.`, "", describe(info, state)].join("\n") + untracked(tracked)
+        }),
+      )
     },
   })
 
@@ -194,8 +209,12 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     execute: async (input, context) => {
       const args = input as { url: string; comment?: string }
       await closePr(forge, args.url, args.comment)
-      const synced = await syncPr(args.url, context.sessionID, { optional: true })
-      return text(withAuto(`Closed PR #${synced.info.number} (${synced.info.state}). It is no longer on the board.`, synced))
+      return text(
+        await written(`Closed ${args.url}`, async () => {
+          const synced = await syncPr(args.url, context.sessionID, { optional: true })
+          return withAuto(`Closed PR #${synced.info.number} (${synced.info.state}). It is no longer on the board.`, synced)
+        }),
+      )
     },
   })
 
@@ -241,9 +260,12 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       if (/(^|[^\w@/])@claude(?![\w-])/i.test(args.body))
         throw new Error('Do not ask Claude for a review in a thread reply: Claude does not act on it. Answer the thread without "@claude", then ask for the review with pr_comment, starting the comment with "@claude review".')
       const reply = await replyToThread(forge, args.url, args.thread, args.body, args.resolve === true)
-      const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
+      const done = [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : [])]
       return text(
-        [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : []), "", describe(info, state)].join("\n") + untracked(tracked),
+        await written(done.join("\n"), async () => {
+          const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
+          return [...done, "", describe(info, state)].join("\n") + untracked(tracked)
+        }),
       )
     },
   })

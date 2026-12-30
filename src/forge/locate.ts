@@ -54,5 +54,8 @@ export function locate(remote: string, instances: readonly Instance[] = []): Loc
   const matched = loosely.length ? loosely : instances.filter((i) => hostname(i.host) === name)
   const hosts = [...new Set(matched.map((i) => i.host))]
   if (hosts.length > 1) return { host: name, path, ambiguous: hosts }
-  return matched[0] ? { host: matched[0].host, path, kind: matched[0].kind } : { host: name, path }
+  return matched[0] ? { host: matched[0].host, path, kind: matched[0].kind } : { host: SSH_NAMES[name] ?? name, path }
 }
+
+/** The names GitHub and GitLab serve SSH on port 443 under, for networks that block port 22. */
+const SSH_NAMES: Record<string, string> = { "ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com" }

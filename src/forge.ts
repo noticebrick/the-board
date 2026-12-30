@@ -250,6 +250,9 @@ export async function createPr(
     const web = `${context.accounts.resolve(context.projectID, host, kind)?.http ? "http" : "https"}://${host}`
     return { url: await gitea.createPr({ ...input, head: undefined }, where, api, web), notes: chosen.notes }
   }
-  const url = kind === "gitlab" ? await gitlab.createMr({ ...input, head: undefined }, { path: where.path, branch: chosen.head?.branch }, api) : await github.createPr({ ...input, head: undefined }, where, api)
-  return { url, notes: chosen.notes }
+  if (kind !== "gitlab") return { url: await github.createPr({ ...input, head: undefined }, where, api), notes: chosen.notes }
+  // GitLab has no "owner:branch": the request is made on the fork, so its whole path is needed. A fork that was only named keeps the project's name.
+  const [owner, named] = asked?.includes(":") ? asked.split(":") : []
+  const mr = named ? { branch: named, from: `${owner}/${path.split("/").at(-1)}` } : { branch: chosen.head?.branch, from: chosen.from }
+  return { url: await gitlab.createMr({ ...input, head: undefined }, { path, ...mr }, api), notes: chosen.notes }
 }
