@@ -38,6 +38,7 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   so you can tell agents apart on the board.
 - **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to
   that agent, marked with the subagent's title.
+- **Activity feed.** The board keeps a timeline of the newest 500 things the agents did.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
   OpenCode server's own port. The web board runs on a WebAssembly build of OpenTUI, vendored in this repository
   ([VENDORED.md](VENDORED.md)), and draws with its own monospace font ([Commit Mono](https://commitmono.com), OFL), so
@@ -87,8 +88,8 @@ One entry loads every part: the server part (tools and hooks), the TUI part and 
 
 ## Use
 
-Open the board with the `/board` slash command or **Open board** in the command palette. It has four tabs, on
-`1` to `4`, and `tab` or the arrow keys switch between them:
+Open the board with the `/board` slash command or **Open board** in the command palette. It has five tabs, on
+`1` to `5`, and `tab` or the arrow keys switch between them:
 
 | Tab       | Shows                                                                                    |
 | --------- | ---------------------------------------------------------------------------------------- |
@@ -96,6 +97,7 @@ Open the board with the `/board` slash command or **Open board** in the command 
 | Questions | Questions the agents are waiting for you to answer.                                      |
 | Roadmap   | The task tree, with the agent, the PRs and the status of each task, archived tasks last. |
 | Agents    | Every agent with a PRs box and a Tasks box, and when it was last active ("working now", "active 12m ago"). Select one to go to its session. |
+| Activity  | What every agent did, newest first: tasks, PRs, commands, questions, and agents that started, stopped or failed. Select an item to open what it is about. |
 
 `up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A PR or
 a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in

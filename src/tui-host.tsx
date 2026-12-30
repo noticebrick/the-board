@@ -4,6 +4,7 @@ import { getTreeSitterClient, RGBA, SyntaxStyle } from "@opentui/core"
 import { spawn } from "node:child_process"
 import { onCleanup, onMount } from "solid-js"
 import type { Snapshot } from "./board.js"
+import { activityLoader } from "./activity-client.js"
 import { TheBoard } from "./rpc.js"
 import type { BoardApi, BoardCommand, BoardHost, BoardTheme, ProjectChoice, SelectFooter, SelectOption, ToastVariant } from "./view/host.js"
 import { chooseProject, projectDirectory } from "./view/project-state.js"
@@ -58,6 +59,10 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     btw: (input) => raw.btw(input, where()),
     jobLog: (input) => raw.jobLog(input, where()) as ReturnType<BoardApi["jobLog"]>,
     cancelJob: (input) => raw.cancelJob(input, where()),
+    activity: activityLoader(
+      (input) => raw.activity(input, where()) as ReturnType<Parameters<typeof activityLoader>[0]>,
+      () => where().location?.directory ?? "",
+    ),
     messageAgent: (input) => raw.messageAgent(input, where()),
     stopAgent: (input) => raw.stopAgent(input, where()),
     startAgent: (input) => raw.startAgent(input, where()) as ReturnType<BoardApi["startAgent"]>,

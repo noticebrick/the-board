@@ -342,6 +342,25 @@ const counts = {
   additionalProperties: false,
 } as const
 
+const activityItem = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    at: { type: "number" },
+    agent: { type: ["string", "null"] },
+    kind: { enum: ["task", "pr", "command", "question", "agent"] },
+    text: { type: "string" },
+    tone: { enum: ["danger", "warning"] },
+    task: { type: "string" },
+    url: { type: "string" },
+    job: { type: "string" },
+    question: { type: "string" },
+    session: { type: "string" },
+  },
+  required: ["id", "at", "agent", "kind", "text"],
+  additionalProperties: false,
+} as const
+
 const piece = (data: object) =>
   ({ type: "object", properties: { hash: { type: "string" }, data }, required: ["hash", "data"], additionalProperties: false }) as const
 
@@ -481,6 +500,11 @@ export const TheBoard = Rpc.define({
       },
     },
     cancelJob: { input: idOnly, output: none },
+    // The activity feed, newest first. `items` is left out when `have` is the hash of what there is.
+    activity: {
+      input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
+      output: { type: "object", properties: { hash: { type: "string" }, items: { type: "array", items: activityItem } }, required: ["hash"], additionalProperties: false },
+    },
     // What the human does to an agent from the board. They reach only this project's agents.
     messageAgent: {
       input: { type: "object", properties: { sessionID: { type: "string" }, text: { type: "string" } }, required: ["sessionID", "text"], additionalProperties: false },

@@ -4,6 +4,8 @@
 
 First public release.
 
+- A new Activity tab (`5`) lists what every agent did, newest first: tasks, PRs, commands, questions, and agents that started,
+  stopped or failed. Selecting an item opens what it is about.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
   (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
   instead of being lost.

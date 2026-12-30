@@ -18,7 +18,13 @@ export type Synced = {
 
 export const withAuto = (text: string, synced: { auto?: string }) => (synced.auto ? `${text}\n\n${synced.auto}` : text)
 
-export function createSyncPr({ store, tasks, notify, forge }: Pick<Services, "store" | "tasks" | "notify" | "forge">) {
+export function createSyncPr({
+  store,
+  tasks,
+  notify,
+  forge,
+  ended,
+}: Pick<Services, "store" | "tasks" | "notify" | "forge"> & { ended?: (url: string, how: "MERGED" | "CLOSED") => void }) {
   return async (
     url: string,
     sessionID: string,
@@ -28,6 +34,7 @@ export function createSyncPr({ store, tasks, notify, forge }: Pick<Services, "st
     const info = await prInfo(forge, ref.url)
     if (info.state !== "OPEN") {
       const gone = (await store.list()).find((e) => e.url === ref.url)
+      ended?.(ref.url, info.state === "MERGED" ? "MERGED" : "CLOSED")
       await store.remove(ref.url)
       let auto: string | undefined
       if (gone && info.state === "MERGED") {

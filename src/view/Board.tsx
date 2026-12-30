@@ -1,5 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { formatAnswer } from "./answer.js"
+import { Activity } from "./Activity.js"
+import type { ActivityItem } from "../activity.js"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
@@ -16,13 +18,14 @@ import { canArchive, deletionScope, TASK_STATUSES, type Task } from "../tasks.js
 import type { BoardHost } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "neutral"
-type Tab = "prs" | "questions" | "roadmap" | "agents"
+type Tab = "prs" | "questions" | "roadmap" | "agents" | "activity"
 
 const TABS: { id: Tab; label: string; key: string }[] = [
   { id: "prs", label: "PRs", key: "1" },
   { id: "questions", label: "Questions", key: "2" },
   { id: "roadmap", label: "Roadmap", key: "3" },
   { id: "agents", label: "Agents", key: "4" },
+  { id: "activity", label: "Activity", key: "5" },
 ]
 
 const [now, setNow] = createSignal(Date.now())
@@ -59,6 +62,9 @@ export function Board(props: { host: BoardHost }) {
   const [tab, setTab] = createSignal<Tab>("prs")
   const [selectedTask, setSelectedTask] = createSignal<string | undefined>()
   const [selectedPr, setSelectedPr] = createSignal<string | undefined>()
+  const [feed, setFeed] = createSignal<ActivityItem[]>([])
+  const [feedLimit, setFeedLimit] = createSignal(100)
+  const [selectedItem, setSelectedItem] = createSignal<string | undefined>()
 
   let latest = 0
   let lastLoad = 0
@@ -82,6 +88,20 @@ export function Board(props: { host: BoardHost }) {
     again = false
     lastLoad = Date.now()
     const ticket = ++latest
+    if (tab() === "activity")
+      void api
+        .activity?.()
+        .then((next) => {
+          if (ticket !== latest) return
+          // An item never changes, so the rows that are known keep their objects and are not drawn again.
+          setFeed((previous) => {
+            const known = new Map(previous.map((item) => [item.id, item]))
+            const items = next.map((item) => known.get(item.id) ?? item)
+            return items.length === previous.length && items.every((item, index) => item === previous[index]) ? previous : items
+          })
+        })
+        // A server that does not keep a feed leaves the tab empty.
+        .catch(() => undefined)
     // Only what the open tab shows is loaded (and what every tab shows); a tab that is opened loads its own part then.
     void api
       .list(tab())
@@ -103,6 +123,7 @@ export function Board(props: { host: BoardHost }) {
         // The last board of this project, if the host kept one, is shown at once and replaced when the fresh one arrives.
         setSnapshot(api.cached?.(host.directory()) ?? emptySnapshot)
         setSelectedTask(undefined)
+        setFeed([])
         subscribe()
         // A request still out is for the project that was left: the new one gets its own.
         inFlight = false
@@ -808,6 +829,10 @@ export function Board(props: { host: BoardHost }) {
     { id: "the-board.tab.left", title: "Previous tab", bind: "left", hidden: true, run: () => cycle(-1) },
     { id: "the-board.tab.roadmap", title: "Show roadmap", bind: "3", run: () => void setTab("roadmap") },
     { id: "the-board.tab.agents", title: "Show agents", bind: "4", run: () => void setTab("agents") },
+    { id: "the-board.tab.activity", title: "Show activity", bind: "5", run: () => void setTab("activity") },
+    { id: "the-board.activity.up", title: "Previous activity", bind: "up", hidden: true, enabled: onActivity, run: () => void moveItem(-1) },
+    { id: "the-board.activity.down", title: "Next activity", bind: "down", hidden: true, enabled: onActivity, run: () => void moveItem(1) },
+    { id: "the-board.activity.open", title: "Open selected activity", bind: "return", hidden: true, enabled: onActivity, run: () => void (feed()[itemIndex()] && openItem(feed()[itemIndex()]!)) },
     { id: "the-board.agents.start", title: "Start agent", bind: "n", palette: true, enabled: () => !busy(), run: () => void startAgent() },
     { id: "the-board.agents.up", title: "Previous agent", bind: "up", hidden: true, enabled: onAgents, run: () => void moveAgent(-1) },
     { id: "the-board.agents.down", title: "Next agent", bind: "down", hidden: true, enabled: onAgents, run: () => void moveAgent(1) },
@@ -891,6 +916,37 @@ export function Board(props: { host: BoardHost }) {
     openSession(sessionID, "This task")
   }
   const onAgents = () => tab() === "agents" && !busy() && agents().length > 0
+
+  const onActivity = () => tab() === "activity" && !busy() && feed().length > 0
+  const itemIndex = () => {
+    const index = feed().findIndex((item) => item.id === selectedItem())
+    return index === -1 ? 0 : index
+  }
+  const moveItem = (delta: number) => {
+    const count = Math.min(feed().length, feedLimit())
+    if (count === 0) return
+    const next = (itemIndex() + delta + count) % count
+    setKeyed(true)
+    setSelectedItem(feed()[next]!.id)
+    queueMicrotask(() => (mainScroll as any)?.scrollChildIntoView?.(`activity-row-${next}`))
+  }
+  // An item opens what it is about, and the agent's session when that is gone from the board.
+  const openItem = (item: ActivityItem) => {
+    if (item.kind === "command" && item.job) {
+      const known = [...snapQueue().jobs, ...snapQueue().recent].find((job) => job.id === item.job)
+      return void watchJob({ id: item.job, description: known?.description ?? item.text, sessionID: item.session })
+    }
+    if (item.kind === "question" && pending().some((q) => q.id === item.question)) return void answerQuestion(item.question!)
+    if (item.kind === "pr") {
+      const entry = snapEntries().find((e) => e.url === item.url)
+      return entry ? void pick(entry) : host.navigation.openUrl(item.url!)
+    }
+    const task = item.kind === "task" ? snapTasks().find((t) => t.id === item.task) : undefined
+    if (task) return void pickTask(task)
+    const agent = item.kind === "agent" ? snapAgents().find((a) => a.sessionID === item.session) : undefined
+    if (agent) return void pickAgent(agent)
+    openSession(item.session ?? null, item.agent ?? "This item", "")
+  }
 
   const Agents = () => (
     <box flexDirection="column" gap={1}>
@@ -1009,7 +1065,7 @@ export function Board(props: { host: BoardHost }) {
   const [prsWidth, setPrsWidth] = createSignal(0)
   // The numbers on the tabs. The server counts them when it sends only part of the board; otherwise they are counted here.
   const counts = createMemo(() => snapshot().counts ?? countsOf({ entries: snapEntries(), questions: snapQuestions(), tasks: snapTasks(), agents: snapAgents() }))
-  const badge = (id: Tab) => (id === "prs" ? counts().prs : id === "questions" ? counts().questions : id === "agents" ? counts().agents : counts().roadmap)
+  const badge = (id: Tab) => (id === "prs" ? counts().prs : id === "questions" ? counts().questions : id === "agents" ? counts().agents : id === "roadmap" ? counts().roadmap : 0)
 
   // The account this project signs in to its git host with: shown on the project bar, and switched with ctrl+a or by tapping it.
   const account = () => snapshot().account ?? NO_ACCOUNT
@@ -1424,14 +1480,32 @@ export function Board(props: { host: BoardHost }) {
       <Tabs />
       <scrollbox ref={(el: any) => (mainScroll = el)} flexGrow={1} flexShrink={1} scrollbarOptions={scrollbar()}>
         <Show
-          when={tab() === "roadmap"}
+          when={tab() === "activity"}
           fallback={
-            <Show when={tab() === "prs"} fallback={<Show when={tab() === "agents"} fallback={<Questions />}><Agents /></Show>}>
-              <Prs />
+            <Show
+              when={tab() === "roadmap"}
+              fallback={
+                <Show when={tab() === "prs"} fallback={<Show when={tab() === "agents"} fallback={<Questions />}><Agents /></Show>}>
+                  <Prs />
+                </Show>
+              }
+            >
+              <Roadmap />
             </Show>
           }
         >
-          <Roadmap />
+          <Activity
+            items={feed()}
+            limit={feedLimit()}
+            narrow={narrow()}
+            columns={host.columns()}
+            theme={theme}
+            age={age}
+            selected={(index) => lit(itemIndex() === index)}
+            onHover={(index) => setSelectedItem(feed()[index]?.id)}
+            onPick={openItem}
+            onMore={() => setFeedLimit((limit) => limit + 100)}
+          />
         </Show>
       </scrollbox>
       <Queue />

@@ -19,7 +19,9 @@ import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
 import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
 import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
-import { diffParts } from "./sync-server.js"
+import { diffParts, hashPart } from "./sync-server.js"
+import { ActivityLog } from "./activity.js"
+import { createRecorder } from "./recorder.js"
 import { splitSnapshot } from "./sync.js"
 import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
@@ -81,6 +83,20 @@ export default Plugin.define({
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
 
+    // The activity feed. It is for the human: nothing here is sent to an agent.
+    let changed = () => {}
+    const recorder = createRecorder({
+      projectID,
+      log: new ActivityLog(ctx.storage, `activity/${projectID}`),
+      read: async () => {
+        const [named, allTasks, entries, asked] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list()])
+        return { names: named, tasks: allTasks, entries, questions: asked, ...queue.snapshot(projectID) }
+      },
+      willWake: (sessionID) => queue.willWake(sessionID),
+      sessionTimes,
+      changed: () => changed(),
+    })
+
     const board = async () => {
       const named = await names.all()
       const [allTasks, entries] = await Promise.all([tasks.list(), store.list()])
@@ -108,6 +124,11 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, {
       list: () => board(),
+      activity: async (input) => {
+        const items = await recorder.list()
+        const hash = hashPart(items)
+        return (input as { have?: string }).have === hash ? { hash } : { hash, items }
+      },
       // Only what the caller asked for and does not already hold, so a reload that changes nothing sends almost nothing.
       sync: async (input) => {
         const { have, want } = input as { have: Record<string, string>; want: string[] }
@@ -269,7 +290,11 @@ export default Plugin.define({
         return {}
       },
     })
-    const notify = () => void registration.events.emit("updated", {})
+    changed = () => void registration.events.emit("updated", {})
+    const notify = () => {
+      changed()
+      recorder.poke()
+    }
     queue.listeners.add(notify)
     // An account added, removed or refused refreshes every open board of this project.
     const stopAccounts = accounts.onChange(notify)
@@ -385,12 +410,14 @@ export default Plugin.define({
         const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
           const stop = readStop(event)
-          if (stop) void reportStop(stop).catch(() => undefined)
+          if (!stop) continue
+          void reportStop(stop).catch(() => undefined)
+          void recorder.stopped(stop).catch(() => undefined)
         }
       } catch {}
     })()
 
-    const syncPr = createSyncPr({ store, tasks, notify, forge })
+    const syncPr = createSyncPr({ store, tasks, notify, forge, ended: recorder.prEnded })
     // Every PR on the board is watched until it is merged or closed (see pr-watchers.ts). What happens to it is delivered
     // through the queue, which merges everything for one session into one prompt.
     const snapshots = new SnapshotStore(ctx.storage, `pr-snapshots/${projectID}`)
@@ -489,6 +516,7 @@ export default Plugin.define({
       boardRoute?.dispose()
       clearInterval(retry)
       prWatchers.stop()
+      recorder.dispose()
       userActive.abort()
       for (const guard of rawGuards) void guard.dispose()
       void rules?.dispose()

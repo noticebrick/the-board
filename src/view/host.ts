@@ -3,6 +3,7 @@ import type { ProjectAccountRow } from "./project-accounts.js"
 import type { PublicAccount as AccountRow } from "../forge/accounts.js"
 import type { JSX } from "@opentui/solid"
 import type { Snapshot } from "../board.js"
+import type { ActivityItem } from "../activity.js"
 
 /**
  * Everything the board view needs from the program that shows it. The view itself imports only @opentui/core,
@@ -30,6 +31,8 @@ export interface BoardApi {
   /** A command's output from `offset` on, or its last part. `next` is the offset to go on from. */
   jobLog(input: { id: string; offset?: number }): Promise<JobLog>
   cancelJob(input: { id: string }): Promise<unknown>
+  /** The activity feed, newest first. */
+  activity?(): Promise<ActivityItem[]>
   messageAgent(input: { sessionID: string; text: string }): Promise<unknown>
   stopAgent(input: { sessionID: string }): Promise<unknown>
   startAgent(input: { task: string; directory?: string }): Promise<{ sessionID: string; name: string }>

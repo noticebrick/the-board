@@ -1,3 +1,4 @@
+import { activityLoader } from "../activity-client.js"
 import { emptySnapshot, type Snapshot } from "../board.js"
 import { mergeParts, tabParts, type Part, type Parts } from "../sync.js"
 import type { BoardApi } from "../view/host.js"
@@ -323,6 +324,7 @@ export function createHttpApi(
     btw: (input) => call("btw", input),
     jobLog: (input) => call("jobLog", input),
     cancelJob: (input) => call("cancelJob", input),
+    activity: activityLoader((input) => call("activity", input), () => directory),
     messageAgent: (input) => call("messageAgent", input),
     stopAgent: (input) => call("stopAgent", input),
     startAgent: (input) => call("startAgent", input),
