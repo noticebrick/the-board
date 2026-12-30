@@ -476,7 +476,10 @@ describe("the button and the built bundle", () => {
     const module = { exports: {} as any }
     let run: ((ctx: any) => void) | undefined
     const plugin = { defineWindow: (setup: (ctx: any) => void) => ((run = setup), { half: "window" }) }
-    new Function("module", "exports", "require", code)(module, module.exports, (id: string) => (id === "@opencode/ui" ? fakeUi : plugin))
+    // The panel has none of these, and reading one stops it from starting. As parameters they are undefined here too.
+    const missing = ["process", "Buffer", "Bun", "window", "document", "globalThis"]
+    expect(code).not.toMatch(/(?<![\w.$])(process|Buffer|Bun)\s*[.([]/)
+    new Function("module", "exports", "require", ...missing, code)(module, module.exports, (id: string) => (id === "@opencode/ui" ? fakeUi : plugin))
     const host = fakeHost()
     host.server.boards.set("/app", board({ questions: [question()] }))
     host.start(() => run!(host.ctx))
