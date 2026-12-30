@@ -123,14 +123,14 @@ export function registerAgentTools(editor: Editor, services: Services) {
     if (wait > 0) throw new Error(`You have sent several messages there already. Go on with your work; you can send again in ${wait}s.`)
     queue.deliver({ id: `team:${sender}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatTeamMessage(subagent ?? "main", message) })
     const who = found ? `subagent "${found.title}"` : "your main agent"
-    return text(`Sent to ${who}. ${subagent ? "Go on with your work: an answer reaches you while you are still working, and your final reply goes to your main agent as always." : "It reads the message during its current turn."}`)
+    return text(`Sent to ${who}\n${subagent ? "Go on with your work: an answer reaches you while you are still working, and your final reply goes to your main agent as always." : "It reads the message during its current turn."}`)
   }
 
   editor.add({
-    name: "agent_send",
+    name: "board_agent_send",
     options: { codemode: false },
     description: [
-      "Send a message to another agent of this project, by its name (task_list shows the names, and your own). It returns at once:",
+      "Send a message to another agent of this project, by its name (board_task_list shows the names, and your own). It returns at once:",
       "the message reaches the other agent as a new prompt, merged with whatever else wakes it, even after a server restart.",
       "The other agent answers the same way, so the answer arrives later as a new message: end your turn instead of waiting for it, and do not poll.",
       "Use it when you need something from another agent or have something it must know, for example a task of yours that depends on its work.",
@@ -143,7 +143,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
     input: {
       type: "object",
       properties: {
-        to: { type: "string", description: "Name of the agent, as task_list shows it (for example Alma); \"main\" for a subagent's main agent; or the title or session ID of a working subagent." },
+        to: { type: "string", description: "Name of the agent, as board_task_list shows it (for example Alma); \"main\" for a subagent's main agent; or the title or session ID of a working subagent." },
         message: { type: "string", description: `What to tell it, at most ${MAX_MESSAGE_CHARS} characters.` },
       },
       required: ["to", "message"],
@@ -175,7 +175,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
       const wait = limiter.take(context.sessionID, target)
       if (wait > 0) throw new Error(`You have sent ${all[target]} several messages already. Wait for its answer; you can send again in ${wait}s.`)
       queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message) })
-      return text(`Sent to ${all[target]}. It arrives as a new prompt and ${all[target]} answers the same way: end your turn instead of waiting.`)
+      return text(`Sent to ${all[target]}\nIt arrives as a new prompt and ${all[target]} answers the same way: end your turn instead of waiting.`)
     },
   })
 }
@@ -222,13 +222,13 @@ export function registerDispatchTool(editor: Editor, services: Services) {
   const does = { lead: "leads, and may do anything in the project itself", full: "edits, in its own copy", check: "runs checks and edits nothing", plan: "reads and plans" }
 
   editor.add({
-    name: "agent_dispatch",
+    name: "board_agent_dispatch",
     options: { codemode: false },
     description: [
       "Start a new agent on this project with a task, and return its name at once. The new agent is a normal agent of its own: it gets a name,",
       "uses the same model as you,",
       "appears on the board, and works in its own session, in parallel with you. It starts from nothing, so write the task so it can be done with no other context.",
-      "When it stops, the board sends you its last reply as a new prompt: end your turn instead of waiting for it. To look in on it before that, call agent_status.",
+      "When it stops, the board sends you its last reply as a new prompt: end your turn instead of waiting for it. To look in on it before that, call board_agent_status.",
       "With `role` it gets that role's instructions and limits. A role that edits works in a copy of the repository of its own, on a new branch from the last commit of `directory`;",
       "a role that only checks gets a throwaway copy, and `review` names the agent whose work it checks.",
       "NEVER use this unless the human has explicitly asked you to start another agent, or your own role or task says to. Doing the work yourself, or with a subagent, is the default.",
@@ -282,7 +282,7 @@ export function registerDispatchTool(editor: Editor, services: Services) {
             ? [role.access === "full" ? "There is no git commit to copy, so it works in the folder itself: do not let two agents edit there at once." : "There is no git commit to copy, so it checks the folder itself."]
             : []),
         ]
-        return text([`Started ${name}${role ? ` as ${role.name}` : ""} in ${where}. It begins at once, and its last reply arrives as a new prompt when it stops: end your turn instead of waiting.`, ...notes].join("\n"))
+        return text([`Started: ${name}${role ? `, ${role.name}` : ""}`, `It works in ${where}. It begins at once, and its last reply arrives as a new prompt when it stops: end your turn instead of waiting.`, ...notes].join("\n"))
       })
     },
   })
@@ -292,18 +292,18 @@ export function registerStatusTool(editor: Editor, services: Services) {
   const { queue, projectID, names, questions, dispatches, agentRoles, agents, reply, owner, sessionInfo } = services
 
   editor.add({
-    name: "agent_status",
+    name: "board_agent_status",
     options: { codemode: false },
     description: [
       "Show what the agents of this project are doing: whether each one is working or when it was last active, who started it, its queued and running commands,",
       "its subagents at work, its open tasks and pull requests, and the questions it is waiting for the human to answer.",
       "Pass `agent` to see one agent, with its last reply.",
-      "Use it to look in on agents you started with agent_dispatch, or before you message one. Do not poll it: an agent you started reports to you by itself when it stops.",
+      "Use it to look in on agents you started with board_agent_dispatch, or before you message one. Do not poll it: an agent you started reports to you by itself when it stops.",
     ].join(" "),
     input: {
       type: "object",
       properties: {
-        agent: { type: "string", description: "Name of one agent, as task_list shows it (for example Alma). Default: every agent that was active lately or has something open." },
+        agent: { type: "string", description: "Name of one agent, as board_task_list shows it (for example Alma). Default: every agent that was active lately or has something open." },
       },
       additionalProperties: false,
     },
@@ -329,7 +329,10 @@ export function registerStatusTool(editor: Editor, services: Services) {
           },
           Date.now(),
         )
-      if (!target) return text((await Promise.all(infos.map((a) => status(a.sessionID)))).join("\n\n") || "No agent was active lately or has anything open.")
+      if (!target) {
+        const all = await Promise.all(infos.map((a) => status(a.sessionID)))
+        return text(all.length ? [`Agents: ${all.length}`, ...all].join("\n\n") : "Agents: none was active lately or has anything open")
+      }
       const said = await reply(target).catch(() => undefined)
       return text(`${await status(target)}\n\nLast reply:\n\n${said ?? "(none)"}`)
     },

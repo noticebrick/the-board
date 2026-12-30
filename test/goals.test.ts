@@ -219,8 +219,8 @@ const plan = (id: string, extra: object = {}) => ({ id, title: `Make ${id}`, bri
 async function approved(w: World, board: Board, steps: object[], budget?: number) {
   const { id } = await board.rpc("startGoal", { text: "Add the features", ...(budget ? { budget } : {}) })
   const coordinator = (await board.goal(id)).coordinator!
-  await w.told(coordinator, "Hand in the plan with goal_plan")
-  await board.call("goal_plan", coordinator, { steps })
+  await w.told(coordinator, "Hand in the plan with board_goal_plan")
+  await board.call("board_goal_plan", coordinator, { steps })
   w.end(coordinator)
   await board.rpc("approveGoal", { id })
   return { id, coordinator }
@@ -231,7 +231,7 @@ async function work(w: World, board: Board, goal: string, id: string, content = 
   const { worker, directory } = await when(board, goal, id, (s) => s.state === "working" && s.worker)
   await until(() => w.sessions.get(worker!)!.time.busy, `a turn of ${id}'s worker`)
   commit(directory!, `${id}.txt`, content)
-  await board.call("goal_report", worker!, { result: `Wrote ${id}.txt` })
+  await board.call("board_goal_report", worker!, { result: `Wrote ${id}.txt` })
   w.end(worker!)
   return { worker: worker!, directory: directory! }
 }
@@ -240,7 +240,7 @@ async function work(w: World, board: Board, goal: string, id: string, content = 
 async function review(w: World, board: Board, goal: string, id: string, verdict: "pass" | "changes", times = 1) {
   const { reviewer } = await when(board, goal, id, (s) => s.state === "reviewing" && s.reviewer)
   await w.told(reviewer!, "Review step", times)
-  await board.call("goal_verdict", reviewer!, { verdict, ...(verdict === "changes" ? { findings: `${id}.txt:1 is wrong` } : {}) })
+  await board.call("board_goal_verdict", reviewer!, { verdict, ...(verdict === "changes" ? { findings: `${id}.txt:1 is wrong` } : {}) })
   w.end(reviewer!)
   return reviewer!
 }
@@ -260,16 +260,16 @@ function misfits(schema: any, value: any, path: string): string[] {
 }
 
 describe("a goal", () => {
-  test("shares the places for started agents with agent_dispatch", async () => {
+  test("shares the places for started agents with board_agent_dispatch", async () => {
     const w = world({ maxAgents: 1 })
     const board = await w.boot()
     const { id, coordinator } = await approved(w, board, [plan("a", { review: false }), plan("b", { review: false })])
     const a = await when(board, id, "a", (s) => s.state === "working")
     await sleep(400)
     expect(step(await board.goal(id), "b").state).toBe("ready")
-    await expect(board.call("agent_dispatch", coordinator, { task: "A part" })).rejects.toThrow("you do not start agents")
+    await expect(board.call("board_agent_dispatch", coordinator, { task: "A part" })).rejects.toThrow("you do not start agents")
     w.sessions.set("other", { id: "other", projectID: w.projectID, location: { directory: w.root }, time: { created: 1, updated: 1 } })
-    await expect(board.call("agent_dispatch", "other", { task: "Something beside the goal" })).rejects.toThrow("allows 1 at once")
+    await expect(board.call("board_agent_dispatch", "other", { task: "Something beside the goal" })).rejects.toThrow("allows 1 at once")
     // Its place is free once a is handed in and its turn is over, and the next step takes it.
     await work(w, board, id, "a")
     await when(board, id, "b", (s) => s.state === "working")
@@ -286,7 +286,7 @@ describe("a goal", () => {
     const coordinator = (await board.goal(id)).coordinator!
     await w.told(coordinator, "Hand in the plan")
     await expect(board.rpc("approveGoal", { id })).rejects.toThrow("no plan waiting")
-    await board.call("goal_plan", coordinator, { steps: [plan("a")] })
+    expect(await board.call("board_goal_plan", coordinator, { steps: [plan("a")] })).toStartWith("Plan handed in: it is with the human\n")
     w.end(coordinator)
 
     // Written beside the question of the inbox, a change goes back to the coordinator.
@@ -295,7 +295,7 @@ describe("a goal", () => {
     await board.rpc("answer", { id: (await asked())!.id, answer: "Call it b instead" })
     await w.told(coordinator, "Call it b instead")
     expect((await board.goal(id)).status).toBe("planning")
-    await board.call("goal_plan", coordinator, { steps: [plan("b", { review: false })] })
+    await board.call("board_goal_plan", coordinator, { steps: [plan("b", { review: false })] })
     w.end(coordinator)
 
     await board.rpc("pauseGoal", { id, paused: true })
@@ -315,11 +315,13 @@ describe("a goal", () => {
     w.emit("session.execution.succeeded", { sessionID: b.worker! })
     await w.told(b.worker!, "Go on with")
 
-    await board.call("goal_note", b.worker!, { note: "Mind the newline." })
-    await expect(board.call("goal_note", b.worker!, { note: "x".repeat(501) })).rejects.toThrow("the limit is 500")
-    for (let i = 1; i < 50; i++) await board.call("goal_note", coordinator, { note: `Note ${i}` })
-    await expect(board.call("goal_note", coordinator, { note: "One more" })).rejects.toThrow("most it holds")
-    expect(await board.call("goal_status", coordinator)).toContain("Mind the newline.")
+    expect(await board.call("board_goal_note", b.worker!, { note: "Mind the newline." })).toStartWith("Note saved\n")
+    await expect(board.call("board_goal_note", b.worker!, { note: "x".repeat(501) })).rejects.toThrow("the limit is 500")
+    for (let i = 1; i < 50; i++) await board.call("board_goal_note", coordinator, { note: `Note ${i}` })
+    await expect(board.call("board_goal_note", coordinator, { note: "One more" })).rejects.toThrow("most it holds")
+    const shown = await board.call("board_goal_status", coordinator)
+    expect(shown).toStartWith("# Goal: Features [")
+    expect(shown).toContain("Mind the newline.")
 
     const views = (await board.rpc("goals")).goals
     expect(misfits(TheBoard.methods.goals.output, { goals: views }, "out")).toEqual([])
@@ -336,10 +338,10 @@ describe("a goal", () => {
     expect([goal.status, goal.title, name.length > 0]).toEqual(["planning", "Add the features", true])
     const coordinator = goal.coordinator!
     expect(w.permissions.get(coordinator)).toContainEqual({ action: "edit", resource: "*", effect: "deny" })
-    await w.told(coordinator, "Hand in the plan with goal_plan")
-    await expect(board.call("goal_report", coordinator, { result: "Done" })).rejects.toThrow("Only the worker")
+    await w.told(coordinator, "Hand in the plan with board_goal_plan")
+    await expect(board.call("board_goal_report", coordinator, { result: "Done" })).rejects.toThrow("Only the worker")
 
-    await board.call("goal_plan", coordinator, { steps: [plan("a"), plan("b"), plan("c", { after: ["a", "b"] })] })
+    await board.call("board_goal_plan", coordinator, { steps: [plan("a"), plan("b"), plan("c", { after: ["a", "b"] })] })
     w.end(coordinator)
     await until(async () => (await board.board()).questions.some((q) => q.status === "pending" && q.question.startsWith("Approve the plan")), "the plan question")
     goal = await board.goal(id)
@@ -364,10 +366,10 @@ describe("a goal", () => {
       [`goal-${id}-b`, "working", `goal-${id}`],
       [`goal-${id}-c`, "pending", `goal-${id}`],
     ])
-    expect(await w.told(a.worker!, "goal_report")).toContain("Write a.txt")
-    await expect(board.call("goal_plan", a.worker!, { steps: [plan("a")] })).rejects.toThrow("Only the coordinator")
-    await expect(board.call("goal_verdict", a.worker!, { verdict: "pass" })).rejects.toThrow("Only the reviewer")
-    await board.call("goal_note", a.worker!, { note: "The files end with a newline." })
+    expect(await w.told(a.worker!, "board_goal_report")).toContain("Write a.txt")
+    await expect(board.call("board_goal_plan", a.worker!, { steps: [plan("a")] })).rejects.toThrow("Only the coordinator")
+    await expect(board.call("board_goal_verdict", a.worker!, { verdict: "pass" })).rejects.toThrow("Only the reviewer")
+    await board.call("board_goal_note", a.worker!, { note: "The files end with a newline." })
 
     // a: a review asks for changes, the same worker makes them, the same reviewer looks again.
     await work(w, board, id, "a")
@@ -379,7 +381,7 @@ describe("a goal", () => {
     await w.told(reviewerA, "again")
     const reviewed = (await board.goal(id)).steps[0]!
     expect(reviewed.reviewer).toBe(reviewerA)
-    await board.call("goal_verdict", reviewerA, { verdict: "pass" })
+    expect(await board.call("board_goal_verdict", reviewerA, { verdict: "pass" })).toStartWith("Verdict recorded: pass\n")
     w.end(reviewerA)
     await when(board, id, "a", (s) => s.state === "done" && !s.directory)
     expect(git(w.root, "show", `goal/${id}:a.txt`)).toBe("a again")
@@ -388,7 +390,7 @@ describe("a goal", () => {
 
     // b: uncommitted work is refused, and the reviewer fails twice, so the coordinator sends another.
     writeFileSync(join(b.directory!, "b.txt"), "b\n")
-    await expect(board.call("goal_report", b.worker!, { result: "Wrote it" })).rejects.toThrow("Commit your work first. Not committed: b.txt")
+    await expect(board.call("board_goal_report", b.worker!, { result: "Wrote it" })).rejects.toThrow("Commit your work first. Not committed: b.txt")
     await work(w, board, id, "b")
     const reviewerB = (await when(board, id, "b", (s) => s.reviewer)).reviewer!
     await w.told(reviewerB, "Review step")
@@ -400,7 +402,7 @@ describe("a goal", () => {
     expect(failed).toContain("The reviewer ended its turn without handing in its work.")
     expect(step(await board.goal(id), "b").state).toBe("failed")
     await until(async () => (await board.board()).tasks.find((t) => t.id === `goal-${id}-b`)?.status === "blocked", "the blocked task")
-    await board.call("goal_retry", coordinator, { step: "b", agent: "new" })
+    await board.call("board_goal_retry", coordinator, { step: "b", agent: "new" })
     w.end(coordinator)
     const second = await when(board, id, "b", (s) => s.reviewer && s.reviewer !== reviewerB)
     expect(second.attempts).toBe(1)
@@ -453,7 +455,7 @@ describe("a goal", () => {
       await work(w, board, id, "a", `round ${round}\n`)
       reviewer = (await when(board, id, "a", (s) => s.state === "reviewing" && s.reviewer)).reviewer!
       await w.told(reviewer, round === 1 ? "Review step" : "again", round === 1 ? 1 : round - 1)
-      await board.call("goal_verdict", reviewer, { verdict: "changes", findings: `Still wrong, round ${round}` })
+      await board.call("board_goal_verdict", reviewer, { verdict: "changes", findings: `Still wrong, round ${round}` })
       w.end(reviewer)
     }
     const asked = await when(board, id, "a", (s) => s.ask)
@@ -468,7 +470,7 @@ describe("a goal", () => {
     await w.told(step(await board.goal(id), "a").worker!, "asks for changes", 3)
     await work(w, board, id, "a", "round 4\n")
     await w.told(reviewer, "again", 3)
-    await board.call("goal_verdict", reviewer, { verdict: "changes", findings: "No" })
+    await board.call("board_goal_verdict", reviewer, { verdict: "changes", findings: "No" })
     w.end(reviewer)
 
     // This time the answer comes through the inbox.
@@ -497,8 +499,8 @@ describe("a goal", () => {
     for (let retry = 1; retry <= 2; retry++) {
       await fail(worker!)
       await w.told(coordinator, "Its brief", retry)
-      const answer = await board.call("goal_retry", coordinator, { step: "a", agent: "new" })
-      expect(answer).toContain("A new worker")
+      const answer = await board.call("board_goal_retry", coordinator, { step: "a", agent: "new" })
+      expect(answer).toStartWith('Retrying: step "a" with a new worker\n')
       w.end(coordinator)
       worker = (await when(board, id, "a", (s) => s.state === "working" && s.worker !== worker)).worker
     }
@@ -515,7 +517,7 @@ describe("a goal", () => {
     await review(w, board, id, "d", "pass")
     await when(board, id, "d", (s) => s.state === "done")
 
-    await board.call("goal_plan", coordinator, { steps: [plan("b")] })
+    await board.call("board_goal_plan", coordinator, { steps: [plan("b")] })
     w.end(coordinator)
     const goal = await board.goal(id)
     expect([goal.status, goal.steps.map((s) => s.id)]).toEqual(["awaiting_approval", ["a", "d", "b"]])
@@ -531,25 +533,25 @@ describe("a goal", () => {
     const { id, coordinator } = await approved(w, board, [plan("a", { review: false }), plan("b", { review: false }), plan("c", { after: ["b"] })])
     const a = await when(board, id, "a", (s) => s.worker)
     const b = await when(board, id, "b", (s) => s.worker)
-    for (const s of [a, b]) await w.told(s.worker!, "goal_report")
+    for (const s of [a, b]) await w.told(s.worker!, "board_goal_report")
     commit(a.directory!, "same.txt", "from a\n")
     commit(b.directory!, "same.txt", "from b\n")
-    await board.call("goal_report", a.worker!, { result: "a" })
+    await board.call("board_goal_report", a.worker!, { result: "a" })
     w.end(a.worker!)
     await when(board, id, "a", (s) => s.state === "done")
-    await board.call("goal_report", b.worker!, { result: "b" })
+    await board.call("board_goal_report", b.worker!, { result: "b" })
     const conflict = await w.told(b.worker!, "does not merge")
     expect(conflict).toContain("same.txt")
     expect(step(await board.goal(id), "b").state).toBe("working")
     expect(() => git(b.directory!, "merge", `goal/${id}`)).toThrow()
     commit(b.directory!, "same.txt", "from both\n")
-    await board.call("goal_report", b.worker!, { result: "b, merged" })
+    await board.call("board_goal_report", b.worker!, { result: "b, merged" })
     w.end(b.worker!)
     await when(board, id, "b", (s) => s.state === "done")
     expect(git(w.root, "show", `goal/${id}:same.txt`)).toBe("from both")
 
     const c = await when(board, id, "c", (s) => s.state === "working")
-    await w.told(c.worker!, "goal_report")
+    await w.told(c.worker!, "board_goal_report")
     commit(c.directory!, "c.txt", "c\n")
     await board.rpc("cancelGoal", { id })
     expect(w.interrupted).toContain(c.worker!)
@@ -558,7 +560,7 @@ describe("a goal", () => {
     await until(() => !existsSync(c.directory!), "c's worktree to go")
     expect(git(w.root, "show", `goal-step/${id}/c:c.txt`)).toBe("c")
     await until(async () => (await board.board()).tasks.find((t) => t.id === `goal-${id}-c`)?.status === "cancelled", "the task")
-    await expect(board.call("goal_note", coordinator, { note: "Too late" })).rejects.toThrow("cancelled")
+    await expect(board.call("board_goal_note", coordinator, { note: "Too late" })).rejects.toThrow("cancelled")
   }, 60_000)
 
   test("leaves no question open when the goal is cancelled while one is being asked", async () => {
@@ -599,8 +601,8 @@ describe("a goal", () => {
   async function hunting(w: World, board: Board, ids: string[]) {
     const { id } = await board.rpc("startGoal", { text: "The list is empty after a reload", kind: "bug" })
     const coordinator = (await board.goal(id)).coordinator!
-    await w.told(coordinator, "Hand in the plan with goal_plan")
-    await board.call("goal_plan", coordinator, { steps: ids.map(theory) })
+    await w.told(coordinator, "Hand in the plan with board_goal_plan")
+    await board.call("board_goal_plan", coordinator, { steps: ids.map(theory) })
     w.end(coordinator)
     await board.rpc("approveGoal", { id })
     return { id, coordinator }
@@ -608,8 +610,8 @@ describe("a goal", () => {
 
   async function investigate(w: World, board: Board, goal: string, id: string) {
     const { worker } = await when(board, goal, id, (s) => s.state === "working" && s.worker)
-    await w.told(worker!, "Call goal_report with evidence for")
-    await board.call("goal_report", worker!, { result: `Evidence about the ${id}` })
+    await w.told(worker!, "Call board_goal_report with evidence for")
+    await board.call("board_goal_report", worker!, { result: `Evidence about the ${id}` })
     w.end(worker!)
     return worker!
   }
@@ -617,7 +619,7 @@ describe("a goal", () => {
   async function challenge(w: World, board: Board, goal: string, id: string, verdict: "holds" | "ruled_out" | "unclear") {
     const { reviewer } = await when(board, goal, id, (s) => s.state === "reviewing" && s.reviewer)
     await w.told(reviewer!, "Challenge step")
-    await board.call("goal_verdict", reviewer!, { verdict, findings: `Tried the ${id}` })
+    await board.call("board_goal_verdict", reviewer!, { verdict, findings: `Tried the ${id}` })
     w.end(reviewer!)
     return reviewer!
   }
@@ -637,14 +639,14 @@ describe("a goal", () => {
     writeFileSync(join(scratched, "probe.txt"), "a probe\n")
 
     const investigator = await investigate(w, board, id, "cache")
-    await expect(board.call("goal_verdict", investigator, { verdict: "holds", findings: "Mine" })).rejects.toThrow("Only the reviewer")
+    await expect(board.call("board_goal_verdict", investigator, { verdict: "holds", findings: "Mine" })).rejects.toThrow("Only the reviewer")
     const { reviewer } = await when(board, id, "cache", (s) => s.state === "reviewing" && s.reviewer)
     expect(reviewer).not.toBe(investigator)
     expect(await w.told(reviewer!, "Challenge step")).toContain("Evidence about the cache")
-    await expect(board.call("goal_verdict", reviewer!, { verdict: "pass" })).rejects.toThrow('"holds", "ruled_out" or "unclear"')
-    await expect(board.call("goal_verdict", reviewer!, { verdict: "holds" })).rejects.toThrow("The findings is empty")
-    await expect(board.call("goal_conclude", coordinator, { theory: "cache", conclusion: "Early" })).rejects.toThrow("still being checked")
-    await board.call("goal_verdict", reviewer!, { verdict: "holds", findings: "Tried the cache" })
+    await expect(board.call("board_goal_verdict", reviewer!, { verdict: "pass" })).rejects.toThrow('"holds", "ruled_out" or "unclear"')
+    await expect(board.call("board_goal_verdict", reviewer!, { verdict: "holds" })).rejects.toThrow("The findings is empty")
+    await expect(board.call("board_goal_conclude", coordinator, { theory: "cache", conclusion: "Early" })).rejects.toThrow("still being checked")
+    await board.call("board_goal_verdict", reviewer!, { verdict: "holds", findings: "Tried the cache" })
     w.end(reviewer!)
     await when(board, id, "cache", (s) => s.state === "done" && !s.directory)
     expect(existsSync(scratched)).toBe(false)
@@ -655,15 +657,15 @@ describe("a goal", () => {
     await challenge(w, board, id, "race", "unclear")
 
     const asked = await w.told(coordinator, "are checked")
-    for (const part of ["The cache: holds", "The clock: ruled out", "The race: unclear", "Tried the clock", "goal_conclude"]) expect(asked).toContain(part)
+    for (const part of ["The cache: holds", "The clock: ruled out", "The race: unclear", "Tried the clock", "board_goal_conclude"]) expect(asked).toContain(part)
     // It is reminded when it ends its turn without naming the cause.
     w.end(coordinator)
     await w.told(coordinator, "waits for the cause")
     expect((await board.goal(id)).status).toBe("planning")
 
     const fix = [{ id: "fix", title: "Fix the cache", brief: "Write fix.txt", role: "Worker" }]
-    await expect(board.call("goal_conclude", coordinator, { theory: "clock", conclusion: "No", fix })).rejects.toThrow("one that holds: cache")
-    await board.call("goal_conclude", coordinator, { theory: "cache", conclusion: "The cache is never cleared.", fix })
+    await expect(board.call("board_goal_conclude", coordinator, { theory: "clock", conclusion: "No", fix })).rejects.toThrow("one that holds: cache")
+    await board.call("board_goal_conclude", coordinator, { theory: "cache", conclusion: "The cache is never cleared.", fix })
     w.end(coordinator)
     await until(async () => (await board.board()).questions.some((q) => q.status === "pending" && q.question.startsWith("Approve the plan")), "the question about the fix")
     let goal = await board.goal(id)
@@ -694,9 +696,9 @@ describe("a goal", () => {
       await challenge(w, board, id, theory, "ruled_out")
     }
     expect(await w.told(coordinator, "are checked")).toContain("No theory holds")
-    await expect(board.call("goal_conclude", coordinator, { theory: "clock", conclusion: "The clock, surely" })).rejects.toThrow("No theory holds")
-    await expect(board.call("goal_conclude", coordinator, { conclusion: "Neither", fix: [{ id: "fix", title: "Fix", brief: "Fix", role: "Worker" }] })).rejects.toThrow("nothing to fix yet")
-    await board.call("goal_conclude", coordinator, { conclusion: "Neither the cache nor the clock." })
+    await expect(board.call("board_goal_conclude", coordinator, { theory: "clock", conclusion: "The clock, surely" })).rejects.toThrow("No theory holds")
+    await expect(board.call("board_goal_conclude", coordinator, { conclusion: "Neither", fix: [{ id: "fix", title: "Fix", brief: "Fix", role: "Worker" }] })).rejects.toThrow("nothing to fix yet")
+    await board.call("board_goal_conclude", coordinator, { conclusion: "Neither the cache nor the clock." })
     w.end(coordinator)
     await until(async () => (await board.goal(id)).status === "done", "the end")
     expect((await board.goal(id)).conclusion).toEqual({ text: "Neither the cache nor the clock." })
@@ -708,12 +710,12 @@ describe("a goal", () => {
     const board = await w.boot()
     const { id } = await board.rpc("startGoal", { text: "Rename every greeting", kind: "split" })
     const coordinator = (await board.goal(id)).coordinator!
-    await w.told(coordinator, "Hand in the plan with goal_plan")
+    await w.told(coordinator, "Hand in the plan with board_goal_plan")
     const part = (name: string, ...files: string[]) => ({ ...plan(name), files })
     const all = { id: "check", title: "Check it all", brief: "Write check.txt", role: "Worker" }
-    await expect(board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", ".\\A.txt"), all], recipe: "Say hello" })).rejects.toThrow('"a" and "b" both name A.txt')
-    await expect(board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), all] })).rejects.toThrow("takes a `recipe`")
-    await board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", "b.txt"), all], recipe: "Say hello, not hi." })
+    await expect(board.call("board_goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", ".\\A.txt"), all], recipe: "Say hello" })).rejects.toThrow('"a" and "b" both name A.txt')
+    await expect(board.call("board_goal_plan", coordinator, { steps: [part("a", "a.txt"), all] })).rejects.toThrow("takes a `recipe`")
+    await board.call("board_goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", "b.txt"), all], recipe: "Say hello, not hi." })
     w.end(coordinator)
     await until(async () => (await board.board()).questions.some((q) => q.status === "pending"), "the plan question")
     let goal = await board.goal(id)
@@ -730,10 +732,10 @@ describe("a goal", () => {
     await w.told(b.worker!, "Write b.txt")
     commit(b.directory!, "a.txt", "from b\n")
     commit(b.directory!, "b.txt", "b\n")
-    await expect(board.call("goal_report", b.worker!, { result: "Wrote both" })).rejects.toThrow('files of other parts: a.txt (part "a")')
+    await expect(board.call("board_goal_report", b.worker!, { result: "Wrote both" })).rejects.toThrow('files of other parts: a.txt (part "a")')
     git(b.directory!, "rm", "-q", "a.txt")
     git(b.directory!, "commit", "-q", "-m", "leave a.txt")
-    await board.call("goal_report", b.worker!, { result: "Wrote b.txt" })
+    await board.call("board_goal_report", b.worker!, { result: "Wrote b.txt" })
     w.end(b.worker!)
     await work(w, board, id, "a")
     await review(w, board, id, "a", "pass")
@@ -758,11 +760,11 @@ describe("a goal", () => {
     await sleep(400)
     expect([a.directory, a.branch, step(await board.goal(id), "b").state]).toEqual([w.root, undefined, "ready"])
     await w.told(a.worker!, "Write a.txt")
-    await board.call("goal_report", a.worker!, { result: "a" })
+    await board.call("board_goal_report", a.worker!, { result: "a" })
     w.end(a.worker!)
     const b = await when(board, id, "b", (s) => s.state === "working")
     await w.told(b.worker!, "Write b.txt")
-    await board.call("goal_report", b.worker!, { result: "b" })
+    await board.call("board_goal_report", b.worker!, { result: "b" })
     w.end(b.worker!)
     await until(async () => (await board.goal(id)).status === "done", "the end")
   }, 30_000)

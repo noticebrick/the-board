@@ -79,7 +79,12 @@ describe("what an agent reads about its role", () => {
   })
 
   test("says that a role that starts agents may", () => {
-    expect(roleText({ ...given, starts: true })).toContain("agent_dispatch without asking")
+    expect(roleText({ ...given, starts: true })).toContain("board_agent_dispatch without asking")
+  })
+
+  test("names the tools as they are now, whenever its instructions were saved", () => {
+    const instructions = "Start with agent_dispatch, hand in with goal_report, ask with board_ask. Keep my_task_list and task_list-old."
+    expect(roleText({ ...given, instructions })).toContain("Start with board_agent_dispatch, hand in with board_goal_report, ask with board_ask. Keep my_task_list and task_list-old.")
   })
 })
 

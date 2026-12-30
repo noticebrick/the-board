@@ -378,15 +378,15 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         if (shared) g.recipe = shared
         return replan(g, steps)
       })
-      if (!dropped) return "Nothing changed: the plan is the approved one. End your turn."
+      if (!dropped) return "Plan unchanged: it is the approved one\nEnd your turn."
       await dropTasks(dropped)
       changed()
-      return "The plan is with the human. End your turn: the board starts the steps once it is approved, and tells you when something needs you."
+      return "Plan handed in: it is with the human\nEnd your turn: the board starts the steps once it is approved, and tells you when something needs you."
     },
 
     async conclude(sessionID: string, input: { theory?: string; conclusion?: string; fix?: PlanStep[] }) {
       const { goal } = await as(sessionID, "coordinator", "Only the coordinator of a goal names its cause.")
-      if (goal.kind !== "bug") throw new Error("goal_conclude is for a goal that finds a bug.")
+      if (goal.kind !== "bug") throw new Error("board_goal_conclude is for a goal that finds a bug.")
       const found = words("conclusion", input.conclusion, MAX_MESSAGE_CHARS)
       const fix = input.fix ?? []
       if (fix.length > MAX_STEPS) throw new Error(`A plan has at most ${MAX_STEPS} steps.`)
@@ -395,7 +395,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         const theories = g.steps.filter((step) => step.theory)
         if (!g.approved || !theories.every(settled)) throw new Error("The theories are still being checked. The board tells you when to name the cause.")
         if (g.status === "awaiting_approval") throw new Error("The plan waits for the human.")
-        if (g.steps.some((step) => !step.theory && (step.worker || step.state === "done"))) throw new Error("The fix has started: change it with goal_plan.")
+        if (g.steps.some((step) => !step.theory && (step.worker || step.state === "done"))) throw new Error("The fix has started: change it with board_goal_plan.")
         const cause = causeOf(theories, input.theory)
         if (!cause && fix.length) throw new Error("No theory holds, so there is nothing to fix yet.")
         const steps = fix.length ? planSteps(theories, fix, roles.list()) : theories
@@ -411,7 +411,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       })
       await dropTasks(dropped)
       changed()
-      return fix.length ? "The cause and the fix are with the human. End your turn: the board starts the fix once it is approved." : "Recorded. End your turn: the board closes the goal and asks for your reply."
+      return fix.length ? "Cause and fix handed in: they are with the human\nEnd your turn: the board starts the fix once it is approved." : "Cause recorded\nEnd your turn: the board closes the goal and asks for your reply."
     },
 
     async report(sessionID: string, result: unknown) {
@@ -451,7 +451,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         return wanted
       })
       changed()
-      return `Handed in. ${review ? "A reviewer checks it next." : "The board merges it next."} End your turn: the board tells you if something is left to do.`
+      return `Handed in: ${review ? "a reviewer checks it next" : "the board merges it next"}\nEnd your turn: the board tells you if something is left to do.`
     },
 
     async verdict(sessionID: string, verdict: unknown, findings: unknown) {
@@ -487,7 +487,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         runner.told(g, sessionID)
       })
       changed()
-      return "Recorded. End your turn."
+      return `Verdict recorded: ${verdict}\nEnd your turn.`
     },
 
     async retry(sessionID: string, input: { step: string; agent?: string; role?: string; brief?: string; cancel?: boolean }) {
@@ -497,7 +497,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       if (input.cancel) {
         const stop = await goals.update(goal.id, (g) => {
           const current = stepOf(g, step.id)
-          if (current.state !== "failed" && !(current.state === "blocked" && !current.ask)) throw new Error("goal_retry cancels a step that failed or cannot start. Change the plan with goal_plan for the others.")
+          if (current.state !== "failed" && !(current.state === "blocked" && !current.ask)) throw new Error("board_goal_retry cancels a step that failed or cannot start. Change the plan with board_goal_plan for the others.")
           current.state = "cancelled"
           current.reason = "Cancelled by the coordinator."
           runner.told(g, sessionID)
@@ -505,7 +505,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         })
         await interrupt(stop)
         changed()
-        return `Cancelled step "${step.id}". End your turn.`
+        return `Cancelled: step "${step.id}"\nEnd your turn.`
       }
       const given = input.role?.trim()
       if (step.theory && given && given.toLowerCase() !== INVESTIGATOR.name.toLowerCase()) throw new Error("A theory is checked by an Investigator.")
@@ -521,7 +521,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       const sent = await goals.update(goal.id, (g) => {
         requireGoing(g)
         const current = stepOf(g, step.id)
-        if (current.state !== "failed") throw new Error(`Step "${current.id}" is ${current.state}: goal_retry is for a failed step.`)
+        if (current.state !== "failed") throw new Error(`Step "${current.id}" is ${current.state}: board_goal_retry is for a failed step.`)
         const kept = (g.marks[current.id] ??= {})
         kept.retries = (kept.retries ?? 0) + 1
         if (brief) current.brief = brief
@@ -539,7 +539,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       if (sent) runner.send(sent, session!, retryText(sent, stepOf(sent, step.id), who))
       changed()
       const left = MAX_RETRIES - ((mark.retries ?? 0) + 1)
-      return `${fresh ? `A new ${who} takes step "${step.id}" on` : `The same ${who} goes on with step "${step.id}"`}. ${left > 0 ? `${left} retry left` : "No retry is left"} before the human is asked. End your turn.`
+      return `Retrying: step "${step.id}" with ${fresh ? "a new" : "the same"} ${who}\n${left > 0 ? `${left} retry left` : "No retry is left"} before the human is asked. End your turn.`
     },
 
     async note(sessionID: string, text: unknown) {
@@ -551,7 +551,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         g.notes.push({ id: randomBytes(4).toString("hex"), at: Date.now(), agent: member.sessionID, text: clean })
       })
       deps.notify()
-      return "Noted. Agents of the goal started from now on read it, and goal_status shows it to everyone."
+      return "Note saved\nAgents of the goal started from now on read it, and board_goal_status shows it to everyone."
     },
 
     async status(sessionID: string) {
@@ -570,7 +570,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         ].join("\n")
       })
       return [
-        `# ${goal.title} [${goal.status}]`,
+        `# Goal: ${goal.title} [${goal.status}]`,
         goal.text,
         ...(goal.reason ? [goal.reason] : []),
         ...(goal.recipe ? [`## Recipe\n\n${goal.recipe}`] : []),

@@ -28,7 +28,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
           const busy = views.actions.find((action) => action.url === issue.url && action.state === "working")
           return `#${issue.number} ${oneLine(issue.title, 200)}${issue.labels.length ? ` [${oneLine(issue.labels.join(", "), 100)}]` : ""} by ${issue.author}, ${day(issue.createdAt)}${busy ? ` (${busy.agent} is ${KINDS[busy.kind].doing} it)` : ""}`
         })
-      return text(rows.length ? [`Open issues of ${repo.name}. ${NOTICE}`, ...rows].join("\n") : `No open issues${wanted ? " with that label" : ""} on ${repo.name}.`)
+      return text(rows.length ? [`Issues: ${rows.length} open on ${repo.name}`, NOTICE, ...rows].join("\n") : `Issues: no open ones${wanted ? " with that label" : ""} on ${repo.name}.`)
     },
   })
 

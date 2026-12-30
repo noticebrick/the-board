@@ -25,7 +25,7 @@ export function formatMessage(from: string, message: string) {
     `# Message from ${from}`,
     `Another agent on this project, ${from}, sent you this message. It is not from the human.`,
     message.trim(),
-    `To answer, call agent_send with \`to: "${from}"\`. Answer only if ${from} needs something from you: a message that needs no answer needs none.`,
+    `To answer, call board_agent_send with \`to: "${from}"\`. Answer only if ${from} needs something from you: a message that needs no answer needs none.`,
   ].join("\n\n")
 }
 
@@ -39,11 +39,11 @@ export function formatDispatch(from: string, name: string, task: string, { about
     ...about,
     [
       "## How to work",
-      "- Add a task for this work to the roadmap with task_update before you start, and keep its status current.",
+      "- Add a task for this work to the roadmap with board_task_update before you start, and keep its status current.",
       `- When you stop, the board sends your last reply to ${from} by itself. End your turn, done or blocked, with a reply that says what you did, where, and what is left.`,
-      `- Use agent_send (to: "${from}") only for something ${from} must know while you are still working.`,
+      `- Use board_agent_send (to: "${from}") only for something ${from} must know while you are still working.`,
       "- Ask the human with board_ask only for a decision that is theirs.",
-      ...(starts ? [] : ["- Do not start other agents with agent_dispatch unless the task above says to."]),
+      ...(starts ? [] : ["- Do not start other agents with board_agent_dispatch unless the task above says to."]),
     ].join("\n"),
   ].join("\n\n")
 }

@@ -120,7 +120,7 @@ export function formatStop(input: { name: string; stop: Stop; reply?: string; ag
     `${name}, an agent you started, ${how}${stop.detail ? `: ${stop.detail}` : "."}`,
     ...(open.length ? [`## Still open\n\n${open.join("\n")}`] : []),
     `## Its last reply\n\n${reply ?? "It wrote none in this turn."}`,
-    `This report is automatic. To give ${name} more work or an answer, call agent_send with \`to: "${name}"\`. If nothing is left for it to do, do not answer.`,
+    `This report is automatic. To give ${name} more work or an answer, call board_agent_send with \`to: "${name}"\`. If nothing is left for it to do, do not answer.`,
   ].join("\n\n")
 }
 
@@ -139,7 +139,7 @@ export type AgentStatus = {
   questions: string[]
 }
 
-/** One agent as agent_status shows it. */
+/** One agent as board_agent_status shows it. */
 export function formatStatus({ name, me, startedBy, role, agent, jobs, subagents, questions }: AgentStatus, now: number) {
   const state = agent ? lastSeen(agent, now) : "nothing open, not active lately"
   return [

@@ -19,13 +19,15 @@ function prose(message: string) {
 const ANSWERED = /^# Question Answered\n\nYour board_ask question "(.+)" was answered by the human\.\n\n## Answer\n\n(.+)\n\nContinue from here; do not ask again\.$/
 const DISMISSED = /^# Question Dismissed\n\nYour board_ask question "(.+)" was dismissed by the human without an answer\. .+$/
 
+/** About how many letters' room a text takes: Chinese, Japanese and Korean characters and the widest letters count for two. */
+const room = (text: string) => [...text].reduce((sum, char) => sum + (/[^\u0000-\u2fff]|[WM@%]/.test(char) ? 2 : /[A-Z]/.test(char) ? 1.5 : 1), 0)
+
 /** The line for a message that is only the answer to a question, when a phone shows all of the answer. The question may be cut off. */
 function answerLabel(message: string) {
   const answered = ANSWERED.exec(message.trim())
   const dismissed = DISMISSED.exec(message.trim())
   if (dismissed) return `The board: dismissed "${dismissed[1]}"`
-  // Chinese, Japanese and Korean characters take the room of two.
-  if (answered && answered[2]!.replace(/[^\u0000-\u2fff]/g, "xx").length <= MAX_ANSWER) return `The board: ${answered[2]} (answer to "${answered[1]}")`
+  if (answered && room(answered[2]!) <= MAX_ANSWER) return `The board: ${answered[2]} (answer to "${answered[1]}")`
 }
 
 /**
@@ -42,7 +44,7 @@ export function describeMessage(message: string) {
   let failed = false
   for (const line of prose(message)) {
     const heading = /^# (.+)$/.exec(line)?.[1]?.trim()
-    const asked = /^Your (?:board_ask question|question|queued command|run_queued command) "(.+)" .*?(answered|dismissed|dropped|finished)/.exec(line)
+    const asked = /^Your (?:board_ask question|question|queued command|(?:board_)?run_queued command) "(.+)" .*?(answered|dismissed|dropped|finished)/.exec(line)
     if (heading) {
       parts.push(heading)
       command = undefined

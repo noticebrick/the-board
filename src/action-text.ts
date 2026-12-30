@@ -182,7 +182,7 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
   const open = openFindings(findings)
   if (action.kind === "implement")
     return [
-      `Resolve issue #${n}, quoted below, in your copy of the repository. Commit on your branch, push it and open a pull request with pr_create, passing \`${action.taskID}\` as \`task\`. The description says what changed and why, how it was checked and what is left, and holds the line "Closes #${n}". The board keeps that task. The pull request is the result of this work.`,
+      `Resolve issue #${n}, quoted below, in your copy of the repository. Commit on your branch, push it and open a pull request with board_pr_create, passing \`${action.taskID}\` as \`task\`. The description says what changed and why, how it was checked and what is left, and holds the line "Closes #${n}". The board keeps that task. The pull request is the result of this work.`,
     ]
   if (action.kind === "investigate")
     return [`Find out what issue #${n}, quoted below, is about: reproduce it if you can, find the cause and say what to do. Change nothing in the repository or on the host. In board_result, \`summary\` is your findings in Markdown and \`checked\` is what you checked and what you could not.`, HAND_IN]

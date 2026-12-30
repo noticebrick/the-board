@@ -94,7 +94,7 @@ describe("a rule", () => {
       ]) {
         expect(callsRules(command)).toBe(true)
         expect(refusalFor("bash", { command })).toBe(RULES_MESSAGE)
-        expect(refusalFor("run_queued", { command })).toBe(RULES_MESSAGE)
+        expect(refusalFor("board_run_queued", { command })).toBe(RULES_MESSAGE)
       }
     for (const command of ["curl http://x/api/rpc/the-board/rules", "grep saveRule src", "git commit -m 'runRule and setRule'"]) expect(callsRules(command)).toBe(false)
     expect(callsMerge("curl http://x/api/rpc/the-board/mergePr")).toBe(true)

@@ -10,14 +10,14 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 
 ## What you get
 
-- **Roadmap.** Agents keep a tree of tasks current with `task_update`, and read the whole roadmap, with the owner of every
-  task and a mark on their own, with `task_list`. The board keeps the routine part current by itself: a task goes to
+- **Roadmap.** Agents keep a tree of tasks current with `board_task_update`, and read the whole roadmap, with the owner of every
+  task and a mark on their own, with `board_task_list`. The board keeps the routine part current by itself: a task goes to
   `in_review` when its first PR opens and to `completed` when its last PR is merged, and an agent whose task says
   `working` for hours gets a reminder attached to its next wake-up. Each row shows the agent working on it, the
   task, its PRs and its status. Finished root tasks can be archived, and any task can be deleted from its menu
   (after a confirmation that lists what goes with it).
-- **Pull requests.** `pr_create`, `pr_comment`, `pr_conversations`, `pr_reply`, `pr_edit`, `pr_close`, `pr_view`,
-  and `pr_status` talk to the host's API directly (no `gh` or `glab` needed) and keep the board in sync, on GitHub, GitLab, Gitea and Forgejo. Raw `gh pr ...`, `glab mr ...`, `tea pr ...` and `fj pr ...` calls are rejected.
+- **Pull requests.** `board_pr_create`, `board_pr_comment`, `board_pr_conversations`, `board_pr_reply`, `board_pr_edit`, `board_pr_close`, `board_pr_view`,
+  and `board_pr_status` talk to the host's API directly (no `gh` or `glab` needed) and keep the board in sync, on GitHub, GitLab, Gitea and Forgejo. Raw `gh pr ...`, `glab mr ...`, `tea pr ...` and `fj pr ...` calls are rejected.
 - **Git accounts.** A person adds accounts on the board itself (press `a`, in the terminal panel and on the web page): GitHub, GitLab, Gitea or Forgejo, on a public
   or a self-hosted host (with a port, a sub-path or plain http), with a token pasted into a masked field or, for GitHub and GitLab, imported from an existing `gh` or `glab` login. Each host has a default account and
   each project can pick another one for itself, so a personal and a work login can share a machine. Tokens stay on the machine in a file only its owner can
@@ -46,7 +46,7 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
   the agent's turn with a question in chat. You answer from the board and the agent wakes up with the answer.
-- **Command queue.** `run_queued` runs tests, builds and other heavy commands with a concurrency limit, a free-memory
+- **Command queue.** `board_run_queued` runs tests, builds and other heavy commands with a concurrency limit, a free-memory
   check, a per-command memory budget the kernel enforces (a cgroup per job) and timeouts. Jobs survive plugin reloads and server restarts, and a background
   job wakes the agent when it finishes.
 - **Wake-ups.** Everything that happens to a PR, finished commands and answered questions arrive as a new message in the session that asked.
@@ -73,7 +73,7 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - OpenCode 2.x.
 - A phone or tablet works for the web board (touch to tap and scroll, no on-screen keyboard); free-text answers need a keyboard.
 - Linux or Windows. On Linux the queue reads `/proc` to measure memory and to find a job's processes, and uses cgroup v2 for a memory limit the kernel enforces (without it, the queue only polls). On Windows it runs commands in Git Bash, so [Git for Windows](https://git-scm.com) is needed, and uses a job object for the priority, the memory limit and stopping a job.
-- `git`, for the repository and branch that `pr_create` opens a pull request from.
+- `git`, for the repository and branch that `board_pr_create` opens a pull request from.
 - An account on each git host you use: add it on the board (press `a`), or set `GITHUB_TOKEN` / `GITLAB_TOKEN` (or `THE_BOARD_TOKEN_<HOST>` for any host). A fine-grained GitHub token needs Pull requests (read and write), Contents, Commit statuses, Checks and Metadata (read); a GitLab token needs the `api` scope; a Gitea or Forgejo token needs `read:user`, `write:repository` and `write:issue`. See [Git hosts](docs/configuration.md#git-hosts).
 - [Bun](https://bun.sh) is only needed to run the tests.
 
@@ -130,8 +130,8 @@ the browser, `s` goes to the session, `t` reveals the task and `r` reloads. Clic
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
 
-Agents write to each other with `agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
-the same main agent by title. `agent_status` lists the subagents at work.
+Agents write to each other with `board_agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
+the same main agent by title. `board_agent_status` lists the subagents at work.
 
 ### Roles
 
@@ -143,9 +143,9 @@ is the starter's own) and what it may do:
 | `lead`  | Has no limits and works in the project itself. The Coordinator prefers to have agents do the work.         | Coordinator |
 | `full`  | Edits and runs commands in a git worktree of its own, on a new branch `board/<id>` from the last commit. | Worker      |
 | `check` | Runs commands in a throwaway copy of the work it checks. OpenCode's edit permission is denied.           | Reviewer    |
-| `plan`  | Reads files and searches them. Edits, shell commands and `run_queued` are refused.                       |             |
+| `plan`  | Reads files and searches them. Edits, shell commands and `board_run_queued` are refused.                       |             |
 
-An agent starts another with a role through `agent_dispatch`, and names the agent whose work a Reviewer checks in
+An agent starts another with a role through `board_agent_dispatch`, and names the agent whose work a Reviewer checks in
 `review`. A role that may start agents does so without the human asking for each one; an agent with another role starts
 none. Agents started by other agents, and the agents the board starts for goals, share `maxAgents` places (3 by default)
 in the whole project. The Coordinator of a [goal](#goals) has `plan` access, so that nothing changes before you approve its plan.
@@ -320,23 +320,26 @@ while a tab with the board is open, on `https` or `localhost`.
 ### Agents
 
 The plugin adds its rules to the system prompt (see [`AGENTS.md`](AGENTS.md)), so agents know to ask with
-`board_ask`, track work with `task_update`, open PRs with `pr_create`, run heavy commands with `run_queued` and wait for
+`board_ask`, track work with `board_task_update`, open PRs with `board_pr_create`, run heavy commands with `board_run_queued` and wait for
 a watcher's message instead of polling. Set `context: false` to leave them out and write your own.
+
+Every tool is named `board_...`, so the chat shows which calls are the board's ("Used board_run_queued"), and what a tool answers
+starts with one line that says what was done. A permission rule that allows or denies a tool names it that way too.
 
 | Tool                                                              | What it does                                                         |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `task_update`, `task_list`, `task_remove`                         | Create, update, list and remove roadmap tasks.                       |
-| `pr_create`, `pr_edit`, `pr_close`, `pr_view`                     | Open, change, close and read a PR.                                   |
-| `pr_comment`, `pr_conversations`, `pr_reply`                      | Comment, read review threads, answer and resolve them.               |
-| `pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
+| `board_task_update`, `board_task_list`, `board_task_remove`                         | Create, update, list and remove roadmap tasks.                       |
+| `board_pr_create`, `board_pr_edit`, `board_pr_close`, `board_pr_view`                     | Open, change, close and read a PR.                                   |
+| `board_pr_comment`, `board_pr_conversations`, `board_pr_reply`                      | Comment, read review threads, answer and resolve them.               |
+| `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
 | `board_ask`                                                       | Ask the human a question with options; the answer arrives as a message. |
-| `run_queued`, `queue_status`, `queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
-| `agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
-| `agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |
-| `agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
-| `goal_plan`, `goal_retry`, `goal_conclude`                        | For the Coordinator of a [goal](#goals): hand in the plan, try a failed step again, and name the cause of a bug. |
-| `goal_report`, `goal_verdict`                                     | For the Worker and the Reviewer of a step: hand in the work or the review.             |
-| `goal_status`, `goal_note`                                        | Show a goal, and save a note for its agents.                                           |
+| `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
+| `board_agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
+| `board_agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |
+| `board_agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
+| `board_goal_plan`, `board_goal_retry`, `board_goal_conclude`                        | For the Coordinator of a [goal](#goals): hand in the plan, try a failed step again, and name the cause of a bug. |
+| `board_goal_report`, `board_goal_verdict`                                     | For the Worker and the Reviewer of a step: hand in the work or the review.             |
+| `board_goal_status`, `board_goal_note`                                        | Show a goal, and save a note for its agents.                                           |
 
 ## How it works
 
@@ -346,7 +349,7 @@ a watcher's message instead of polling. Set `context: false` to leave them out a
 - Wake-ups are delivered with `session.prompt` as a steering message, so they reach an idle session and wait for a
   busy one.
 - The roadmap is never added to a model request. Changing it would rewrite the whole prompt cache, so agents call
-  `task_list` when they need it.
+  `board_task_list` when they need it.
 
 ## Develop
 

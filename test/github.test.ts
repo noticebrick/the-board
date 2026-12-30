@@ -97,7 +97,7 @@ describe("conversations", () => {
     comments: { nodes: [entry("claude", "Looks good overall.")] },
     reviews: { nodes: [{ ...entry("claude", ""), state: "COMMENTED" }, { ...entry("bob", "Please add tests."), state: "CHANGES_REQUESTED" }] },
   })
-  test("lists unresolved threads with the id pr_reply takes, then reviews and comments", async () => {
+  test("lists unresolved threads with the id board_pr_reply takes, then reviews and comments", async () => {
     const text = await conversations(ref(), false, answering(data).api)
     expect(text).toContain("Review threads (1 unresolved):")
     expect(text).toContain("- thread PRRT_open src/parser.ts:14")
@@ -196,7 +196,7 @@ describe("viewPr", () => {
     const { api, calls } = answering(graphql(pull()))
     const text = await viewPr(ref(), true, api)
     expect(calls[0]).toMatchObject({ variables: { owner: "acme", name: "app", number: 12, files: true } })
-    for (const line of ["#12 feat: add the parser (OPEN)", "Author: alma", "Branches: feature/parser -> main", "Labels: type: feature", "Assignees: alma", "Review requested from: claude, core", "Latest reviews: claude APPROVED", "Milestone: 19.8", "Changes: 3 files, +300 -6", "Files (2):", "  src/parser.ts (+290 -0)", "Adds the parser."]) expect(text).toContain(line)
+    for (const line of ["PR #12 feat: add the parser (OPEN)", "Author: alma", "Branches: feature/parser -> main", "Labels: type: feature", "Assignees: alma", "Review requested from: claude, core", "Latest reviews: claude APPROVED", "Milestone: 19.8", "Changes: 3 files, +300 -6", "Files (2):", "  src/parser.ts (+290 -0)", "Adds the parser."]) expect(text).toContain(line)
   })
   test("without files it lists none, and a missing pull request is explained", async () => {
     expect(renderView(pull(), false)).not.toContain("Files (")

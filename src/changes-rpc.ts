@@ -57,7 +57,7 @@ export const changesMethods = {
       additionalProperties: false,
     },
   },
-  // Only the board's view calls this, for a person. An agent writes to another with agent_send, and guard.ts refuses a command that calls it.
+  // Only the board's view calls this, for a person. An agent writes to another with board_agent_send, and guard.ts refuses a command that calls it.
   commentAgent: {
     input: {
       type: "object",

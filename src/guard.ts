@@ -202,10 +202,10 @@ export const callsAction = (command: string) => calls(command, "startAction|comm
 export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent|labelAgent")
 
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
-export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests from the board. Use the board_issue_ tools and pr_comment."
-export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use agent_send."
+export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests from the board. Use the board_issue_ tools and board_pr_comment."
+export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use board_agent_send."
 
-export const PANEL_MESSAGE = "Roles, settings and the panel's agent buttons are the human's, on the board. Use agent_dispatch to start an agent and agent_send to write to one."
+export const PANEL_MESSAGE = "Roles, settings and the panel's agent buttons are the human's, on the board. Use board_agent_dispatch to start an agent and board_agent_send to write to one."
 
 export const GOAL_MESSAGE = "Only a person starts, approves and steers a goal, and answers the board's questions, from the board. Wait for the human: the board tells you what they decided."
 
@@ -237,6 +237,21 @@ export function readsToken(command: string) {
   return TOKEN_FILE.test(command) || TOKEN_COMMAND.test(executed(command) ?? command)
 }
 
+/** The tools that were named without `board_`. Sessions from then, and text a person wrote, still use these names. */
+const RENAMED = [
+  ...["task_update", "task_list", "task_remove", "run_queued", "queue_cancel", "queue_status", "agent_send", "agent_dispatch", "agent_status"],
+  ...["pr_create", "pr_view", "pr_status", "pr_comment", "pr_edit", "pr_close", "pr_conversations", "pr_reply"],
+  ...["goal_plan", "goal_conclude", "goal_status", "goal_retry", "goal_report", "goal_verdict", "goal_note"],
+]
+
+/** For a name OpenCode has no tool for: what the board's tool of that name is called now. */
+export const renamedTool = (tool: string) => (RENAMED.includes(tool) ? `${tool} is now board_${tool}: call that.` : undefined)
+
+const OLD_NAME = new RegExp(`(?<![\\w-])(${RENAMED.join("|")})(?![\\w-])`, "g")
+
+/** A text written before the tools were renamed, with the names they have now. */
+export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
+
 /** The message a tool call is refused with, or undefined when it may run. */
 export function refusalFor(tool: string, input: unknown): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
@@ -256,7 +271,7 @@ export function asksOffBoard(tool: string) {
 export const QUESTION_MESSAGE =
   "Do not use the question tool. Ask with board_ask, with the same question and options and one of them marked recommended: it returns at once, the question shows on the board, and the answer arrives later as a new message."
 
-export const TOKEN_MESSAGE = "Do not read git host tokens: the board signs in for you with the accounts a person added on the board (press a). Use pr_create, pr_view, pr_status and the other pr_ tools."
+export const TOKEN_MESSAGE = "Do not read git host tokens: the board signs in for you with the accounts a person added on the board (press a). Use board_pr_create, board_pr_view, board_pr_status and the other board_pr_ tools."
 
 export const RAW_PR_MESSAGE =
-  "Do not use gh, glab, tea or fj directly for pull requests or merge requests. Use pr_create, pr_comment, pr_conversations, pr_reply, pr_edit, pr_close, pr_view and pr_status instead: they update the board for you and work on GitHub, GitLab, Gitea and Forgejo. (gh pr diff, gh pr checkout and gh pr list, glab mr diff, glab mr checkout and glab mr list, and tea pr list and tea pr checkout are still allowed.)"
+  "Do not use gh, glab, tea or fj directly for pull requests or merge requests. Use board_pr_create, board_pr_comment, board_pr_conversations, board_pr_reply, board_pr_edit, board_pr_close, board_pr_view and board_pr_status instead: they update the board for you and work on GitHub, GitLab, Gitea and Forgejo. (gh pr diff, gh pr checkout and gh pr list, glab mr diff, glab mr checkout and glab mr list, and tea pr list and tea pr checkout are still allowed.)"
