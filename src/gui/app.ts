@@ -8,6 +8,7 @@ import { createCompose } from "./compose.js"
 import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
+import { createGoals } from "./goals.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createOutput } from "./output.js"
 import { createReview } from "./review.js"
@@ -87,7 +88,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const extras = createExtras(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
-  const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED)
+  /** The tab on a board: a server without goals shows the questions in their place. */
+  const tabOf = (feed: Feed): Tab => (tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab())
+  // The goals come on their own, and the queue needs nothing of its own either.
+  const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" || tab() === "goals" ? "questions" : tab()) : WATCHED)
 
   const feedFor = (server: string, directory: string): Feed => {
     const key = `${server}\0${directory}`
@@ -124,6 +128,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   /** Loads a board soon, once for all the events of the meantime. */
   const loadSoon = (feed: Feed) => {
+    extras.changed(feed)
     if (waiting.has(feed)) return
     waiting.add(feed)
     task.delay(isShown(feed) ? SHOWN_WAIT_SEC : WATCHED_WAIT_SEC, () => {
@@ -194,7 +199,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   // Notifications
 
-  const looking = (id: string) => focused && tab() === "questions" && !!shown && isShown(shown.feed) && openQuestions(shown.feed.snapshot()).some((question) => question.id === id)
+  const looking = (id: string) => focused && !!shown && isShown(shown.feed) && tabOf(shown.feed) === "questions" && openQuestions(shown.feed.snapshot()).some((question) => question.id === id)
 
   const reveal = (feed: Feed, question: Question) => {
     choose(question.id)
@@ -348,6 +353,12 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   // Agents and commands
 
+  const goals = createGoals(ctx, ui, {
+    changed: () => changed.Fire(),
+    reload: async (feed) => void (await Promise.all([extras.goals(feed), load(feed)])),
+    answered,
+    closed: back,
+  })
   const compose = createCompose(ctx, ui, back)
   const output = createOutput(ctx, ui, {
     cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
@@ -531,6 +542,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
     item: (item, anchorKey) => openItem(feed, item, anchorKey),
+    goals: goals.actions(feed),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -556,9 +568,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         hold()
         changed.Fire()
       })
-    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
+    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|")
     return view.Memo("board", version, () => {
-      const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side }
+      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), answer, side }
       return drawPanel(ui, view, props, feed, state, actionsFor(feed))
     })
   }
@@ -579,7 +591,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddPanel({
     id: PANEL,
     title: "Board",
-    description: "Questions, roadmap, PRs, agents, queue and activity",
+    description: "Questions, goals, roadmap, PRs, agents, queue and activity",
     icon: "checklist",
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId)
@@ -597,8 +609,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddCommand({
     id: "open",
     title: "Toggle board",
-    description: "Questions, roadmap, PRs, agents, queue and activity",
-    keywords: "questions roadmap tasks pull requests agents queue activity usage",
+    description: "Questions, goals, roadmap, PRs, agents, queue and activity",
+    keywords: "questions goals roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
     run: toggle,
@@ -701,7 +713,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS) void load(near)
     if (!shown || !isShown(shown.feed)) return
     const { feed } = shown
-    const busy = tab() === "agents" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0
+    const busy = tab() === "agents" || tabOf(feed) === "goals" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0
     if (System.Now() - (lastLoad.get(feed) ?? 0) >= (busy ? POLL_BUSY_MS : POLL_QUIET_MS) - 500) void load(feed)
     // The times on screen move on. This also draws the panel again, which is how a hidden one is noticed.
     changed.Fire()

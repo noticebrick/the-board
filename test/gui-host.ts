@@ -84,14 +84,18 @@ export function fakeServer() {
   let failure: any
   /** What a method answers, by its name. */
   const outputs: Record<string, unknown> = {}
+  /** What a method is refused with, by its name. */
+  const refusals: Record<string, unknown> = {}
   return {
     boards,
     outputs,
+    refusals,
     calls,
     fail: (reply: any) => (failure = reply),
     async rpc(method: string, input: any, options: { server?: string; directory?: string }) {
       calls.push({ method, input, ...options })
       if (failure) return failure
+      if (refusals[method]) return refusals[method]
       const snapshot = boards.get(options.directory ?? "") ?? emptySnapshot
       if (method !== "sync") return { ok: true, status: 200, text: "", json: { output: outputs[method] ?? {} } }
       const parts = splitSnapshot(snapshot) as Record<string, unknown>

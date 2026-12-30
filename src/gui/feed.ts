@@ -43,6 +43,9 @@ export function failureOf(reply: Reply): "offline" | "missing" | "no-method" | "
   return "error"
 }
 
+/** The kind of failure behind an error that `run` threw. */
+export const failureOfError = (error: unknown) => (error as { failure?: ReturnType<typeof failureOf> }).failure ?? "error"
+
 /** The board of one project on one server: loaded in pieces by hash with `sync`, as the web board does. */
 export function createFeed(input: {
   server: string
@@ -139,7 +142,7 @@ export function createFeed(input: {
     refresh,
     async run(method, args, timeoutSec) {
       const reply = await input.call(method, args, timeoutSec)
-      if (!reply.ok) throw new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply))
+      if (!reply.ok) throw Object.assign(new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply)), { failure: failureOf(reply) })
       return outputOf(reply)
     },
   }

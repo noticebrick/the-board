@@ -10,12 +10,14 @@ import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
+import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
 import type { OutputJob } from "./output.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
-export type Tab = "questions" | "roadmap" | "prs" | "agents" | "queue" | "activity"
+export type Tab = "questions" | "goals" | "roadmap" | "prs" | "agents" | "queue" | "activity"
 export const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "questions", label: "Questions", icon: "speech-bubble" },
+  { id: "goals", label: "Goals", icon: "task" },
   { id: "roadmap", label: "Roadmap", icon: "checklist" },
   { id: "prs", label: "PRs", icon: "branch" },
   { id: "agents", label: "Agents", icon: "brain" },
@@ -26,6 +28,7 @@ export const TABS: { id: Tab; label: string; icon: IconName }[] = [
 /** The parts a tab cannot be drawn without. */
 const NEEDS: Record<Tab, Part[]> = {
   questions: ["questions"],
+  goals: [],
   roadmap: ["tasks"],
   prs: ["entries", "states"],
   agents: ["agents", "states"],
@@ -50,8 +53,9 @@ export type PanelState = {
   toggled: ReadonlySet<string>
   /** The part of the progress bar the roadmap is cut down to. */
   filter?: TaskTone
-  /** What the agents used and did. */
+  /** What the agents used and did, and the goals. */
   extras: Extras
+  goals: GoalsState
   answer: Editor
   side: Editor
 }
@@ -79,6 +83,7 @@ export type Actions = {
   restart(action: "idle" | "cancel" | "now"): void
   /** Opens what an item of the activity feed is about. */
   item(item: ActivityItem, anchorKey: string): void
+  goals: GoalActions
 }
 
 /** The open questions, the one that has waited longest first. */
@@ -707,19 +712,37 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     })
   }
 
+  // Goals
+
+  const goals = () => {
+    const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph }
+    return drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry })
+  }
+
   // The panel
 
   const counts = snapshot.counts ?? countsOf(snapshot)
-  const numbers: Record<Tab, number> = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length, activity: 0 }
+  const numbers: Record<Tab, number> = {
+    questions: counts.questions,
+    goals: state.extras.goals?.filter(needsHuman).length ?? 0,
+    roadmap: counts.roadmap,
+    prs: counts.prs,
+    agents: counts.agents,
+    queue: snapshot.queue.jobs.length,
+    activity: 0,
+  }
+  // A server without goals has no tab for them.
+  const offered = TABS.filter((item) => item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem)
   // As the tabs of the app's Settings pages: `ui.tabs` draws a track around them, which the app does not.
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame(
       { key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true },
-      TABS.map((item) => {
+      offered.map((item) => {
         const current = item.id === state.tab
-        // Six names do not fit a narrow panel: the open tab keeps its name.
+        // All the names do not fit a narrow panel: the open tab keeps its name.
         const iconOnly = narrow && !current
-        const amount = numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : ""
+        // What waits for the human shows its count there too.
+        const amount = numbers[item.id] && (!narrow || item.id === "questions" || item.id === "goals") ? String(numbers[item.id]) : ""
         return ui.frame(
           {
             key: `tab-${item.id}`,
@@ -774,6 +797,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()])
       : state.tab === "activity"
         ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()])
+        : state.tab === "goals"
+        ? goals()
         : ui.col(
           { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),

@@ -1,20 +1,52 @@
 import type { ActivityItem } from "../activity.js"
+import type { GoalView } from "../goals.js"
 import type { Spend } from "../usage.js"
-import type { Feed } from "./feed.js"
+import { failureOfError, type Feed } from "./feed.js"
 
 /** Usage changes with every message of every agent, so it is asked for at most this often. */
 const SPEND_MS = 5000
+/** A server without goals is asked again this often: its plugin may have been updated. */
+const NO_GOALS_MS = 60_000
 
-export type Extras = { spend?: Spend; activity?: ActivityItem[]; problem?: string }
+/** `noGoals`: the server's board plugin has none, and the panel leaves the tab out. */
+export type Extras = { spend?: Spend; activity?: ActivityItem[]; problem?: string; goals?: GoalView[]; goalsProblem?: string; noGoals?: boolean }
 
-/** What a tab shows besides the board: what the agents used, and what they did. Each board keeps its own. */
+/** What the panel shows besides the board: what the agents used and did, and the goals. Each board keeps its own. */
 export function createExtras(now: () => number, onChange: () => void) {
-  type Held = Extras & { spendHash?: string; activityHash?: string; asked: number }
+  type Held = Extras & { spendHash?: string; activityHash?: string; asked: number; goalsAsked: number; goalsStale: boolean; reading?: Promise<void> }
   const held = new Map<Feed, Held>()
   const of = (feed: Feed) => {
     let mine = held.get(feed)
-    if (!mine) held.set(feed, (mine = { asked: -Infinity }))
+    if (!mine) held.set(feed, (mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true }))
     return mine
+  }
+
+  const readGoals = async (feed: Feed) => {
+    const mine = of(feed)
+    if (mine.noGoals && now() - mine.goalsAsked < NO_GOALS_MS) return
+    mine.goalsAsked = now()
+    mine.goalsStale = false
+    const before = JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals])
+    try {
+      mine.goals = (await feed.run<{ goals?: GoalView[] }>("goals", {})).goals
+      mine.goalsProblem = undefined
+      mine.noGoals = false
+    } catch (error) {
+      const failure = failureOfError(error)
+      if (failure === "no-method") {
+        mine.noGoals = true
+        mine.goals = mine.goalsProblem = undefined
+      } else if (failure === "error") mine.goalsProblem = (error as Error).message
+      // A server that is away is said by the panel, and asked again.
+      else mine.goalsStale = true
+    }
+    if (JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]) !== before) onChange()
+  }
+
+  /** One request at a time, so that an older answer cannot arrive last. */
+  const goals = (feed: Feed) => {
+    const mine = of(feed)
+    return (mine.reading = (mine.reading ?? Promise.resolve()).then(() => readGoals(feed)))
   }
 
   const spend = async (feed: Feed) => {
@@ -47,6 +79,16 @@ export function createExtras(now: () => number, onChange: () => void) {
 
   return {
     of: (feed: Feed): Extras => of(feed),
-    load: (feed: Feed, tab: string) => (tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : Promise.resolve()),
+    goals,
+    /** The board changed, so the goals are read with its next load. */
+    changed: (feed: Feed) => {
+      of(feed).goalsStale = true
+    },
+    load: async (feed: Feed, tab: string) => {
+      await Promise.all([
+        tab === "goals" || of(feed).goalsStale ? goals(feed) : undefined,
+        tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : undefined,
+      ])
+    },
   }
 }
