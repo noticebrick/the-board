@@ -418,6 +418,14 @@ describe("review", () => {
     expect((await w.rpc("actions")).actions[0].posted.url).toBe(review!.html_url)
   })
 
+  test("a pull request nobody on the board opened is read, and one of another repository is not", async () => {
+    const w = await world()
+    w.request(7)
+    expect(await w.rpc("prReview", { url: w.url("pulls/7") })).toMatchObject({ number: 7, fileCount: 1 })
+    expect((await w.rpc("prDiff", { url: w.url("pulls/7"), path: "file7.ts", head: w.forge.pulls[0]!.head.sha })).patch).toContain("+two")
+    await expect(w.rpc("prReview", { url: w.url("pulls/7").replace("/me/app/", "/me/other/") })).rejects.toThrow("not on this project's board")
+  })
+
   test("that stops without handing in posts nothing", async () => {
     const w = await world()
     w.request(7)

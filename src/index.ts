@@ -260,7 +260,7 @@ export default Plugin.define({
         roles.hide(id, hidden)
         return {}
       },
-      ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
+      ...reviewHandlers({ forge, entries: () => store.list(), repository: () => actions!.repository(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       ...issueHandlers({ actions: () => actions!, forge, roles: () => roles.list(), notify: () => notify() }),
       goals: async () => ({ goals: await goals.views() }),
       startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),

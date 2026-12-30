@@ -177,9 +177,9 @@ describe("merging", () => {
 describe("the board's calls", () => {
   const entry = (url: string): Entry => ({ url, pr: 12, task: "t", title: "feat: parser", state: "ready_to_merge", note: "", sessionID: "s", updatedAt: 0 })
 
-  test("only a PR on this project's board is read or merged", async () => {
+  test("only a PR on this project's board is merged, and only the repository's own are read besides", async () => {
     const { forge, sent } = github()
-    const handlers = reviewHandlers({ forge, entries: async () => [], board: () => { throw new Error("not reached") }, notify: () => {} })
+    const handlers = reviewHandlers({ forge, entries: async () => [], repository: async () => ({ host: "github.com", path: "someone/else" }), board: () => { throw new Error("not reached") }, notify: () => {} })
     for (const call of [handlers.prReview({ url: GH }), handlers.prDiff({ url: GH, path: "a", head: "abc123" }), handlers.mergePr({ url: GH, sha: "abc123", method: "merge" })])
       await expect(call).rejects.toThrow("not on this project's board")
     expect(sent).toEqual([])
