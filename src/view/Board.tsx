@@ -15,6 +15,7 @@ import { isActive, lastSeen } from "../agents.js"
 import { canArchive, deletionScope, TASK_STATUSES, type Task } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
+import { createTemplates } from "./Templates.js"
 import type { BoardHost } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "neutral"
@@ -301,7 +302,7 @@ export function Board(props: { host: BoardHost }) {
     )
   }
 
-  const askText = (q: Parameters<typeof QuestionHeader>[0]["q"], heading: string, placeholder: string) =>
+  const askText = (q: Parameters<typeof QuestionHeader>[0]["q"], heading: string, placeholder: string, initial = "") =>
     new Promise<string | undefined>((resolve) => {
       let done = false
       const finish = (value: string | undefined) => {
@@ -310,7 +311,7 @@ export function Board(props: { host: BoardHost }) {
         host.dialogs.clear()
         resolve(value?.trim() ? value.trim() : undefined)
       }
-      let typed = ""
+      let typed = initial
       setDialogKeys(undefined)
       host.dialogs.show(
         () => (
@@ -322,6 +323,8 @@ export function Board(props: { host: BoardHost }) {
             <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1} flexShrink={0}>
               <input
                 focused
+                value={initial}
+                maxLength={4000}
                 textColor={theme.text.base}
                 focusedTextColor={theme.text.base}
                 placeholderColor={theme.text.muted}
@@ -717,8 +720,9 @@ export function Board(props: { host: BoardHost }) {
     if (choice === "stop") await run(() => api.stopAgent({ sessionID: agent.sessionID }), `Stopped ${agent.name}`, "Could not stop")
   }
 
+  const templates = createTemplates({ host, ask: askText })
   const startAgent = async () => {
-    const task = await askText({ question: "Start agent", context: `It works in ${host.directory() ?? "this project's folder"}, in a session of its own.` }, "Task:", "What should it do?")
+    const task = await templates.startTask(`It works in ${host.directory() ?? "this project's folder"}, in a session of its own.`)
     if (!task) return
     try {
       const { name } = await api.startAgent({ task })

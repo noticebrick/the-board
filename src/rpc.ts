@@ -424,6 +424,13 @@ const spend = {
   additionalProperties: false,
 } as const
 
+const template = {
+  type: "object",
+  properties: { id: { type: "string" }, name: { type: "string" }, task: { type: "string" }, builtin: { type: "boolean" }, hidden: { type: "boolean" } },
+  required: ["id", "name", "task", "builtin", "hidden"],
+  additionalProperties: false,
+} as const
+
 export const TheBoard = Rpc.define({
   id: "the-board",
   methods: {
@@ -431,6 +438,20 @@ export const TheBoard = Rpc.define({
     spend: {
       input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
       output: { type: "object", properties: { hash: { type: "string" }, data: spend }, required: ["hash"], additionalProperties: false },
+    },
+    // The saved tasks, one list for the whole installation.
+    templates: {
+      input: none,
+      output: { type: "object", properties: { templates: { type: "array", items: template } }, required: ["templates"], additionalProperties: false },
+    },
+    saveTemplate: {
+      input: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, task: { type: "string" } }, required: ["name", "task"], additionalProperties: false },
+      output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    },
+    removeTemplate: { input: idOnly, output: none },
+    hideTemplate: {
+      input: { type: "object", properties: { id: { type: "string" }, hidden: { type: "boolean" } }, required: ["id", "hidden"], additionalProperties: false },
+      output: none,
     },
     list: { input: none, output: snapshot },
     // The board in pieces: only the wanted ones the caller does not already hold, by hash (see sync.ts).

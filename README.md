@@ -26,6 +26,7 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
   board also asks for a review (by default it mentions `@claude`).
+- **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -118,6 +119,13 @@ task shows its own usage, without its subtasks'.
 
 `$?` is a cost OpenCode did not report (it reports $0 for a model it has no price for), and `$3.40+?` a sum where part of
 the cost is unknown.
+
+### Task templates
+
+**Start agent** offers a blank task or a template. A `{{name}}` in a template's text is a blank: each is asked for when the
+template is started. **Edit templates** adds, changes and deletes them, and hides the built-in ones (fix a failing test,
+review a pull request, update dependencies). Templates are kept in `~/.local/share/opencode/the-board/templates.json`
+(or under `XDG_DATA_HOME`), so every project of the installation has them.
 
 ### Web
 

@@ -28,6 +28,7 @@ import { gitOrigin, verifyToken } from "./forge.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
+import { templateStore } from "./template-store.js"
 import { trackUsage } from "./usage-tracker.js"
 
 // The board's rules live in AGENTS.md, the same file an agent reads in the repository. OpenCode
@@ -108,9 +109,21 @@ export default Plugin.define({
     }
 
     const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
+    const templates = templateStore()
 
     const registration = await ctx.rpc.register(TheBoard, {
       spend: (input) => usage.answer((input as { have?: string }).have),
+      templates: async () => ({ templates: templates.list() }),
+      saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
+      removeTemplate: async (input) => {
+        templates.remove((input as { id: string }).id)
+        return {}
+      },
+      hideTemplate: async (input) => {
+        const { id, hidden } = input as { id: string; hidden: boolean }
+        templates.hide(id, hidden)
+        return {}
+      },
       list: () => board(),
       // Only what the caller asked for and does not already hold, so a reload that changes nothing sends almost nothing.
       sync: async (input) => {

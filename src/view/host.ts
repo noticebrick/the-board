@@ -3,6 +3,7 @@ import type { ProjectAccountRow } from "./project-accounts.js"
 import type { PublicAccount as AccountRow } from "../forge/accounts.js"
 import type { JSX } from "@opentui/solid"
 import type { Snapshot } from "../board.js"
+import type { Template } from "../templates.js"
 import type { Spend } from "../usage.js"
 
 /**
@@ -49,6 +50,11 @@ export interface BoardApi {
   projectAccounts(input: { projects: { id: string; directory: string }[] }): Promise<{ rows: ProjectAccountRow[] }>
   /** What agents and tasks used; `data` is left out when `have` is the current version. Left out by a source without usage. */
   spend?(input: { have?: string }): Promise<{ hash: string; data?: Spend }>
+  /** The saved tasks that start an agent. Left out by a source without them. */
+  templates?(): Promise<{ templates: Template[] }>
+  saveTemplate?(input: { id?: string; name: string; task: string }): Promise<{ id: string }>
+  removeTemplate?(input: { id: string }): Promise<unknown>
+  hideTemplate?(input: { id: string; hidden: boolean }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */
   onUpdated(listener: () => void): () => void
 }

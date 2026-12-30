@@ -327,6 +327,10 @@ export function createHttpApi(
     stopAgent: (input) => call("stopAgent", input),
     startAgent: (input) => call("startAgent", input),
     spend: (input) => call("spend", input),
+    templates: () => call("templates"),
+    saveTemplate: (input) => call("saveTemplate", input),
+    removeTemplate: (input) => call("removeTemplate", input),
+    hideTemplate: (input) => call("hideTemplate", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

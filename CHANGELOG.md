@@ -4,6 +4,8 @@
 
 First public release.
 
+- Task templates: **Start agent** offers a blank task or a saved one with `{{blanks}}` that are filled in at the start. Three
+  are built in, and yours are shared by every project.
 - The board shows the tokens and cost of each agent, each task and the project. A subagent's usage counts for its main agent,
   and a task gets what its agent used while it was its one task in `working` or `verifying`.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
