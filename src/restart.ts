@@ -51,8 +51,14 @@ export function serviceFile(dir: string, pid: number) {
  * How this server can be restarted. Only the background service (`opencode service`, which the desktop app uses too) has
  * something that starts it again, and only on Linux has that been seen to work from inside the server.
  */
-export function restartMethod(input: { platform: string; argv: string[]; file: string | undefined }): Method {
-  if (input.file) return input.platform === "linux" ? { auto: true, file: input.file } : { auto: false, how: "Run: opencode service restart" }
+export function restartMethod(input: { platform: string; argv: string[]; file: string | undefined; execPath?: string }): Method {
+  if (input.file) {
+    if (input.platform === "linux") return { auto: true, file: input.file }
+    // The desktop app's copy of the CLI is not on PATH.
+    const own = input.execPath && /(^|[\\/])opencode-cli(\.exe)?$/.test(input.execPath) ? `"${input.execPath}"` : undefined
+    const cli = own ? (input.platform === "win32" ? `& ${own}` : own) : "opencode"
+    return { auto: false, how: `Run: ${cli} service restart` }
+  }
   if (input.argv.includes("--stdio")) return { auto: false, how: "Close OpenCode and open it again." }
   return { auto: false, how: "Stop opencode serve and start it again." }
 }
@@ -185,7 +191,7 @@ export class RestartControl {
   }
 
   private readMethod() {
-    return this.deps.method?.() ?? restartMethod({ platform: process.platform, argv: process.argv, file: serviceFile(stateDir(), process.pid) })
+    return this.deps.method?.() ?? restartMethod({ platform: process.platform, argv: process.argv, file: serviceFile(stateDir(), process.pid), execPath: process.execPath })
   }
 
   async whenIdle() {

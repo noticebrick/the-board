@@ -38,6 +38,12 @@ describe("restartMethod", () => {
     expect(restartMethod({ platform: "linux", argv: ["serve", "--stdio"], file: undefined })).toMatchObject({ how: "Close OpenCode and open it again." })
   })
 
+  test("the desktop app's CLI is named by its path", () => {
+    const execPath = "C:\\Users\\a b\\cli\\opencode-cli.exe"
+    expect(restartMethod({ platform: "win32", argv: [], file: "s", execPath })).toEqual({ auto: false, how: `Run: & "${execPath}" service restart` })
+    expect(restartMethod({ platform: "darwin", argv: [], file: "s", execPath: "/usr/bin/opencode" })).toEqual({ auto: false, how: "Run: opencode service restart" })
+  })
+
   test("the service's registration is the one with this process id", () => {
     const state = dir()
     writeFileSync(join(state, "service.json"), JSON.stringify({ pid: 1 }))

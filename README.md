@@ -173,7 +173,7 @@ offers **Cancel** and **Restart now**. Watchers and paused commands are taken up
 | OpenCode runs as                                          | When idle                                                          |
 | --------------------------------------------------------- | ------------------------------------------------------------------ |
 | Background service (`opencode service`) on Linux | The board restarts it.                                |
-| Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run `opencode service restart`. |
+| Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run the `service restart` command it shows. |
 | `opencode serve`                                          | **Ready to restart**: stop it and start it again.                  |
 
 ### Web
