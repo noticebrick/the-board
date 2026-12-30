@@ -167,7 +167,7 @@ one, such as `example.com/gitea`.
 | Gitea    | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |
 | Forgejo  | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |
 
-- **Labels and `/board` comments.** The rule that starts work on them (see the README) reads every two minutes what
+- **Labels and `/board` comments.** **Settings > Board > Labels and comments** (see the README) reads every two minutes what
   changed since its last look, with the account of the host. On Gitea and Forgejo the account needs admin access to the
   repository to check what someone else may do; people the rule names need no check.
 - **Which platform a remote is.** The account on its host decides. A host with no account is GitLab by its name or `gitlabHosts`,

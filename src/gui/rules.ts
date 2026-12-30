@@ -5,7 +5,10 @@ import { lacksMethod, type Feed } from "./feed.js"
 import { age, ago, dots } from "./format.js"
 import { parseLimit } from "./goals.js"
 
-/** The "Start agents on events" section of the Board settings page, and the dialog of one rule. */
+/**
+ * Two sections of the Board settings page, and the dialog of one rule: "Labels and comments", which is the one rule that
+ * starts work when asked on the host, and "Start agents on events", which holds the others.
+ */
 
 export type RuleRow = Required<Omit<RuleInput, "audit" | "budget">> & Pick<RuleInput, "audit" | "budget"> & {
   enabled: boolean
@@ -24,7 +27,7 @@ type Draft = { id?: string; type: Trigger["type"]; days: number[]; hours: number
 const RULE_DIALOG = "rule"
 /** Monday first, by `Date.getDay`. */
 const WEEK: [number, string][] = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]]
-const EVENTS: [Trigger["type"], string][] = [["issue", "A new issue"], ["ci", "CI fails on a branch"], ["asked", "A label or comment asks"], ["daily", "A time of day"], ["hours", "Every few hours"]]
+const EVENTS: [Trigger["type"], string][] = [["issue", "A new issue"], ["ci", "CI fails on a branch"], ["daily", "A time of day"], ["hours", "Every few hours"]]
 const ASKED_NAME = "Label or comment"
 const HINTS: Record<Trigger["type"], string> = {
   issue: "{title}, {number} and {url} stand for the issue. Its text is added below the task.",
@@ -267,12 +270,9 @@ export function createRuleSettings(
       input.version()
       const submit = view.Handler(() => void save())
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.text(draft.id ? "Edit rule" : "Add rule", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
-        ui.field({ key: "rule-name", w: "full", editor: name, placeholder: "Name", label: "Name", onSubmit: submit }),
-        choice("rule-event", "When", draft.type, EVENTS, (value) => {
-          if (value === "asked" && !name.Text().trim()) name.SetText(ASKED_NAME)
-          change({ type: value as Trigger["type"] })
-        }),
+        ui.text(asked() ? "Labels and comments" : draft.id ? "Edit rule" : "Add rule", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
+        asked() ? null : ui.field({ key: "rule-name", w: "full", editor: name, placeholder: "Name", label: "Name", onSubmit: submit }),
+        asked() ? null : choice("rule-event", "When", draft.type, EVENTS, (value) => change({ type: value as Trigger["type"] })),
         ...eventFields(submit),
         scheduled() ? ui.checkbox({ key: "rule-audit", text: "Audit the codebase", checked: draft.audit, onChange: (event) => change({ audit: !!event.checked }) }) : null,
         auditing() ? titled("Spending limit in dollars", ui.field({ key: "rule-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: submit })) : null,
@@ -294,7 +294,7 @@ export function createRuleSettings(
       align: "end",
       minWidth: 160,
       items: [
-        ...(rule.trigger.type === "asked" ? [] : [{ id: "run", title: "Run now" }]),
+        { id: "run", title: "Run now" },
         { id: "edit", title: "Edit" },
         { id: "delete", title: "Delete", icon: "trash", danger: true },
       ],
@@ -305,9 +305,23 @@ export function createRuleSettings(
       await act(feed, "removeRule", { id: rule.id }, `Deleted "${rule.name}"`, "Could not delete the rule")
   }
 
+  /** What the rule started last, with the way to it. */
+  const lastRow = (feed: Feed, rule: RuleRow) => {
+    const last = rule.last
+    return last
+      ? ui.settingsRow(
+          { key: `row:run:${rule.id}`, id: `rule-run:${rule.id}`, title: `${last.text} · ${ago(last.at, System.Now())}`, description: lastWords(rule) },
+          last.status === "failed"
+            ? ui.button({ key: `rule-retry:${rule.id}`, text: "Try again", variant: "neutral", onPress: () => void run(feed, rule, last.id) })
+            : last.sessionID && last.state !== "gone"
+              ? ui.button({ key: `rule-open:${rule.id}`, text: "Open", label: `Open ${last.agent}`, variant: "neutral", onPress: () => input.open(feed, last.sessionID!, last.agent ?? "This run") })
+              : undefined,
+        )
+      : null
+  }
+
   const rows = (feed: Feed, rule: RuleRow) => {
     const now = System.Now()
-    const last = rule.last
     const next = rule.next === undefined ? "" : `Next in ${age(now, rule.next)}`
     return [
       ui.settingsRow(
@@ -322,7 +336,7 @@ export function createRuleSettings(
             rule.waiting > 0 && `${rule.waiting} waiting`,
             next,
             rule.problem,
-            (!last || rule.trigger.type === "asked") && rule.passed && `Passed over: ${rule.passed}`,
+            !rule.last && rule.passed && `Passed over: ${rule.passed}`,
           ),
         },
         ui.row({ gap: 8, align: "center" }, [
@@ -335,24 +349,51 @@ export function createRuleSettings(
           ui.iconButton({ key: `rule:${rule.id}`, icon: "dot-grid", label: `Options for ${rule.name}`, variant: "ghost", menuTrigger: true, onPress: () => void menu(feed, rule) }),
         ]),
       ),
-      last
+      lastRow(feed, rule),
+    ]
+  }
+
+  const askedRule = () => loaded?.rules.find((rule) => rule.trigger.type === "asked")
+
+  /** The first time it is turned on there is no rule yet, and one is made with the default labels. */
+  const turn = (feed: Feed, rule: RuleRow | undefined, on: boolean) =>
+    rule
+      ? act(feed, "setRule", { id: rule.id, enabled: on }, on ? "Labels and comments on" : "Labels and comments off", "Could not change the setting")
+      : act(feed, "saveRule", { name: ASKED_NAME, trigger: { type: "asked", labels: ASK_LABELS, people: [], post: true }, role: "", task: "", perDay: 5, anyone: false }, "Labels and comments on", "Could not change the setting")
+
+  const asks = (feed: Feed | undefined) => {
+    if (!feed || !loaded) return null
+    const rule = askedRule()
+    return ui.settingsList({ key: "asks", title: "Labels and comments" }, [
+      ui.settingsRow(
+        {
+          key: "row:asks",
+          id: "asks",
+          title: "Start work when asked",
+          description: dots("A label such as board:implement, or a /board comment, from people with write access", loaded.repository, rule?.enabled && rule.problem),
+        },
+        ui.switch({ key: "asks", label: "Start work when asked", checked: !!rule?.enabled, onChange: (event) => void turn(feed, rule, !!event.checked) }),
+      ),
+      rule
         ? ui.settingsRow(
-            { key: `row:run:${rule.id}`, id: `rule-run:${rule.id}`, title: `${last.text} · ${ago(last.at, now)}`, description: lastWords(rule) },
-            last.status === "failed"
-              ? ui.button({ key: `rule-retry:${rule.id}`, text: "Try again", variant: "neutral", onPress: () => void run(feed, rule, last.id) })
-              : last.sessionID && last.state !== "gone"
-                ? ui.button({ key: `rule-open:${rule.id}`, text: "Open", label: `Open ${last.agent}`, variant: "neutral", onPress: () => input.open(feed, last.sessionID!, last.agent ?? "This run") })
-                : undefined,
+            {
+              key: "row:asks-more",
+              id: "asks-more",
+              title: "Labels, people and daily limit",
+              description: dots(`${rule.perDay} agents a day, at most`, rule.waiting > 0 && `${rule.waiting} waiting`, rule.passed && `Passed over: ${rule.passed}`),
+            },
+            ui.button({ key: "asks-edit", text: "Edit", label: "Edit labels, people and daily limit", variant: "neutral", onPress: () => edit(rule) }),
           )
         : null,
-    ]
+      rule ? lastRow(feed, rule) : null,
+    ])
   }
 
   const section = (feed: Feed | undefined) => {
     if (!feed || (!loaded && !failed)) return null
     const where = loaded && dots(`Rules of ${loaded.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? loaded.folder}`, loaded.repository)
     return ui.settingsList({ key: "rules", title: "Start agents on events" }, [
-      ...(loaded?.rules ?? []).flatMap((rule) => rows(feed, rule)),
+      ...(loaded?.rules ?? []).filter((rule) => rule.trigger.type !== "asked").flatMap((rule) => rows(feed, rule)),
       ui.settingsRow(
         { key: "row:rules", id: "rules", title: "Add rule", description: failed || where || "" },
         ui.button({ key: "add-rule", text: "Add rule", variant: "neutral", disabled: !loaded, onPress: () => edit() }),
@@ -360,5 +401,5 @@ export function createRuleSettings(
     ])
   }
 
-  return { load, reset, section }
+  return { load, reset, asks, section }
 }
