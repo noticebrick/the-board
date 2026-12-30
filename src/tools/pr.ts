@@ -4,16 +4,14 @@ import { STATES, STATE_IDS, type StateID } from "../states.js"
 import { normalizeTaskId } from "../tasks.js"
 import { text, urlProperty, type Editor, type Services } from "./context.js"
 import { untracked, withAuto, type SyncPr } from "./sync.js"
-import { REVIEW_REQUEST, reviewRequestProblem } from "./watcher.js"
+import { reviewRequestProblem } from "./watcher.js"
 import type { PrWatchers } from "../pr-watchers.js"
 
 const stateHelp = STATES.map((s) => `- ${s.id}: ${s.description}`).join("\n")
 
-export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, forge }: Services, sync: SyncPr, watchers: PrWatchers) {
+export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, reviewRequest, forge }: Services, sync: SyncPr, watchers: PrWatchers) {
   // A subagent's PR belongs to its main agent, which is there when the review arrives.
   const syncPr: SyncPr = async (url, sessionID, opts) => sync(url, (await owner(sessionID)).sessionID, opts)
-  const reviewRequest = options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest
-  const asksForReview = typeof reviewRequest === "string" && reviewRequest.trim() !== ""
   editor.add({
     name: "pr_create",
     options: { codemode: false },
@@ -22,8 +20,8 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       "Push the branch first. Every PR belongs to a task: create the task with task_update first and pass its id.",
       "The board reads the PR's title and state from the host itself and keeps them in sync by itself: you do not report them.",
       "Give `note` a short description for the board (one or two sentences: what the PR does, or what you are waiting on); it stays empty otherwise.",
-      asksForReview
-        ? `The review cycle starts by itself: when the PR has no merge conflicts, this tool comments "${reviewRequest}". The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.`
+      reviewRequest()
+        ? `The review cycle starts by itself: when the PR has no merge conflicts, this tool comments "${reviewRequest()}". The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.`
         : "The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.",
     ].join(" "),
     input: {
@@ -57,9 +55,10 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       const { info, state } = opened
       const lines = [`Opened ${describe(info, state)}`, ...chosen, ""]
       if (opened.auto) lines.push(opened.auto, "")
-      if (asksForReview) {
+      const comment = reviewRequest()
+      if (comment) {
         try {
-          await commentOnPr(forge, url, reviewRequest as string)
+          await commentOnPr(forge, url, comment)
           lines.push("Posted the review request on the PR.")
         } catch (error) {
           lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with pr_comment.`)

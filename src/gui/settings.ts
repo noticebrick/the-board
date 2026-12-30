@@ -1,4 +1,5 @@
 import type { PublicAccount } from "../forge/accounts.js"
+import type { SettingsInUse } from "../settings.js"
 import type { Template } from "../templates.js"
 import { hostOf, PLATFORMS, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
 import type { Feed } from "./feed.js"
@@ -29,6 +30,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
 
   let accounts: PublicAccount[] | undefined
   let templates: Template[] | undefined
+  /** Left out by a server whose board has no such settings. */
+  let options: SettingsInUse | undefined
   let failed = ""
   /** The board the lists are from, and when the page was last drawn. */
   let from: Feed | undefined
@@ -38,10 +41,11 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
 
   const load = async (feed: Feed) => {
     try {
-      const [first, second] = await Promise.all([feed.run<{ accounts: PublicAccount[] }>("accounts", {}), feed.run<{ templates: Template[] }>("templates", {})])
+      const [first, second, third] = await Promise.all([feed.run<{ accounts: PublicAccount[] }>("accounts", {}), feed.run<{ templates: Template[] }>("templates", {}), feed.run<SettingsInUse>("settings", {}).catch(() => undefined)])
       if (from !== feed) return
       accounts = first.accounts
       templates = second.templates
+      options = third
       failed = ""
     } catch (error) {
       if (from !== feed) return
@@ -129,6 +133,25 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     }
   }
 
+  // Agents and queue
+
+  const set = (feed: Feed, change: Partial<SettingsInUse>) => void act(feed, "saveSettings", change, "Setting saved", "Could not save the setting")
+
+  const editReview = async (feed: Feed, current: string) => {
+    const next = await Dialog.PromptAsync({ title: "Comment on new PRs", body: "Leave it empty to post none.", initial: current, placeholder: "@claude review this pull request.", confirmLabel: "Save" })
+    if (typeof next === "string" && next.trim() !== current) set(feed, { reviewRequest: next.trim() })
+  }
+
+  /** A choice of numbers, which always has the one in use. */
+  const numbers = (key: string, label: string, choices: number[], value: number, name: (n: number) => string, pick: (n: number) => void) =>
+    ui.select({
+      key,
+      label,
+      value: String(value),
+      options: [...new Set([...choices, value])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: name(n) })),
+      onChange: (event) => pick(Number(event.value)),
+    })
+
   // Templates
 
   const edit = (template?: Template) => {
@@ -190,11 +213,14 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications and task templates",
+    description: "Git accounts, notifications, agents and task templates",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
+      { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
+      { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
     ],
     render: () => {
@@ -202,7 +228,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       const feed = input.feed()
       const now = System.Now()
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
-        if (feed !== from) accounts = templates = undefined
+        if (feed !== from) accounts = templates = options = undefined
         from = feed
         task.defer(() => void load(feed))
       }
@@ -243,6 +269,22 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
             } }),
           ),
         ]),
+        options
+          ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
+              ui.settingsRow(
+                { key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` },
+                numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed!, { capacity })),
+              ),
+              ui.settingsRow(
+                { key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" },
+                numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed!, { stuckMinutes })),
+              ),
+              ui.settingsRow(
+                { key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" },
+                ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed!, options!.reviewRequest) }),
+              ),
+            ])
+          : null,
         ui.settingsList({ key: "templates", title: "Task templates" }, [
           ...(templates ?? []).map((template) =>
             ui.settingsRow(

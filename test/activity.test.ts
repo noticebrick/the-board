@@ -147,7 +147,7 @@ describe("recorder", () => {
       hasHelp: async () => over.hasHelp === true,
       sessionTimes: async () => ({ busy: 1, idle: 2 }),
       changed: () => void changes++,
-      quietMs: MINUTE,
+      quietMs: () => MINUTE,
       settleMs: 1,
     })
     return { recorder, log, changes: () => changes }

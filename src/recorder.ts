@@ -21,7 +21,8 @@ export type RecorderDeps = {
   sessionTimes: (sessionID: string) => Promise<SessionTimes | null | undefined>
   /** The feed or the flags changed. */
   changed: () => void
-  quietMs?: number
+  /** How long an agent may be silent. Asked each time, because a person can change it. */
+  quietMs?: () => number | undefined
   settleMs?: number
 }
 
@@ -30,7 +31,7 @@ export type RecorderDeps = {
  * few seconds, so a silent agent is noticed too.
  */
 export function createRecorder(deps: RecorderDeps) {
-  const quietMs = deps.quietMs ?? QUIET_MS
+  const quietMs = () => deps.quietMs?.() ?? QUIET_MS
   // Shared by the project's plugin instances: a tool call is heard by one of them only.
   const shared = globalState(`recorder:${deps.projectID}`, () => ({ flags: {} as Record<string, Stuck>, signs: {} as Record<string, number> }))
   let pending: ReturnType<typeof setTimeout> | undefined
@@ -56,7 +57,7 @@ export function createRecorder(deps: RecorderDeps) {
             board.agents.some((other) => board.startedBy[other.sessionID] === id && (other.busy || other.running > 0 || deps.willWake(other.sessionID))),
           runs,
           now,
-          quietMs,
+          quietMs: quietMs(),
         })
         if (flag && !(flag.kind === "quiet" && (await deps.hasHelp(id)))) stuck[id] = flag
       }
@@ -76,7 +77,7 @@ export function createRecorder(deps: RecorderDeps) {
     }, 1000)
     pending.unref?.()
   }
-  const timer = setInterval(poke, Math.max(1000, Math.min(15_000, quietMs / 2)))
+  const timer = setInterval(poke, Math.max(1000, Math.min(15_000, quietMs() / 2)))
   timer.unref?.()
   poke()
 

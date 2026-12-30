@@ -34,6 +34,8 @@ export type Services = {
   /** The accounts the board signs in to git hosts with, and the project they are used for (see forge/accounts.ts). */
   forge: ForgeContext
   options: BoardOptions
+  /** The comment for a new PR, as it is set now. Empty posts none. */
+  reviewRequest: () => string
   projectID: string
   queue: CommandQueue
   store: BoardStore

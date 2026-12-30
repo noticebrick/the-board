@@ -10,6 +10,7 @@ async function open(over: { accounts?: object[]; templates?: object[] } = {}) {
   Object.assign(host.server.outputs, {
     accounts: { accounts: over.accounts ?? [account(), account({ id: "a2", login: "riku", default: false })] },
     templates: { templates: over.templates ?? [{ id: "builtin:x", name: "Fix a test", task: "Fix it.", builtin: true, hidden: false }, { id: "t1", name: "Release", task: "Release {{version}}.", builtin: false, hidden: false }] },
+    settings: { capacity: 7, heavyCost: 3, stuckMinutes: 15, reviewRequest: "@claude review this pull request." },
     importable: { available: true },
     addAccount: { id: "a3", login: "nora" },
     importAccount: { id: "a3", login: "nora" },
@@ -83,6 +84,23 @@ describe("board settings", () => {
     await host.pass(100)
     expect(called("saveTemplate")).toEqual([{ name: "Audit", task: "Audit {{area}}." }])
     expect(host.done.dialogs).toEqual(["template", null])
+  })
+
+  test("changes the queue, the stuck warning and the comment on new PRs", async () => {
+    const { host, draw, called } = await open()
+    const capacity = byKey(draw(), "capacity")!
+    expect(capacity.props.value).toBe("7")
+    expect(capacity.props.options.map((option: any) => option.label)).toContain("7")
+    capacity.props.onChange({ value: "4" })
+    byKey(draw(), "stuck")!.props.onChange({ value: "30" })
+    await host.pass(100)
+    host.reply.prompt = null
+    byKey(draw(), "review")!.props.onPress()
+    await host.pass(100)
+    host.reply.prompt = ""
+    byKey(draw(), "review")!.props.onPress()
+    await host.pass(100)
+    expect(called("saveSettings")).toEqual([{ capacity: 4 }, { stuckMinutes: 30 }, { reviewRequest: "" }])
   })
 
   test("the panel opens it, and the notifications can be turned off", async () => {

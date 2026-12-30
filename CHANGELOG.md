@@ -4,7 +4,8 @@
 
 First public release.
 
-- OpenCode Desktop's Settings have a Board page: git accounts (a `gh` or `glab` login, or a pasted token), notifications and task templates.
+- OpenCode Desktop's Settings have a Board page: git accounts (a `gh` or `glab` login, or a pasted token), notifications, task
+  templates, how many commands run at once, when an agent counts as stuck, and the comment on new PRs.
 - The Roadmap starts with a progress bar whose counts filter the list (`f`). Tasks show their status as an icon, a task with others below
   it shows how many are done and folds (`space`), and completed tasks are folded into one row.
 - The web board can notify you about new questions with browser notifications. Turn them on in the Questions tab (`b`): one

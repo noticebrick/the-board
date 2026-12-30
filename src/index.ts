@@ -12,6 +12,9 @@ import { registerAgentTools, registerDispatchTool, registerStatusTool } from "./
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
+import { settingsStore, type Settings } from "./settings.js"
+import { QUIET_MS } from "./stuck.js"
+import { REVIEW_REQUEST } from "./tools/watcher.js"
 import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
@@ -48,7 +51,10 @@ export default Plugin.define({
   async setup(ctx) {
     const options = ctx.options as BoardOptions
     const projectID = ctx.location.project.id
-    const queue = queueSingleton(options)
+    const settings = settingsStore()
+    const queue = queueSingleton({ ...options, ...(settings.get().capacity === undefined ? {} : { capacity: settings.get().capacity }) })
+    const stuckMinutes = () => settings.get().stuckMinutes ?? options.stuckMinutes ?? QUIET_MS / 60_000
+    const reviewRequest = () => (settings.get().reviewRequest ?? (options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest || "")).trim()
     const restart = restartControl()
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
@@ -104,7 +110,7 @@ export default Plugin.define({
       hasHelp: (sessionID) => hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)),
       sessionTimes,
       changed: () => changed(),
-      quietMs: options.stuckMinutes === undefined ? undefined : options.stuckMinutes * 60_000,
+      quietMs: () => stuckMinutes() * 60_000,
     })
 
     const board = async () => {
@@ -144,6 +150,14 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), reviewRequest: reviewRequest() }),
+      saveSettings: async (input) => {
+        const change = input as Settings
+        settings.save(change)
+        if (change.capacity !== undefined) queue.configure({ capacity: change.capacity })
+        recorder.poke()
+        return {}
+      },
       templates: async () => ({ templates: templates.list() }),
       saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
       removeTemplate: async (input) => {
@@ -558,7 +572,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
+    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
     await ctx.tool.transform((editor) => {
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)

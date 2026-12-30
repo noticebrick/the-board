@@ -415,6 +415,7 @@ function addSettings(ctx, ui, input) {
   const text = ctx.CreateEditor();
   let accounts;
   let templates;
+  let options;
   let failed = "";
   let from;
   let drawnAt = 0;
@@ -422,11 +423,14 @@ function addSettings(ctx, ui, input) {
   let saving = false;
   const load = async (feed) => {
     try {
-      const [first, second] = await Promise.all([feed.run("accounts", {}), feed.run("templates", {})]);
+      const [first, second, third] = await Promise.all([feed.run("accounts", {}), feed.run("templates", {}), feed.run("settings", {}).catch(() => {
+        return;
+      })]);
       if (from !== feed)
         return;
       accounts = first.accounts;
       templates = second.templates;
+      options = third;
       failed = "";
     } catch (error) {
       if (from !== feed)
@@ -515,6 +519,19 @@ function addSettings(ctx, ui, input) {
         await act(feed, "removeAccount", { id: account.id }, `Removed ${account.login}`, "Could not remove the account");
     }
   };
+  const set = (feed, change) => void act(feed, "saveSettings", change, "Setting saved", "Could not save the setting");
+  const editReview = async (feed, current) => {
+    const next = await Dialog.PromptAsync({ title: "Comment on new PRs", body: "Leave it empty to post none.", initial: current, placeholder: "@claude review this pull request.", confirmLabel: "Save" });
+    if (typeof next === "string" && next.trim() !== current)
+      set(feed, { reviewRequest: next.trim() });
+  };
+  const numbers = (key, label, choices, value, name, pick) => ui.select({
+    key,
+    label,
+    value: String(value),
+    options: [...new Set([...choices, value])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: name(n) })),
+    onChange: (event) => pick(Number(event.value))
+  });
   const edit = (template) => {
     editing = template;
     name.SetText(template?.name ?? "");
@@ -570,11 +587,14 @@ function addSettings(ctx, ui, input) {
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications and task templates",
+    description: "Git accounts, notifications, agents and task templates",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
+      { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
+      { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" }
     ],
     render: () => {
@@ -583,7 +603,7 @@ function addSettings(ctx, ui, input) {
       const now = System.Now();
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
         if (feed !== from)
-          accounts = templates = undefined;
+          accounts = templates = options = undefined;
         from = feed;
         task.defer(() => void load(feed));
       }
@@ -611,6 +631,11 @@ function addSettings(ctx, ui, input) {
             changed.Fire();
           } }))
         ]),
+        options ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
+          ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
+          ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
+          ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) }))
+        ]) : null,
         ui.settingsList({ key: "templates", title: "Task templates" }, [
           ...(templates ?? []).map((template) => ui.settingsRow({ key: `row:${template.id}`, id: `template:${template.id}`, title: template.name, description: shorten(template.task) }, template.builtin ? ui.switch({
             key: `template:${template.id}`,

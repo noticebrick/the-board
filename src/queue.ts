@@ -416,6 +416,11 @@ export class CommandQueue {
     return this.inflight.size > 0
   }
 
+  /** What a person can change on the board. */
+  get limits() {
+    return { capacity: this.options.capacity, heavyCost: this.options.heavyCost }
+  }
+
   configure(options: Partial<QueueOptions>) {
     this.options = { ...this.options, ...options, minFreeMb: { ...this.options.minFreeMb, ...options.minFreeMb },
       budgetMb: { ...this.options.budgetMb, ...options.budgetMb },

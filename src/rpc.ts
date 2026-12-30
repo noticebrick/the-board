@@ -483,6 +483,20 @@ export const TheBoard = Rpc.define({
       input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
       output: { type: "object", properties: { hash: { type: "string" }, data: spend }, required: ["hash"], additionalProperties: false },
     },
+    // The options a person changes on the board, for the whole installation.
+    settings: {
+      input: none,
+      output: {
+        type: "object",
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, reviewRequest: { type: "string" } },
+        required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
+        additionalProperties: false,
+      },
+    },
+    saveSettings: {
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, reviewRequest: { type: "string" } }, additionalProperties: false },
+      output: none,
+    },
     // The saved tasks, one list for the whole installation.
     templates: {
       input: none,

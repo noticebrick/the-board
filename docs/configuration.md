@@ -19,6 +19,9 @@ Options go in the plugin entry of `opencode.jsonc`. Every option is optional.
 
 ## Board
 
+`capacity`, `stuckMinutes` and `reviewRequest` can also be set on the Board page of OpenCode Desktop's Settings. What is set there
+applies at once, to every project, and wins over `opencode.jsonc`.
+
 | Option          | Default                                         | Meaning                                                                                               |
 | --------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `context`       | `true`                                          | Add the board rules ([`AGENTS.md`](../AGENTS.md)) to the system prompt. `false` leaves them out.      |
@@ -146,6 +149,7 @@ different `logDir` for each.
 | Where                                      | What                                                        |
 | ------------------------------------------ | ----------------------------------------------------------- |
 | OpenCode plugin storage                    | Tasks, PRs, questions and agent names, per project.         |
+| `~/.local/share/opencode/the-board/settings.json` | What was set on the Board page of the Settings. |
 | `<logDir>/state.json`                      | Queued and running jobs, recent results, undelivered wakes. |
 | `<logDir>/queue.lock`                      | The pid of the server that runs the queue (see below).      |
 | `<logDir>/<time>-<id>.log` and `.exit`     | A job's output and exit code.                               |
