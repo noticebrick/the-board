@@ -104,7 +104,6 @@ var deletionScope = (all, entries, id) => {
 };
 
 // src/agents.ts
-var SERVER_START = Date.now() - process.uptime() * 1000;
 var STUCK_MS = 10 * 60000;
 var RECENT_MS = 24 * 60 * 60000;
 var isActive = (agent) => agent.busy || agent.running > 0 || !!agent.helpers;

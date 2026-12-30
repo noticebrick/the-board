@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { activity, buildAgents, endCut, isActive, lastSeen, runningJobs, turnEnded } from "../src/agents.js"
+import { activity, buildAgents, isActive, lastSeen, runningJobs, turnEnded } from "../src/agents.js"
+import { endCut } from "../src/server-start.js"
 import type { Entry } from "../src/store.js"
 import type { Task } from "../src/tasks.js"
 
