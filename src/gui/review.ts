@@ -23,7 +23,8 @@ export type ReviewWork = {
   work(view: View, at: At): UiNode[]
   conversation(feed: Feed, entry: Entry): (UiNode | null)[]
   /** `also` goes into their menu. */
-  buttons(view: View, at: At, broken: boolean, also: { id: string; title: string; icon: IconName; run(): void }[]): UiNode[]
+  /** `quiet`: another button of the window is the main one. */
+  buttons(view: View, at: At, state: { broken: boolean; quiet: boolean }, also: { id: string; title: string; icon: IconName; run(): void }[]): UiNode[]
   load(feed: Feed, entry: Entry): void
   version(): number
 }
@@ -188,7 +189,9 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
       }
 
       // On a narrow screen the links go into the menu of the other actions, when there is one.
-      const own = extra.buttons(view, at, !!review && (review.conflicts === "conflicting" || review.checks.some((check) => check.state === "fail")), narrow
+      const mergeable = review?.state === "OPEN" && !!review.methods.length && !mine.outside
+      const broken = !!review && (review.conflicts === "conflicting" || review.checks.some((check) => check.state === "fail"))
+      const own = extra.buttons(view, at, { broken, quiet: mergeable && !review.blocked }, narrow
         ? [
             { id: "browser", title: "Open in browser", icon: "arrow-up-right" as const, run: () => act.browser(entry.url) },
             ...(entry.sessionID ? [{ id: "session", title: "Go to session", icon: "speech-bubble" as const, run: toSession }] : []),
@@ -246,7 +249,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
               entry.sessionID && !folded ? ui.button({ key: "review-session", text: "Go to session", variant: "ghost", onPress: on(toSession) }) : null,
               ui.button({ key: "review-close", text: "Close", variant: "neutral", onPress: on(close) }),
               ...own,
-              review?.state === "OPEN" && review.methods.length && !mine.outside ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
+              mergeable ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
             ]
 
       return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [

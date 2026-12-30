@@ -422,6 +422,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     const detail = held?.detail
     if (!detail) return [held?.problem ? note(held.problem, "danger") : ui.row({ w: "full", justify: "center", py: 16 }, [ui.loader({ size: 16 })])]
     return [
+      target.on === "pr" ? heading("Description") : null,
       detail.writer === false ? note(noWriteAccess(detail.author), "warning") : null,
       detail.body.trim() ? ui.markdown({ key: "item-body", source: detail.body, size: "normal" }) : muted("No description"),
       detail.comments.length ? heading(count(detail.comments.length, "comment")) : null,
@@ -432,7 +433,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   }
 
   /** The buttons at the foot of a window. */
-  const buttons = (view: View, where: Where, state: { broken?: boolean }, also: Parameters<typeof menu>[4] = []): UiNode[] => {
+  const buttons = (view: View, where: Where, state: { broken?: boolean; quiet?: boolean }, also: Parameters<typeof menu>[4] = []): UiNode[] => {
     const { feed, target, back } = where
     const acts = host.data(feed).acts
     const detail = details.get(keyOf(feed, target))?.detail
@@ -440,7 +441,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     const { main } = buttonsFor(target.on, workFor(acts, target.url), { head: target.head, broken: state.broken })
     return [
       ui.iconButton({ key: "item-more", icon: "outline-dots", variant: "ghost-muted", label: "More actions", help: "More actions", onPress: view.Handler(() => void menu(feed, target, "item-more", back, also)) }),
-      ...(main ? [ui.button({ key: `item-${main}`, text: KINDS[main].label, variant: "primary", onPress: view.Handler(() => start(feed, target, main, back)) })] : []),
+      ...(main ? [ui.button({ key: `item-${main}`, text: KINDS[main].label, variant: state.quiet ? "neutral" : "primary", onPress: view.Handler(() => start(feed, target, main, back)) })] : []),
     ]
   }
 

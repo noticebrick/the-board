@@ -573,9 +573,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         const target = offered(feed, entry)
         return target ? items.conversation(feed, target) : []
       },
-      buttons: (view, { feed, entry, back, leave }, broken, also) => {
+      buttons: (view, { feed, entry, back, leave }, state, also) => {
         const target = offered(feed, entry)
-        return target ? items.buttons(view, { feed, target, back, leave }, { broken }, also) : []
+        return target ? items.buttons(view, { feed, target, back, leave }, state, also) : []
       },
       load: (feed, entry) =>
         void extras.lists(feed).then(() => {
