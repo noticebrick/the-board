@@ -517,7 +517,12 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
       version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
-      rowKey: (index) => (index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index]!.key),
+      // The list gives each row this key in place of the row's own, and a menu finds its row by it.
+      rowKey: (index) => {
+        if (index === divider) return "archived"
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index]!
+        return row.kind === "task" ? `task:${row.task.id}` : row.key
+      },
       renderRow: (index) => {
         if (index === divider)
           return listHeading(
@@ -723,7 +728,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       version: `${menuVersion}|${narrow}|${items[0]!.id}|${rows.length}|${Math.floor(now / 30_000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index]!
-        return "span" in row ? row.span : row.id
+        return "span" in row ? row.span : `activity:${row.id}`
       },
       renderRow: (index) => {
         const row = rows[index]!
