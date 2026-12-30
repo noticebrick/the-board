@@ -25,7 +25,7 @@ anything it imports. The TUI part (`src/tui.tsx`, `src/tui-host.tsx` and the sha
 | Path                    | What                                                                                  |
 | ----------------------- | ------------------------------------------------------------------------------------- |
 | `src/index.ts`          | Server part: hooks, wake-ups, watchers, agent names.                                  |
-| `src/tools/`            | The tools agents call (`task_*`, `pr_*`, `board_ask`, `run_queued`, ...).             |
+| `src/tools/`            | The tools agents call (`board_task_*`, `board_pr_*`, `board_ask`, `board_run_queued`, ...).             |
 | `src/queue.ts`          | The command queue: scheduling, memory limits, persistence, wake delivery.             |
 | `src/windows.ts`        | What the queue needs from Windows: Git Bash, job objects, process times.              |
 | `src/github.ts`         | GitHub through its API, and the PR state rules.                                     |
@@ -115,9 +115,9 @@ PR is squash-merged, its title becomes the commit message, so the title is the p
 
   | Scope     | Covers                                                                      |
   | --------- | --------------------------------------------------------------------------- |
-  | `queue`   | `run_queued`, the command queue, limits, wake-ups.                          |
-  | `pr`      | The `pr_*` tools, the watchers, the PR states.                              |
-  | `tasks`   | The roadmap and the `task_*` tools.                                         |
+  | `queue`   | `board_run_queued`, the command queue, limits, wake-ups.                          |
+  | `pr`      | The `board_pr_*` tools, the watchers, the PR states.                              |
+  | `tasks`   | The roadmap and the `board_task_*` tools.                                         |
   | `ask`     | `board_ask` and the question inbox.                                         |
   | `tui`     | The terminal panel (`src/tui.tsx`, `src/tui-host.tsx`).                     |
   | `gui`     | The OpenCode Desktop panel (`src/gui/`, `gui/`).                            |
@@ -135,7 +135,7 @@ Examples:
 
 ```text
 feat(tui): show the PRs of a task on its roadmap row
-fix(queue): reject a waiting run_queued call when the plugin reloads
+fix(queue): reject a waiting board_run_queued call when the plugin reloads
 perf(agents): stop adding the roadmap to every request
 docs: describe the configuration options
 build(vendor): rebuild the web bundle from the vendored OpenTUI
@@ -149,13 +149,13 @@ A PR that is not ready for review is opened as a draft. Do not put `WIP` or an i
 Every PR goes through the same cycle before it can be merged, whoever wrote it. Claude reviews first; a human merges.
 
 1. **Open the PR** with a title as above and a description that says what changed and why. For a PR written by an agent,
-   this is `pr_create`, which then does steps 2 and 3 by itself.
-2. **Ask Claude to review.** Comment on the PR with `@claude review this pull request.` The comment must start with `@claude review`: Claude ignores one that begins with anything else, so the `pr_comment` tool refuses a comment that mentions `@claude` without starting that way. Claude's review is the
+   this is `board_pr_create`, which then does steps 2 and 3 by itself.
+2. **Ask Claude to review.** Comment on the PR with `@claude review this pull request.` The comment must start with `@claude review`: Claude ignores one that begins with anything else, so the `board_pr_comment` tool refuses a comment that mentions `@claude` without starting that way. Claude's review is the
    first review a PR has to pass.
 3. **Watch for the review.** The board watches the PR and tells the agent; a person just waits for the
    notification. The review arrives as comments on the code and a review decision.
 4. **Answer every comment.** Reply in the thread, saying what you changed or why you did not, and resolve it once it is
-   dealt with. Do not resolve a comment you have not answered. Agents use `pr_conversations` and `pr_reply`.
+   dealt with. Do not resolve a comment you have not answered. Agents use `board_pr_conversations` and `board_pr_reply`.
 5. **Push the fixes and ask again.** After pushing, comment `@claude review again.` and go back to step 3. Repeat
    until Claude approves the PR. A review is not passed because the comments stopped: it is passed when the PR is
    approved.
@@ -203,13 +203,13 @@ An issue title is `type(scope): summary` too, with the same scopes as a PR, but 
 | `question` | `question`      | A question about using the plugin, if the docs do not answer it. |
 
 The summary is lowercase with no full stop, like a PR's, but it describes the problem or the wish, not your preferred
-fix. Write "a PR watcher is not restarted after a plugin reload", not "fix run_queued" or
-"run_queued is broken".
+fix. Write "a PR watcher is not restarted after a plugin reload", not "fix board_run_queued" or
+"board_run_queued is broken".
 
 ```text
 bug(queue): a queued job is not reported after a plugin reload
 bug(pr): a comment made while the plugin was down is not reported
-feat(pr): option to choose the reviewer that pr_create asks
+feat(pr): option to choose the reviewer that board_pr_create asks
 feat(web): sign out button on the web board
 docs: the nixEnvDir option is not mentioned in the README
 question(queue): can a heavy job run next to a light one?

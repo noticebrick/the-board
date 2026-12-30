@@ -13,14 +13,14 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   // A subagent's PR belongs to its main agent, which is there when the review arrives.
   const syncPr: SyncPr = async (url, sessionID, opts) => sync(url, (await owner(sessionID)).sessionID, opts)
   // The host already has the change: a board that cannot read it back must not look like a failure, or the agent does it twice.
-  const written = (what: string, report: () => Promise<string>, then = "Call pr_status with its url later instead of repeating this call.") =>
+  const written = (what: string, report: () => Promise<string>, then = "Call board_pr_status with its url later instead of repeating this call.") =>
     report().catch((error) => `${what}\n\nThe board could not be updated: ${error instanceof Error ? error.message : String(error)}\n${then}`)
   editor.add({
-    name: "pr_create",
+    name: "board_pr_create",
     options: { codemode: false },
     description: [
       "Open a pull request (a merge request on GitLab) on the host of the git remote (GitHub, GitLab, Gitea or Forgejo), as this project's account for that host, and put it on this project's board. Use this instead of `gh pr create` and `glab mr create`.",
-      "Push the branch first. Every PR belongs to a task: create the task with task_update first and pass its id.",
+      "Push the branch first. Every PR belongs to a task: create the task with board_task_update first and pass its id.",
       "The board reads the PR's title and state from the host itself and keeps them in sync by itself: you do not report them.",
       "Give `note` a short description for the board (one or two sentences: what the PR does, or what you are waiting on); it stays empty otherwise.",
       reviewRequest()
@@ -49,7 +49,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     execute: async (input, context) => {
       const args = input as { title: string; body: string; task: string; base?: string; head?: string; repo?: string; directory?: string; draft?: boolean; note: string }
       const taskId = normalizeTaskId(args.task)
-      if (!(await tasks.get(taskId))) throw new Error(`unknown task "${taskId}": create it with task_update first, then call pr_create again.`)
+      if (!(await tasks.get(taskId))) throw new Error(`unknown task "${taskId}": create it with board_task_update first, then call board_pr_create again.`)
       const { directory: folder, ...request } = args
       const directory = folder?.trim() || (await sessionInfo(context.sessionID))?.directory || ctx.location.directory
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
@@ -65,28 +65,28 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
             await commentOnPr(forge, url, comment)
             lines.push("Posted the review request on the PR.")
           } catch (error) {
-            lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with pr_comment.`)
+            lines.push(`Could not post the review request (${error instanceof Error ? error.message : String(error)}): post it yourself with board_pr_comment.`)
           }
         }
         watchers.hurry(url)
         lines.push(
           "The PR is watched from now on: everything that happens to it (comments, reviews, review status, CI, conflicts, and when it is merged or closed) arrives as a new message. Nothing to start; carry on with other work, or end your turn.",
         )
-        if (info.mergeable === "CONFLICTING") lines.push("It has merge conflicts with its base: resolve them, push and check with pr_status.")
+        if (info.mergeable === "CONFLICTING") lines.push("It has merge conflicts with its base: resolve them, push and check with board_pr_status.")
         return lines.join("\n")
       }
-      const next = `It is open but not on the board or watched yet: call pr_status with its url and task "${taskId}"${comment ? `, then post "${comment}" with pr_comment` : ""}. Do not call pr_create again.`
+      const next = `It is open but not on the board or watched yet: call board_pr_status with its url and task "${taskId}"${comment ? `, then post "${comment}" with board_pr_comment` : ""}. Do not call board_pr_create again.`
       return text(await written([`Opened ${url}`, ...chosen].join("\n"), report, next))
     },
   })
 
   editor.add({
-    name: "pr_view",
+    name: "board_pr_view",
     options: { codemode: false },
     description: [
       "Read a pull request or merge request: title, description, state, author, branches, labels, assignees, requested reviewers, latest reviews, size and dates.",
       "Pass `files` to also list the changed files. Use this instead of `gh pr view` and `glab mr view`.",
-      "It only reads: to see CI results and the board state call pr_status, and for review threads and comments call pr_conversations.",
+      "It only reads: to see CI results and the board state call board_pr_status, and for review threads and comments call board_pr_conversations.",
     ].join(" "),
     input: {
       type: "object",
@@ -101,7 +101,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   })
 
   editor.add({
-    name: "pr_status",
+    name: "board_pr_status",
     options: { codemode: false },
     description: [
       "Read a pull request or merge request and update its row on the board: CI results, review decision, merge conflicts and whether it is open.",
@@ -135,10 +135,10 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   })
 
   editor.add({
-    name: "pr_comment",
+    name: "board_pr_comment",
     options: { codemode: false },
     description:
-      "Post a comment on a pull request or merge request. Use this instead of `gh pr comment` and `glab mr note`. For a reply inside a review thread use pr_reply. To ask Claude for a review (or for another one after you pushed fixes), the comment must START with \"@claude review\", for example \"@claude review again: the queue comments are fixed\": Claude ignores a comment that begins with anything else.",
+      "Post a comment on a pull request or merge request. Use this instead of `gh pr comment` and `glab mr note`. For a reply inside a review thread use board_pr_reply. To ask Claude for a review (or for another one after you pushed fixes), the comment must START with \"@claude review\", for example \"@claude review again: the queue comments are fixed\": Claude ignores a comment that begins with anything else.",
     input: {
       type: "object",
       properties: { url: urlProperty, body: { type: "string", description: "Comment text. Markdown allowed." } },
@@ -160,13 +160,13 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   })
 
   editor.add({
-    name: "pr_edit",
+    name: "board_pr_edit",
     options: { codemode: false },
     description: [
       "Change the title and/or the description (body) of a pull request or merge request. Use this instead of `gh pr edit` and `glab mr update`.",
       "Pass `title`, `body` or both; what you leave out stays as it is. The description is overwritten as a whole, so pass the complete new text.",
       "The board shows the new title right away. Follow the naming convention of the repository.",
-      "The description is not the board's short `note`: that one is set with pr_status.",
+      "The description is not the board's short `note`: that one is set with board_pr_status.",
     ].join(" "),
     input: {
       type: "object",
@@ -194,7 +194,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   })
 
   editor.add({
-    name: "pr_close",
+    name: "board_pr_close",
     options: { codemode: false },
     description: "Close a pull request or merge request without merging it. Use this instead of `gh pr close` and `glab mr close`. A closed PR leaves the board. Pass `comment` to say why.",
     input: {
@@ -212,18 +212,18 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       return text(
         await written(`Closed ${args.url}`, async () => {
           const synced = await syncPr(args.url, context.sessionID, { optional: true })
-          return withAuto(`Closed PR #${synced.info.number} (${synced.info.state}). It is no longer on the board.`, synced)
+          return withAuto(`Closed PR #${synced.info.number} (${synced.info.state})\nIt is no longer on the board.`, synced)
         }),
       )
     },
   })
 
   editor.add({
-    name: "pr_conversations",
+    name: "board_pr_conversations",
     options: { codemode: false },
     description: [
       "List the conversations on a pull request: review threads (with their ids, files and every comment), reviews and plain comments.",
-      "By default only unresolved threads are listed. Answer a thread with pr_reply, using the thread id shown here.",
+      "By default only unresolved threads are listed. Answer a thread with board_pr_reply, using the thread id shown here.",
     ].join(" "),
     input: {
       type: "object",
@@ -240,14 +240,14 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
   })
 
   editor.add({
-    name: "pr_reply",
+    name: "board_pr_reply",
     options: { codemode: false },
-    description: "Reply to a review thread on a pull request, optionally resolving it. Get the thread id from pr_conversations.",
+    description: "Reply to a review thread on a pull request, optionally resolving it. Get the thread id from board_pr_conversations.",
     input: {
       type: "object",
       properties: {
         url: urlProperty,
-        thread: { type: "string", description: "Review thread id from pr_conversations." },
+        thread: { type: "string", description: "Review thread id from board_pr_conversations." },
         body: { type: "string", description: "Reply text. Markdown allowed." },
         resolve: { type: "boolean", description: "Resolve the thread after replying. Default false." },
       },
@@ -256,9 +256,9 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     },
     execute: async (input, context) => {
       const args = input as { url: string; thread: string; body: string; resolve?: boolean }
-      // A reply in a thread cannot start a review: Claude reads comments on the PR, not replies. Ask with pr_comment.
+      // A reply in a thread cannot start a review: Claude reads comments on the PR, not replies. Ask with board_pr_comment.
       if (/(^|[^\w@/])@claude(?![\w-])/i.test(args.body))
-        throw new Error('Do not ask Claude for a review in a thread reply: Claude does not act on it. Answer the thread without "@claude", then ask for the review with pr_comment, starting the comment with "@claude review".')
+        throw new Error('Do not ask Claude for a review in a thread reply: Claude does not act on it. Answer the thread without "@claude", then ask for the review with board_pr_comment, starting the comment with "@claude review".')
       const reply = await replyToThread(forge, args.url, args.thread, args.body, args.resolve === true)
       const done = [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : [])]
       return text(

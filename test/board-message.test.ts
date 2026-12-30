@@ -5,11 +5,16 @@ import { wakeText } from "../src/questions.ts"
 const messageLabel = (message: string) => describeMessage(message).label
 
 const result = (name: string, status: string) =>
-  `# Queued Command Result\n\nYour run_queued command "${name}" (q1) has finished.\n\n\`\`\`sh\n# a comment\n\`\`\`\n\n## Status\n\n${status}\n\n## Command Output\n\n\`\`\`\n# Not a heading\n\`\`\`\n`
+  `# Queued Command Result\n\nYour board_run_queued command "${name}" (q1) has finished.\n\n\`\`\`sh\n# a comment\n\`\`\`\n\n## Status\n\n${status}\n\n## Command Output\n\n\`\`\`\n# Not a heading\n\`\`\`\n`
 
 test("says which command ended and how", () => {
   expect(messageLabel(result("Run the tests", "OK after 134s (queued 0s, peak 55 MB)"))).toBe("The board: Run the tests: OK after 134s")
   expect(messageLabel(result("Run the tests", "FAILED (exit 1) after 13s (queued 0s, peak 65 MB)"))).toBe("The board: Run the tests: FAILED (exit 1) after 13s")
+})
+
+test("reads a result that was written before the tools were renamed", () => {
+  const old = result("Run the tests", "OK after 1s (queued 0s)").replace("board_run_queued", "run_queued")
+  expect(messageLabel(old)).toBe("The board: Run the tests: OK after 1s")
 })
 
 test("names every part of a message that carries several", () => {

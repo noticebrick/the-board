@@ -79,7 +79,7 @@ describe("what an agent reads about its role", () => {
   })
 
   test("says that a role that starts agents may", () => {
-    expect(roleText({ ...given, starts: true })).toContain("agent_dispatch without asking")
+    expect(roleText({ ...given, starts: true })).toContain("board_agent_dispatch without asking")
   })
 })
 

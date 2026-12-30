@@ -43,7 +43,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
   const nameOf = (sessionID: string) => agentName({ names, sessionInfo }, sessionID)
 
   editor.add({
-    name: "task_update",
+    name: "board_task_update",
     options: { codemode: false },
     description: [
       "Create or update a task on this project's roadmap. The roadmap is a tree of the work in progress: a task can have",
@@ -84,13 +84,13 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
       )
       notify()
       const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
-      const long = task.title.length > 40 ? ` The title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
-      return text(`${created ? "Created" : "Updated"} task "${task.id}": now "${label}"${task.parent ? `, under "${task.parent}"` : ""}.${long}`)
+      const long = task.title.length > 40 ? `\nThe title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
+      return text(`${created ? "New task" : "Task"}: ${task.title}, ${label}${task.parent ? `, under "${task.parent}"` : ""}${long}`)
     },
   })
 
   editor.add({
-    name: "task_list",
+    name: "board_task_list",
     options: { codemode: false },
     description: [
       "Show the whole roadmap of this project: every task from every agent as a tree, with its status, its note, the PRs attached to it and the agent that owns it.",
@@ -122,16 +122,16 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
       const who = subagent
         ? `You are a subagent of ${me}. Tasks marked (you) are ${me}'s, and so is every task you add; the others belong to the agent named after the dot.`
         : `You are ${me}. Tasks marked (you) are yours; the others belong to the agent named after the dot.`
-      if (shown.length === 0) return text(`${who}\n\n${args.mine === true ? "You have no task on the roadmap yet." : "No active task."}`)
-      return text(`${who}\n\n${renderTree(shown, await store.list(), { owners, me: mine })}`)
+      if (shown.length === 0) return text(`Roadmap: ${args.mine === true ? "you have no task on it yet" : "no active task"}\n${who}`)
+      return text(`Roadmap: ${shown.length} task${shown.length === 1 ? "" : "s"}\n${who}\n\n${renderTree(shown, await store.list(), { owners, me: mine })}`)
     },
   })
 
   editor.add({
-    name: "task_remove",
+    name: "board_task_remove",
     options: { codemode: false },
     description:
-      "Remove a task from the roadmap. Agents must not call it unless the work itself changed (a task was created by mistake) or the user asked for it. Never use it for a finished task, or for one that was dropped or replaced: mark those completed or cancelled with task_update. A task can be removed when it has no subtasks, or when every subtask below it is completed or cancelled: those are removed with it. It fails while any other subtask is left, or while the task or a subtask still has a PR on the board.",
+      "Remove a task from the roadmap. Agents must not call it unless the work itself changed (a task was created by mistake) or the user asked for it. Never use it for a finished task, or for one that was dropped or replaced: mark those completed or cancelled with board_task_update. A task can be removed when it has no subtasks, or when every subtask below it is completed or cancelled: those are removed with it. It fails while any other subtask is left, or while the task or a subtask still has a PR on the board.",
     input: {
       type: "object",
       properties: { id: { type: "string", description: "Id of the task." } },
@@ -143,12 +143,12 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
       const family = new Set([id, ...(await tasks.descendants(id)).map((t) => t.id)])
       const attached = (await store.list()).filter((e) => family.has(e.task))
       if (attached.length)
-        throw new Error(`task "${id}" or one of its subtasks still has ${attached.length} PR${attached.length === 1 ? "" : "s"} on the board (${attached.map((e) => (e.pr ? `#${e.pr}` : e.url)).join(", ")}): a PR leaves the board when pr_status sees it merged or closed, so finish it first.`)
+        throw new Error(`task "${id}" or one of its subtasks still has ${attached.length} PR${attached.length === 1 ? "" : "s"} on the board (${attached.map((e) => (e.pr ? `#${e.pr}` : e.url)).join(", ")}): a PR leaves the board when board_pr_status sees it merged or closed, so finish it first.`)
       const removed = await tasks.remove(id)
       notify()
-      if (!removed) return text(`No task "${id}" on the roadmap.`)
+      if (!removed) return text(`Nothing removed: no task "${id}" on the roadmap.`)
       const sub = removed.removedSubtasks.length
-      return text(`Removed task "${removed.task.id}" from the roadmap${sub ? `, with its ${sub} completed subtask${sub === 1 ? "" : "s"}` : ""}.`)
+      return text(`Removed: ${removed.task.title}${sub ? `, with its ${sub} completed subtask${sub === 1 ? "" : "s"}` : ""}`)
     },
   })
 }

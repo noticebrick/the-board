@@ -39,7 +39,7 @@ export function describeMessage(message: string) {
   let failed = false
   for (const line of prose(message)) {
     const heading = /^# (.+)$/.exec(line)?.[1]?.trim()
-    const asked = /^Your (?:board_ask question|question|queued command|run_queued command) "(.+)" .*?(answered|dismissed|dropped|finished)/.exec(line)
+    const asked = /^Your (?:board_ask question|question|queued command|(?:board_)?run_queued command) "(.+)" .*?(answered|dismissed|dropped|finished)/.exec(line)
     if (heading) {
       parts.push(heading)
       command = undefined

@@ -34,9 +34,9 @@ export const BUILTIN_ROLES: readonly Omit<Role, "builtin" | "hidden">[] = [
       "- Weigh the options before you start: what is asked, what could go wrong, what is simplest. Put a choice that is the human's to them with board_ask.",
       "- Do yourself what is quicker done than explained: a small fix, a merge, a check, looking something up.",
       "- Read enough of the project to split the goal into tasks that one agent can finish and check on its own. Put them on the roadmap.",
-      "- Start a Worker for each with agent_dispatch and `role`. Its task must stand alone: the goal, the files or parts it concerns, what not to touch, and how the result is checked. Tasks that change the same files run one after another.",
+      "- Start a Worker for each with board_agent_dispatch and `role`. Its task must stand alone: the goal, the files or parts it concerns, what not to touch, and how the result is checked. Tasks that change the same files run one after another.",
       "- A task that builds on another worker's commits starts from them: pass that worker's folder as `directory`.",
-      "- When a worker reports, start a Reviewer for its work with `review` set to the worker's name. Send what the reviewer finds to that worker with agent_send, then start a new Reviewer for the result.",
+      "- When a worker reports, start a Reviewer for its work with `review` set to the worker's name. Send what the reviewer finds to that worker with board_agent_send, then start a new Reviewer for the result.",
       "- Keep an eye on all of it: which agent does what, what waits for what, and what no longer fits the goal. Merge the branches that passed when the human wants them merged, and check the result.",
       "- End your turn while others work: their reports wake you.",
       "- Finish with a reply to the human that says what was done, on which branches, how it was checked, and what is left.",
@@ -124,7 +124,7 @@ export const roleText = (role: AgentRole) =>
     `# Your role: ${role.name}`,
     role.instructions,
     ...copyText(role),
-    ...(role.starts ? ["With this role you may start agents with agent_dispatch without asking the human for each one."] : []),
+    ...(role.starts ? ["With this role you may start agents with board_agent_dispatch without asking the human for each one."] : []),
   ].join("\n\n")
 
 export class AgentRoleStore extends JsonStore<Record<string, AgentRole>> {

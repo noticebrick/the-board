@@ -14,7 +14,7 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
       "background there: the options are listed separately, and the human can ask you side questions before answering.",
       "Always give options, and mark exactly one of them `recommended: true`: the answer you would pick yourself.",
       "The human picks one option. Set `multiple: true` when several can be right at once (which of these to build, which files to include): then they can pick any number, and you may recommend more than one.",
-      "Also set the PR's state to waiting_human with pr_status.",
+      "Also set the PR's state to waiting_human with board_pr_status.",
       "After you call it, finish what you can without the answer and end your turn: when the human answers (or dismisses the question),",
       "the answer is sent to you as a new message, even after a server restart. Do not ask again and do not poll for it.",
     ].join(" "),
@@ -70,10 +70,10 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
       notify()
       if (subagent)
         return text(
-          `Asked the human: "${question.question}". You are a subagent, so the answer goes to the main agent${main ? `, ${main}` : ""}, not to you. Finish what you can without it, and say in your reply what depends on the answer.`,
+          `Asked: ${question.question}\nYou are a subagent, so the answer goes to the main agent${main ? `, ${main}` : ""}, not to you. Finish what you can without it, and say in your reply what depends on the answer.`,
         )
       return text(
-        `Asked the human: "${question.question}". Do not wait here: continue with anything that does not depend on the answer, then end your turn. The answer arrives as a new message when the human replies.`,
+        `Asked: ${question.question}\nDo not wait here: continue with anything that does not depend on the answer, then end your turn. The answer arrives as a new message when the human replies.`,
       )
     },
   })

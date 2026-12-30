@@ -25,11 +25,11 @@ applies at once, to every project, and wins over `opencode.jsonc`.
 | Option          | Default                                         | Meaning                                                                                               |
 | --------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `context`       | `true`                                          | Add the board rules ([`AGENTS.md`](../AGENTS.md)) to the system prompt. `false` leaves them out.      |
-| `reviewRequest` | `"@claude review this pull request."`           | Comment `pr_create` posts on a new PR. Use another text for another reviewer, or `false` to post none. Claude only reacts to a comment that starts with `@claude review`. |
+| `reviewRequest` | `"@claude review this pull request."`           | Comment `board_pr_create` posts on a new PR. Use another text for another reviewer, or `false` to post none. Claude only reacts to a comment that starts with `@claude review`. |
 | `web`           | `true`                                          | Serve the web board at `/api/board` on the OpenCode server's port.                                    |
 | `stuckMinutes`  | `15`                                            | How long an agent with a task that is working or verifying may be quiet before the board marks it as stuck. |
 | `maxAgents`     | `3`                                             | How many agents started by other agents or for goals may be at work at once in one project. |
-| `gitlabHosts`   | `[]`                                            | Hosts that are GitLab although the name does not say so, for example `["code.example.com"]`. `pr_create` opens a merge request with `glab` when the git remote is on one of them or its name contains `gitlab`, and a pull request with `gh` otherwise. Every other tool goes by the URL of the PR, so it needs no setting. |
+| `gitlabHosts`   | `[]`                                            | Hosts that are GitLab although the name does not say so, for example `["code.example.com"]`. `board_pr_create` opens a merge request with `glab` when the git remote is on one of them or its name contains `gitlab`, and a pull request with `gh` otherwise. Every other tool goes by the URL of the PR, so it needs no setting. |
 
 The review request starts the review cycle for reviewers that react to a mention, such as the Claude GitHub app. Without
 one, the watcher still reports every review and comment from anyone other than you, and every change of the review decision.
@@ -94,7 +94,7 @@ is near the most the queue allows. The agent rules tell agents to follow it. A c
 killed gets no advice, because it did not show what a whole run takes.
 
 The queue remembers what each command taught, by command line, folder and project, for a month (at most 300 commands). When an
-agent queues a command again with a different weight than the one it learned, the answer of `run_queued` carries a note with the
+agent queues a command again with a different weight than the one it learned, the answer of `board_run_queued` carries a note with the
 weight to use and why. A light command that was killed for going over its budget teaches `heavy`. The command is still queued
 with the weight the agent asked for: the note is advice. The peak is a once-a-second sample, so a very short spike
 can be missed: the advice keeps half again over the peak for that reason.
@@ -140,7 +140,7 @@ A project in `~/code/api` with `~/environments/api.nix` has its commands run as
 ## Two servers on one machine
 
 Servers that share a `logDir` share one queue, and only one of them runs it: the one that holds `queue.lock`. The
-other shows the same jobs on its board, but `run_queued` and `queue_cancel` fail there with a message that names the
+other shows the same jobs on its board, but `board_run_queued` and `board_queue_cancel` fail there with a message that names the
 owner. When the owner stops, the other takes the lock within a second, and runs the jobs and sends the results the
 owner left. A lock left by a crash is found by its pid and replaced. To give two servers separate queues, set a
 different `logDir` for each.
@@ -174,5 +174,5 @@ one, such as `example.com/gitea`.
 - **Plain http.** Type the host with `http://` and confirm. The token is then sent unencrypted.
 - **Environment variables.** `THE_BOARD_TOKEN_<HOST>` works for every platform, over https: `git.lan:3000` is
   `THE_BOARD_TOKEN_GIT_LAN_3000`.
-- **Gitea and Forgejo differences.** Forgejo has no API for resolving a review thread: `pr_reply` posts the reply and says the
+- **Gitea and Forgejo differences.** Forgejo has no API for resolving a review thread: `board_pr_reply` posts the reply and says the
   thread stays open. A reply there is a review comment on the same line. Logins are pasted as tokens; there is no `tea` import.
