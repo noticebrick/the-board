@@ -31,6 +31,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
   board also asks for a review (by default it mentions `@claude`).
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
+- **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
+  limits, model and git copy of the repository. See [Roles](#roles).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -122,6 +124,33 @@ started it. Selecting an agent lets you go to its session, send it a message or 
 Agents write to each other with `agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
 the same main agent by title. `agent_status` lists the subagents at work.
 
+### Roles
+
+A role is a name, instructions the agent reads with every request, whether it may start agents, a model (left out, it
+is the starter's own) and what it may do:
+
+| Access  | The agent                                                                                                | Built in    |
+| ------- | -------------------------------------------------------------------------------------------------------- | ----------- |
+| `full`  | Edits and runs commands in a git worktree of its own, on a new branch `board/<id>` from the last commit. | Worker      |
+| `check` | Runs commands in a throwaway copy of the work it checks. OpenCode's edit permission is denied.           | Reviewer    |
+| `plan`  | Reads, and runs `git status`, `log`, `diff` and `show`. Edits, other commands and `run_queued` are refused. | Coordinator |
+
+An agent starts another with a role through `agent_dispatch`, and names the agent whose work a Reviewer checks in
+`review`. A role that may start agents does so without the human asking for each one; an agent with another role starts
+none. Agents started by other agents are limited to `maxAgents` at work at once (3 by default), in the whole project.
+
+Copies are kept under `~/.local/share/opencode/the-board/copies/` (or under `XDG_DATA_HOME`). They hold what is
+committed: uncommitted changes and files git ignores, such as installed packages, are not in them. A folder that is not
+a git repository has no copies, and the agent works in the folder itself.
+
+The board removes a copy when its agent is archived, deleted, or has been at rest for a day with nothing left to wake it
+(no command, helper, message, open question or PR). A checker's copy goes with whatever is in it. A worker's copy and
+branch go only when everything is committed and its commits are on another branch too; a branch merged by squashing
+counts as unmerged and stays.
+
+Roles of your own are kept in `~/.local/share/opencode/the-board/roles.json`, so every project of the installation has
+them. A built-in role can be hidden.
+
 ### Usage
 
 The numbers are the totals OpenCode keeps for each session, so they include compaction and title requests. Reasoning tokens
@@ -207,7 +236,7 @@ a watcher's message instead of polling. Set `context: false` to leave them out a
 | `board_ask`                                                       | Ask the human a question with options; the answer arrives as a message. |
 | `run_queued`, `queue_status`, `queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
 | `agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
-| `agent_dispatch`                                                  | Start a new agent with a task, on the dispatcher's own model. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked. |
+| `agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |
 | `agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
 
 ## How it works
