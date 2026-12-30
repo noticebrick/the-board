@@ -6,6 +6,7 @@ import { PrWatchers, SnapshotStore } from "../src/pr-watchers.ts"
 import { reviewHandlers } from "../src/review-handlers.ts"
 import { TheBoard } from "../src/rpc.ts"
 import type { Entry } from "../src/store.ts"
+import { unpassed } from "../src/view/checks.ts"
 import { diffRuns, printable } from "../src/view/diff.ts"
 
 const GH = "https://github.com/acme/app/pull/12"
@@ -240,9 +241,37 @@ describe("an agent's commands", () => {
     ])
       expect(callsMerge(command)).toBe(true)
   })
-  test("reading the code is not", () => {
-    for (const command of ["grep -rn mergePr src/", "rg mergePr C:/Users/me/the-board/src", "curl http://x/api/rpc/the-board/list", "git log --grep merge"]) expect(callsMerge(command)).toBe(false)
+  test("the method and the address on different lines are refused, in either order", () => {
+    for (const command of [
+      `const m = "mergePr"\nawait fetch(base + "/api/rpc/the-board/" + m, { method: "POST" })`,
+      `URL=$BASE/api/rpc/the-board\ncurl -X POST "$URL/$METHOD"\n# METHOD=mergePr`,
+      `const board = client.rpc(TheBoard)\nawait board.mergePr({ url })`,
+    ])
+      expect(callsMerge(command)).toBe(true)
   })
+  test("reading the code is not", () => {
+    for (const command of [
+      "git grep mergePr",
+      "rg mergePr src/rpc.ts",
+      "grep -rn mergePr src/",
+      "rg mergePr C:/Users/me/the-board/src",
+      "cat src/rpc.ts src/review-rpc.ts src/review-handlers.ts src/forge/review.ts",
+      "Get-Content C:\\Users\\me\\the-board\\src\\rpc.ts | Select-String mergePr",
+      "curl http://x/api/rpc/the-board/list",
+      "git log --grep merge",
+    ])
+      expect(callsMerge(command)).toBe(false)
+  })
+})
+
+test("the merge confirmation counts the checks that have not passed", () => {
+  const checks = (...states: ("pass" | "fail" | "pending" | "approval")[]) => states.map((state, i) => ({ name: `c${i}`, state }))
+  expect(unpassed(checks())).toBeUndefined()
+  expect(unpassed(checks("pass", "pass"))).toBeUndefined()
+  expect(unpassed(checks("fail", "pass"))).toBe("1 check failed")
+  expect(unpassed(checks("fail", "fail"))).toBe("2 checks failed")
+  expect(unpassed(checks("pending", "fail", "pass", "pending"))).toBe("1 check failed, 2 pending")
+  expect(unpassed(checks("approval"))).toBe("1 check waiting for approval")
 })
 
 test("a diff is grouped by kind, without control characters", () => {

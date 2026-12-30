@@ -2,6 +2,8 @@
 import { TextAttributes } from "@opentui/core"
 import { createEffect, createSignal, For, Show } from "solid-js"
 import type { FileDiff, MergeMethod, Review, ReviewFile } from "../forge/review.js"
+import { errorText as message } from "../refusal.js"
+import { unpassed } from "./checks.js"
 import { diffRuns, printable, type LineKind } from "./diff.js"
 import { fitStart } from "./fit.js"
 import type { BoardHost } from "./host.js"
@@ -15,7 +17,6 @@ const DECISIONS: Record<string, string> = { APPROVED: "Approved", CHANGES_REQUES
 const CONFLICTS = { none: "No conflicts", conflicting: "Has conflicts", unknown: "Conflicts not checked yet" }
 const CHECKS = { pass: ["✓", "passed"], fail: ["✗", "failed"], pending: ["●", "pending"], approval: ["!", "waiting for approval"] } as const
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 
 /** The review window of a PR: its state, checks, changed files and diffs, and the merge. */
@@ -296,6 +297,9 @@ export function createReview(input: {
               ? `How to merge into ${printable(data()!.base)}`
               : `${method()?.label}: merge #${data()!.number} (${data()!.head.slice(0, 7)}) into ${printable(data()!.base)}?`}
           </text>
+          <Show when={view() === "confirm" && unpassed(data()!.checks)}>
+            <text wrapMode="word" fg={theme.warning} marginBottom={1}>{unpassed(data()!.checks)}</text>
+          </Show>
           <Show when={!merging()} fallback={<text fg={theme.text.muted}>Merging…</text>}>
             <For each={rows()}>
               {(row, index) => (
@@ -318,7 +322,7 @@ export function createReview(input: {
             const review = data()
             if (view() === "diff") return max
             if (!review) return 3
-            if (view() !== "files") return Math.min(max, rows().length + 3)
+            if (view() !== "files") return Math.min(max, rows().length + 3 + (view() === "confirm" && unpassed(review.checks) ? (narrow() ? 3 : 2) : 0))
             return Math.min(max, 6 + review.checks.length + review.files.length + (review.blocked ? (narrow() ? 3 : 1) : 0) + (review.omitted ? 1 : 0))
           }
           createEffect(() => {
