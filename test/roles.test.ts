@@ -53,6 +53,7 @@ describe("the role store", () => {
 describe("what a role may do", () => {
   test("is held to by the session's permission rules", () => {
     expect(permissionsFor("full")).toBeUndefined()
+    expect(permissionsFor("lead")).toBeUndefined()
     expect(permissionsFor("check")).toEqual([{ action: "edit", resource: "*", effect: "deny" }])
     // Not even a git command that reads: it can be made to run any program.
     expect(permissionsFor("plan")).toEqual([{ action: "edit", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }])

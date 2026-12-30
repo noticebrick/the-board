@@ -60,7 +60,8 @@ describe("planSteps", () => {
 
   test("does not offer a hidden role", () => {
     const hidden = roles.map((role) => (role.name === "Worker" ? { ...role, hidden: true } : role))
-    expect(() => planSteps([], [plan("a")], hidden)).toThrow("Roles: Coordinator, Reviewer.")
+    // Nor the Coordinator, which works in the project itself.
+    expect(() => planSteps([], [plan("a")], hidden)).toThrow("Roles: Reviewer.")
   })
 
   test("keeps the started steps of a running plan", () => {

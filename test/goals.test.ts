@@ -64,7 +64,7 @@ function world({ repository = true, maxAgents = 3 } = {}) {
     },
   }
   const sessions = new Map<string, Session>()
-  const prompts: { sessionID: string; text: string }[] = []
+  const prompts: { sessionID: string; text: string; description?: string }[] = []
   const interrupted: string[] = []
   const permissions = new Map<string, unknown>()
   let listeners: { types: string[]; push: (event: unknown) => void }[] = []
@@ -144,6 +144,13 @@ function world({ repository = true, maxAgents = 3 } = {}) {
           found.time.busy = found.time.updated = Date.now()
           delete found.time.idle
           prompts.push({ sessionID, text })
+        },
+        synthetic: async ({ sessionID, text, description }: { sessionID: string; text: string; description: string }) => {
+          const found = sessions.get(sessionID)
+          if (!found) throw notFound(sessionID)
+          found.time.busy = found.time.updated = Date.now()
+          delete found.time.idle
+          prompts.push({ sessionID, text, description })
         },
         context: async () => [],
         generate: async () => ({ text: "reply" }),
@@ -339,6 +346,8 @@ describe("a goal", () => {
     expect([goal.status, goal.steps.map((s) => s.state)]).toEqual(["awaiting_approval", ["waiting", "waiting", "waiting"]])
     await sleep(300)
     expect(w.sessions.size).toBe(1)
+    // Nothing changes before the plan is approved, so the coordinator of a goal only reads.
+    expect(w.permissions.get(coordinator)).toEqual([{ action: "edit", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }])
     expect((await board.board()).tasks).toEqual([])
 
     await board.rpc("approveGoal", { id })

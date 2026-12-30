@@ -110,6 +110,8 @@ try {
     const quiet = await signInQuietly()
     const signedIn = quiet ?? (await askForPassword())
     pagePassword = signedIn.password
+    // The form took the keyboard.
+    if (!quiet) terminal.focus()
   }
   const direct = query.get("server")
   const live = query.get("sample") ? null : (direct ?? location.origin)

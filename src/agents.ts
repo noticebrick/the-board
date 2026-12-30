@@ -12,6 +12,8 @@ export type AgentInfo = {
   helpers?: number
   /** The name of the role it was started with. */
   role?: string
+  /** True when the human only shows it as that role (see agent-labels.ts). */
+  shownAs?: true
   /** The name of the agent that started it. */
   startedBy?: string
   /** When the agent last did something: now while it is busy, null when the session does not say. */
@@ -94,6 +96,8 @@ export function buildAgents(input: {
   helpers?: Record<string, number>
   /** Role names per session. */
   roles?: Record<string, string>
+  /** The roles the human shows agents as. One the agent was started with goes first. */
+  labels?: Record<string, string>
   /** Which session started which, by the started one. */
   startedBy?: Record<string, string>
   now: number
@@ -119,11 +123,12 @@ export function buildAgents(input: {
       .filter((e) => e.sessionID === sessionID)
       .toSorted((a, b) => b.updatedAt - a.updatedAt)
       .map((e) => ({ url: e.url, pr: e.pr, title: e.title, state: e.state as string }))
-    const role = input.roles?.[sessionID]
+    const given = input.roles?.[sessionID]
+    const role = given ?? input.labels?.[sessionID]
     const startedBy = starterName(input.names, input.startedBy?.[sessionID])
     const recent = lastActive !== null && input.now - lastActive < RECENT_MS
     if (!atWork && !recent && tasks.length === 0 && prs.length === 0) continue
-    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs })
+    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(role && !given ? { shownAs: true as const } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs })
   }
   return agents.toSorted(
     (a, b) => Number(isActive(b)) - Number(isActive(a)) || Number(b.busy) - Number(a.busy) || (b.lastActive ?? 0) - (a.lastActive ?? 0) || a.name.localeCompare(b.name),

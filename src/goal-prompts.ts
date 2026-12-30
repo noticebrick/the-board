@@ -59,6 +59,8 @@ const PART: Record<"worker" | "reviewer", string> = {
 export const goalRole = (role: Role, part: GoalPart, kind?: GoalKind): Role => ({
   ...role,
   starts: false,
+  // It only plans, so that nothing changes before the human has approved the plan.
+  ...(part === "coordinator" ? { access: "plan" as const } : {}),
   // The roles of a bug hunt say all there is to their part.
   instructions: part === "coordinator" ? (kind ? COORDINATORS[kind] : COORDINATOR) : role.id.startsWith("goal:") ? role.instructions : `${role.instructions}\n\n${PART[part]}`,
 })

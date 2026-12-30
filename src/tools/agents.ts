@@ -63,7 +63,7 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
   const { directory, role, goal } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
-  const made = !input.copy && role && role.access !== "plan" ? await createCopy({ directory, name: id, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
+  const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
   let sessionID: string | undefined
   try {
     const missing = made !== undefined && (await isDirty(directory))
@@ -209,7 +209,7 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       return []
     }
   }
-  const does = { full: "edits, in its own copy", check: "runs checks and edits nothing", plan: "reads and plans" }
+  const does = { lead: "leads, and may do anything in the project itself", full: "edits, in its own copy", check: "runs checks and edits nothing", plan: "reads and plans" }
 
   editor.add({
     name: "agent_dispatch",
@@ -247,8 +247,10 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const role = args.role?.trim() ? findRole(roles.list(), args.role) : undefined
       const review = args.review?.trim() ? await reviewOf(args.review, role, args.directory) : undefined
       const session = await sessionInfo(context.sessionID)
-      // An agent without a role has no limits, so one that has them itself cannot start it.
-      if (!role && (mine || deniesShell(session?.permissions))) throw new Error(`Pass \`role\`. Roles: ${known().map(({ name }) => name).join(", ")}.`)
+      // One without a role, or with one that leads, has no limits, so an agent that has them itself cannot start it.
+      const limited = (!!mine && mine.access !== "lead") || deniesShell(session?.permissions)
+      if (role?.access === "lead" && limited) throw new Error(`You have limits that ${role.name} does not have, so you cannot start one.`)
+      if (!role && limited) throw new Error(`Pass \`role\`. Roles: ${known().map(({ name }) => name).join(", ")}.`)
       const directory = review?.directory ?? (args.directory?.trim() || session?.directory || ctx.location.directory)
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       requireFolder(directory)
@@ -266,7 +268,7 @@ export function registerDispatchTool(editor: Editor, services: Services) {
         const where = copy ? `${started.directory}${copy.branch ? ` on the branch ${copy.branch}` : ""}` : started.directory
         const notes = [
           ...(started.missing ? [`${review ? `${review.name}'s folder` : "The folder"} has changes that are not committed: they are not in the copy.`] : []),
-          ...(role && role.access !== "plan" && !copy
+          ...(role && (role.access === "full" || role.access === "check") && !copy
             ? [role.access === "full" ? "There is no git commit to copy, so it works in the folder itself: do not let two agents edit there at once." : "There is no git commit to copy, so it checks the folder itself."]
             : []),
         ]

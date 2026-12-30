@@ -12,7 +12,7 @@ const TEMPLATE_DIALOG = "template"
 const ROLE_DIALOG = "role"
 const SAME_MODEL = "Same as whoever starts it"
 /** What a role may do to the project, in the order they are offered. */
-export const ACCESS_WORDS: Record<Access, string> = { full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" }
+export const ACCESS_WORDS: Record<Access, string> = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" }
 type RoleDraft = { id?: string; access: Access; starts: boolean; model?: Role["model"] }
 /** A page that was not drawn for this long was closed, and is read again when it comes back. */
 const AWAY_MS = 10_000

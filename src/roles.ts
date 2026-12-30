@@ -5,8 +5,9 @@ import { JsonStore } from "./json-store.js"
 /**
  * What an agent with a role may do to the project. `full` works in a copy of the repository of its own. `check` runs commands in a
  * throwaway copy of someone's work and edits nothing. `plan` reads, and leaves the work to others.
+ * `lead` has no limits and works in the project itself.
  */
-export const ACCESS = ["full", "check", "plan"] as const
+export const ACCESS = ["lead", "full", "check", "plan"] as const
 export type Access = (typeof ACCESS)[number]
 
 export type Role = {
@@ -26,14 +27,17 @@ export const BUILTIN_ROLES: readonly Omit<Role, "builtin" | "hidden">[] = [
   {
     id: "builtin:coordinator",
     name: "Coordinator",
-    access: "plan",
+    access: "lead",
     starts: true,
     instructions: [
-      "You lead the work and leave doing it to the agents you start.",
+      "You lead the work. You may do anything in the project yourself, and you prefer to have it done by the agents you start: that keeps your attention on the whole.",
+      "- Weigh the options before you start: what is asked, what could go wrong, what is simplest. Put a choice that is the human's to them with board_ask.",
+      "- Do yourself what is quicker done than explained: a small fix, a merge, a check, looking something up.",
       "- Read enough of the project to split the goal into tasks that one agent can finish and check on its own. Put them on the roadmap.",
       "- Start a Worker for each with agent_dispatch and `role`. Its task must stand alone: the goal, the files or parts it concerns, what not to touch, and how the result is checked. Tasks that change the same files run one after another.",
       "- A task that builds on another worker's commits starts from them: pass that worker's folder as `directory`.",
       "- When a worker reports, start a Reviewer for its work with `review` set to the worker's name. Send what the reviewer finds to that worker with agent_send, then start a new Reviewer for the result.",
+      "- Keep an eye on all of it: which agent does what, what waits for what, and what no longer fits the goal. Merge the branches that passed when the human wants them merged, and check the result.",
       "- End your turn while others work: their reports wake you.",
       "- Finish with a reply to the human that says what was done, on which branches, how it was checked, and what is left.",
     ].join("\n"),
@@ -72,7 +76,7 @@ const NO_SHELL: PermissionRule = { action: "shell", resource: "*", effect: "deny
 
 /** The rules OpenCode holds the role's session to, and every subagent of it. */
 export function permissionsFor(access: Access): PermissionRule[] | undefined {
-  if (access === "full") return undefined
+  if (access === "full" || access === "lead") return undefined
   if (access === "check") return [NO_EDIT]
   // No command is let through, not even one that reads: `git diff` runs whatever program GIT_EXTERNAL_DIFF names, and an export
   // before it is not checked against the rules.

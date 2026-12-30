@@ -46,7 +46,7 @@ function world(id?: string) {
     set: async (key: string, value: unknown) => void data.set(key, JSON.stringify(value)),
   }
   const sessions = new Map<string, Session>()
-  const prompts: { sessionID: string; text: string }[] = []
+  const prompts: { sessionID: string; text: string; description?: string }[] = []
   const generated: string[] = []
   const projects = new Map<string, string>()
   /** What each session.create was given. */
@@ -135,6 +135,10 @@ function world(id?: string) {
         prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => {
           if (!sessions.has(sessionID)) throw notFound(sessionID)
           prompts.push({ sessionID, text })
+        },
+        synthetic: async ({ sessionID, text, description }: { sessionID: string; text: string; description: string }) => {
+          if (!sessions.has(sessionID)) throw notFound(sessionID)
+          prompts.push({ sessionID, text, description })
         },
         context: async () => [],
         generate: async ({ prompt }: { prompt: string }) => {
@@ -390,6 +394,15 @@ describe("an agent with a role", () => {
     const agent = (await board.rpc("list")).agents.find((a: { sessionID: string }) => a.sessionID === worker.sessionID)
     expect(agent).toMatchObject({ role: "Worker", startedBy: w.sessions.get(boss)!.title })
     expect(w.sessions.get(worker.sessionID)!.title).toBe(`■ ${worker.name}`)
+    await expect(board.rpc("labelAgent", { sessionID: worker.sessionID, role: "Coordinator" })).rejects.toThrow("was started as Worker")
+    const plain = w.sessions.get(boss)!.title!
+    const shown = async () => (await board.rpc("list")).agents.find((a: any) => a.sessionID === boss)
+    await board.rpc("labelAgent", { sessionID: boss, role: "Coordinator" })
+    expect(w.sessions.get(boss)!.title).toBe(`◆ ${plain}`)
+    expect(await shown()).toMatchObject({ name: plain, role: "Coordinator", shownAs: true })
+    await board.rpc("labelAgent", { sessionID: boss })
+    expect(w.sessions.get(boss)!.title).toBe(plain)
+    expect((await shown()).role).toBeUndefined()
     expect(await board.call("agent_status", boss, { agent: worker.name })).toContain(`${worker.name}, Worker: `)
   })
 
@@ -426,7 +439,7 @@ describe("an agent with a role", () => {
     await expect(start(boss, { review: worker.name })).rejects.toThrow("a role that checks")
     await expect(start(boss, { role: "Reviewer", review: worker.name, directory: worker.directory })).rejects.toThrow("not both")
     await expect(start(boss, { role: "Reviewer", review: "Nobody" })).rejects.toThrow("No agent named")
-    await expect(start(boss, { role: "Painter" })).rejects.toThrow("Roles: Coordinator, Worker, Reviewer.")
+    await expect(start(boss, { role: "Painter" })).rejects.toThrow("Roles: Coordinator, Worker, Reviewer")
     rmSync(worker.directory, { recursive: true, force: true })
     await expect(start(boss, { role: "Reviewer", review: worker.name })).rejects.toThrow("has been removed")
     await expect(board.call("agent_send", boss, { to: worker.name, message: "hello" })).rejects.toThrow("has been removed")
@@ -434,20 +447,26 @@ describe("an agent with a role", () => {
 
   test("that leads starts agents without the rate limit, runs no commands, and others start none", async () => {
     const { w, board, boss, start } = await project()
-    const lead = await start(boss, { role: "Coordinator" })
+    const free = await start(boss, { role: "Coordinator" })
+    expect([free.directory, free.permissions]).toEqual([w.root, undefined])
+    await board.call("run_queued", free.sessionID, { command: "true", description: "Test", weight: "light" })
+    w.sessions.delete(free.sessionID)
+    await board.rpc("saveRole", { name: `Planner ${w.projectID}`, instructions: "Plan.", access: "plan", starts: true })
+    const lead = await start(boss, { role: `Planner ${w.projectID}` })
     expect(lead.directory).toBe(w.root)
     expect(lead.permissions).toContainEqual({ action: "shell", resource: "*", effect: "deny" })
     await until(() => w.to(lead.sessionID).length > 0)
     expect(w.to(lead.sessionID)[0]).not.toContain("Do not start other agents")
     await sleep(50)
     const run = { command: "true", description: "Test", weight: "light" }
-    await expect(board.call("run_queued", lead.sessionID, run)).rejects.toThrow("As Coordinator you do not run commands")
+    await expect(board.call("run_queued", lead.sessionID, run)).rejects.toThrow("you do not run commands")
     const sub = w.session("sub", { parentID: lead.sessionID, title: "Read" })
-    await expect(board.call("run_queued", sub, run)).rejects.toThrow("As Coordinator")
+    await expect(board.call("run_queued", sub, run)).rejects.toThrow("As Planner")
     // A session it made itself is no subagent, but has its rules.
     const own = w.session("own", { permissions: lead.permissions })
     await expect(board.call("run_queued", own, run)).rejects.toThrow("may not run commands")
     for (const limited of [lead.sessionID, own]) await expect(board.call("agent_dispatch", limited, { task: "Edit it here" })).rejects.toThrow("Pass `role`. Roles: Coordinator, Worker, Reviewer")
+    await expect(board.call("agent_dispatch", lead.sessionID, { task: "Edit it here", role: "Coordinator" })).rejects.toThrow("so you cannot start one")
     await expect(board.call("agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
 
     for (let i = 0; i < 5; i++) {
@@ -659,6 +678,8 @@ describe("comments on an agent's changes", () => {
     expect((await board.rpc("agentDiff", { sessionID, path: "src/new.txt" })).patches[0]).toContain("+new")
     await board.rpc("commentAgent", { sessionID, comments: [...comments, { file: "src/new.txt", text: "Remove it." }] })
     expect(w.to(sessionID)).toHaveLength(1)
+    // The human wrote these, so they stand in the chat as theirs.
+    expect(w.prompts.at(-1)!.description).toBeUndefined()
     expect(w.to(sessionID)[0]).toContain("## src/a.txt, line 1\n\n    new\n\nName it.\n\n## src/new.txt\n\nRemove it.")
   })
 

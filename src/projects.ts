@@ -5,6 +5,7 @@ import { globalState, type Storage } from "./json-store.js"
 import { NameStore } from "./names.js"
 import { QuestionStore } from "./questions.js"
 import { stuckFlags } from "./recorder.js"
+import { AgentLabelStore } from "./agent-labels.js"
 import { AgentRoleStore } from "./roles.js"
 import type { Stuck } from "./stuck.js"
 import { BoardStore } from "./store.js"
@@ -134,12 +135,13 @@ type Want = Pick<ProjectAgent, "note" | "since" | "question" | "goal">
 async function readProject(sources: ProjectSources, id: string, listed: Session[], recorded: string | undefined): Promise<Omit<ProjectBoard, "name"> | undefined> {
   const { storage, now } = sources
   const names = await new NameStore(storage, `names/${id}`).all()
-  const [tasks, entries, asked, goals, roles] = await Promise.all([
+  const [tasks, entries, asked, goals, roles, labels] = await Promise.all([
     new TaskStore(storage, `tasks/${id}`).list(),
     new BoardStore(storage, `board/${id}`).list(),
     new QuestionStore(storage, `questions/${id}`).list(),
     goalsOf(storage, id),
     new AgentRoleStore(storage, `agent-roles/${id}`).all(),
+    new AgentLabelStore(storage, `agent-labels/${id}`).all(),
   ])
   const running = runningJobs(sources.jobs(id))
   const open = asked.filter((question) => question.status === "pending")
@@ -211,7 +213,7 @@ async function readProject(sources: ProjectSources, id: string, listed: Session[
     const state: AgentState = wanted ? "waiting" : stuck ? "stuck" : atWork ? "working" : "resting"
     if (state !== "resting" || agent?.tasks.length || agent?.prs.length || now - (agent?.lastActive ?? 0) < HOUR) goingOn = true
     const work = workOf(agent)
-    const role = roles[sessionID]?.name
+    const role = roles[sessionID]?.name ?? labels[sessionID]
     const directory = sessions.get(sessionID)?.location?.directory
     return {
       sessionID,

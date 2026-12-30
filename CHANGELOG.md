@@ -17,6 +17,9 @@ First public release.
   branch, a Reviewer in a throwaway copy of the work it checks, and the board removes copies that are done with, keeping anything
   uncommitted or unmerged. At most `maxAgents` agents started by agents (3 by default) are at work at once.
   A symbol before an agent's name shows its role, on the board and in the list of sessions.
+  **Show as** in an agent's menu gives one to an agent without a role.
+- What the board tells an agent, such as the result of a command or another agent's message, no longer stands in the chat as if you
+  had sent it.
 - **View changes** in an agent's menu on the desktop panel shows what it changed, file by file, before there is a pull request.
   Comments on its lines are collected and sent to the agent as one message.
 - A message from the panel to an agent whose copy of the repository has been removed is refused.

@@ -41,6 +41,20 @@ describe("agents in the panel", () => {
     expect(called("stopAgent")).toEqual([{ sessionID: "ses_cleo" }])
   })
 
+  test("shows an agent as a role, but not one that was started with its own", async () => {
+    const { host, called } = await open({ agents: [agent()] }, "agents")
+    host.server.outputs.roles = { roles: [{ id: "builtin:coordinator", name: "Coordinator", access: "plan", hidden: false }] }
+    host.reply.menu = "label"
+    host.reply.select = "builtin:coordinator"
+    byKey(host.draw(), "agent-row:ses_cleo")!.props.onPress()
+    await host.pass(100)
+    expect(called("labelAgent")).toEqual([{ sessionID: "ses_cleo", role: "builtin:coordinator" }])
+    host.reply.select = ""
+    byKey(host.draw(), "agent-row:ses_cleo")!.props.onPress()
+    await host.pass(100)
+    expect(called("labelAgent").at(-1)).toEqual({ sessionID: "ses_cleo" })
+  })
+
   test("a dismissed message is not sent", async () => {
     const { host, called, dialog } = await open({ agents: [agent()] }, "agents")
     host.reply.menu = "message"

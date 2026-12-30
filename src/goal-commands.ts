@@ -509,7 +509,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       }
       const given = input.role?.trim()
       if (step.theory && given && given.toLowerCase() !== INVESTIGATOR.name.toLowerCase()) throw new Error("A theory is checked by an Investigator.")
-      const other = given && !step.theory ? findRole(roles.list(), given) : undefined
+      const other = given && !step.theory ? findRole(roles.list().filter((role) => role.access !== "lead"), given) : undefined
       if (step.files && other && other.access !== "full") throw new Error(`Step "${step.id}" is a part, so it takes a role that edits: ${other.name} does not.`)
       const role = other?.name
       const brief = input.brief?.trim() ? words("brief", input.brief, MAX_BRIEF_CHARS) : undefined

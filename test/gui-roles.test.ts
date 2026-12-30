@@ -116,7 +116,7 @@ describe("roles in the settings", () => {
   test("lists them with what they may do", async () => {
     const { draw } = await settings()
     const node = draw()
-    expect(byKey(node, "row:builtin:coordinator")!.props.description).toBe("Reads and plans · May start agents")
+    expect(byKey(node, "row:builtin:coordinator")!.props.description).toBe("Works in the project itself · May start agents")
     expect(byKey(node, "row:builtin:reviewer")!.props.description).toBe("Runs checks, edits nothing")
     expect(byKey(node, "row:r1")!.props.description).toBe("Edits in its own copy · Small · high")
   })

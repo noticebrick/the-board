@@ -106,7 +106,8 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
  */
 export function planSteps(current: GoalStep[], plan: PlanStep[], roles: Role[]): GoalStep[] {
   if (!plan.length) throw new Error("The plan has no steps.")
-  const usable = roles.filter((role) => !role.hidden)
+  // One that leads works in the project itself, and a step has a copy of its own.
+  const usable = roles.filter((role) => !role.hidden && role.access !== "lead")
   const started = current.filter(isStarted)
   const listed = new Set<string>()
   const planned: GoalStep[] = plan.map((input) => {

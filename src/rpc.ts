@@ -207,6 +207,7 @@ const agent = {
     running: { type: "number" },
     helpers: { type: "number" },
     role: { type: "string" },
+    shownAs: { const: true },
     startedBy: { type: "string" },
     lastActive: { type: ["number", "null"] },
     tasks: {
@@ -715,6 +716,11 @@ export const TheBoard = Rpc.define({
     // What the human does to an agent from the board. They reach only this project's agents.
     messageAgent: {
       input: { type: "object", properties: { sessionID: { type: "string" }, text: { type: "string" } }, required: ["sessionID", "text"], additionalProperties: false },
+      output: none,
+    },
+    // Without `role` the agent is shown without one again.
+    labelAgent: {
+      input: { type: "object", properties: { sessionID: { type: "string" }, role: { type: "string" } }, required: ["sessionID"], additionalProperties: false },
       output: none,
     },
     stopAgent: {

@@ -52,6 +52,8 @@ import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/pr
 import { isAbsolute } from "node:path"
 import { startFolder } from "./copies.js"
 import { markedName } from "./role-marks.js"
+import { AgentLabelStore } from "./agent-labels.js"
+import { messageLabel } from "./board-message.js"
 import { endCut } from "./server-start.js"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
@@ -94,6 +96,8 @@ export default Plugin.define({
     const dispatches = new DispatchStore(ctx.storage, `dispatches/${projectID}`)
     const agentRoles = new AgentRoleStore(ctx.storage, `agent-roles/${projectID}`)
     await agentRoles.all()
+    const agentLabels = new AgentLabelStore(ctx.storage, `agent-labels/${projectID}`)
+    const roleShown = async (sessionID: string) => (await agentRoles.get(sessionID))?.name ?? (await agentLabels.all())[sessionID]
     const roles = roleStore()
     void rememberFolder(ctx.storage, projectID, ctx.location.project.canonical).catch(() => undefined)
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
@@ -138,7 +142,7 @@ export default Plugin.define({
         }),
       )
       const given = Object.fromEntries(Object.entries(await agentRoles.all()).map(([id, role]) => [id, role.name]))
-      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, roles: given, startedBy: await dispatches.all(), now: Date.now() })
+      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, roles: given, labels: await agentLabels.all(), startedBy: await dispatches.all(), now: Date.now() })
     }
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
@@ -332,6 +336,16 @@ export default Plugin.define({
         if (action === "idle") await restart.whenIdle()
         else if (action === "now") await restart.restartNow()
         else restart.cancel()
+        notify()
+        return {}
+      },
+      labelAgent: async (input) => {
+        const { sessionID, role } = input as { sessionID: string; role?: string }
+        const name = await agentOf(sessionID)
+        const given = await agentRoles.get(sessionID)
+        if (given) throw new Error(`${name} was started as ${given.name}.`)
+        await agentLabels.set(sessionID, role ? findRole(roles.list(), role).name : undefined, await names.all())
+        await ctx.session.update({ sessionID, title: markedName(name, await roleShown(sessionID)) })
         notify()
         return {}
       },
@@ -565,13 +579,16 @@ export default Plugin.define({
         if (!turnEnded(time) || tracker.clear(sessionID) === 0) throw new Error("the session is still in a tool call")
       }
       const reminder = await reminders(sessionID).catch(() => ({ text: undefined, mark: () => {} }))
-      await ctx.session.prompt({
+      const news = {
         sessionID,
         text: reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message,
         metadata: { source: "the-board", kind: "wake" },
-        delivery: "steer",
+        delivery: "steer" as const,
         resume: true,
-      })
+      }
+      // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
+      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: messageLabel(message) })
+      else await ctx.session.prompt(news)
       reminder.mark()
     })
 
@@ -727,7 +744,7 @@ export default Plugin.define({
         return !notFound(error)
       }
     }
-    const titleOf = async (sessionID: string) => markedName(await names.assign(sessionID, sessionExists), (await agentRoles.get(sessionID))?.name)
+    const titleOf = async (sessionID: string) => markedName(await names.assign(sessionID, sessionExists), await roleShown(sessionID))
     const named = new Set<string>()
     const naming = await ctx.session
       .hook("context", (event) => {

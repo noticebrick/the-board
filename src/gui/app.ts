@@ -1,3 +1,4 @@
+import { markedName } from "../role-marks.js"
 import type { ActivityItem } from "../activity.js"
 import type { ProjectAgent, ProjectBoard } from "../projects.js"
 import type { Question } from "../questions.js"
@@ -387,6 +388,16 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     closed: back,
   })
 
+  /** Puts a role's symbol and name on an agent that was started without one. */
+  const label = async (feed: Feed, agent: AgentInfo) => {
+    const roles = await feed.run<{ roles: Role[] }>("roles", {}).then((result) => result.roles.filter((role) => !role.hidden)).catch(() => [])
+    const options = [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: markedName(role.name, role.name) }))]
+    const picked = await answered(Dialog.SelectAsync({ title: `Show ${agent.name} as`, options }))
+    if (typeof picked !== "string") return
+    const role = roles.find((item) => item.id === picked)
+    await act(feed, "labelAgent", { sessionID: agent.sessionID, ...(role ? { role: role.id } : {}) }, `${markedName(agent.name, role?.name)} is shown ${role ? `as ${role.name}` : "without a role"}`, "Could not change how the agent is shown")
+  }
+
   const agentMenu = async (feed: Feed, agent: AgentInfo, place: MenuPlace) => {
     const choice = await menus.open(place, {
       minWidth: 200,
@@ -394,12 +405,14 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         { id: "session", title: "Go to session", icon: "speech-bubble" },
         { id: "message", title: "Send message", icon: "pencil-line" },
         { id: "changes", title: "View changes", icon: "review" },
+        ...(!agent.role || agent.shownAs ? [{ id: "label", title: "Show as", icon: "brain" as const }] : []),
         { kind: "separator" as const },
         { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy },
       ],
     })
     if (choice === "session") openSession(feed, agent.sessionID, agent.name)
     else if (choice === "changes") changes(feed, agent)
+    else if (choice === "label") await label(feed, agent)
     else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
     else if (choice === "message") {
       const text = await compose({
@@ -425,7 +438,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     const choice: Choice = {
       label: "Role",
       value: "",
-      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))],
+      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" || role.access === "lead" ? undefined : copied }))],
     }
     return { folder, choice }
   }

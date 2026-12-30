@@ -140,14 +140,15 @@ is the starter's own) and what it may do:
 
 | Access  | The agent                                                                                                | Built in    |
 | ------- | -------------------------------------------------------------------------------------------------------- | ----------- |
+| `lead`  | Has no limits and works in the project itself. The Coordinator prefers to have agents do the work.         | Coordinator |
 | `full`  | Edits and runs commands in a git worktree of its own, on a new branch `board/<id>` from the last commit. | Worker      |
 | `check` | Runs commands in a throwaway copy of the work it checks. OpenCode's edit permission is denied.           | Reviewer    |
-| `plan`  | Reads files and searches them. Edits, shell commands and `run_queued` are refused.                       | Coordinator |
+| `plan`  | Reads files and searches them. Edits, shell commands and `run_queued` are refused.                       |             |
 
 An agent starts another with a role through `agent_dispatch`, and names the agent whose work a Reviewer checks in
 `review`. A role that may start agents does so without the human asking for each one; an agent with another role starts
 none. Agents started by other agents, and the agents the board starts for goals, share `maxAgents` places (3 by default)
-in the whole project.
+in the whole project. The Coordinator of a [goal](#goals) has `plan` access, so that nothing changes before you approve its plan.
 
 Copies are kept under `~/.local/share/opencode/the-board/copies/` (or under `XDG_DATA_HOME`). They hold what is
 committed: uncommitted changes and files git ignores, such as installed packages, are not in them. A folder that is not
@@ -289,6 +290,8 @@ also opens that project's board on it.
 
 A symbol before an agent's name shows its role, here and in the list of sessions: `◆` Coordinator, `■` Worker, `◎` Reviewer,
 `△` Investigator, `✕` Challenger and `○` a role of your own.
+**Show as** in an agent's menu gives the symbol to an agent you started without a role. It changes how the agent is shown, not what
+it may do.
 
 The **Board** page in Settings adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
