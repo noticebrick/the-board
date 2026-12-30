@@ -4,6 +4,8 @@
 
 First public release.
 
+- The web board can notify you about new questions with browser notifications. Turn them on in the Questions tab (`b`): one
+  notification per question, however many tabs are open, and clicking it opens the question.
 - Task statuses have a color per kind: orange waits for you, red is blocked, blue is being worked on, green is
   completed, and grey is not moving (pending, on hold, cancelled).
 - A new Activity tab (`5`) lists what every agent did, newest first: tasks, PRs, commands, questions, and agents that started,

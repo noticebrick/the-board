@@ -43,7 +43,7 @@ anything it imports. The TUI part (`src/tui.tsx`, `src/tui-host.tsx` and the sha
 | `src/rpc.ts`            | Typed contract between the server part and the UIs.                                   |
 | `AGENTS.md`             | The rules given to agents. It is read at startup and added to the system prompt.      |
 | `vendor/opentui/`      | The OpenTUI wasm fork that builds the web board. See [VENDORED.md](VENDORED.md).      |
-| `web/`                 | The built web board (`bundle.js`, `opentui.wasm`) and its font (`fonts/`, OFL).            |
+| `web/`                 | The built web board (`bundle.js`, `opentui.wasm`), its font (`fonts/`, OFL) and the notification worker (`sw.js`, written by hand). |
 | `test/`                 | Tests (`bun test`).                                                                   |
 
 ## Guidelines

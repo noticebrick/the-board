@@ -20,6 +20,7 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "board-route-"))
   await writeFile(join(dir, "bundle.js"), "console.log('board')")
   await writeFile(join(dir, "opentui.wasm"), Buffer.from([0, 0x61, 0x73, 0x6d]))
+  await writeFile(join(dir, "sw.js"), "self.addEventListener('notificationclick', () => {})")
   await mkdir(join(dir, "fonts"))
   await writeFile(join(dir, "fonts", "commit-mono-400.woff2"), Buffer.from("wOF2-regular"))
   await writeFile(join(dir, "fonts", "commit-mono-700.woff2"), Buffer.from("wOF2-bold"))
@@ -75,6 +76,16 @@ describe("board route on the server's own listener", () => {
       expect((await get(`/api/board/fonts/${name}`, { headers: { "if-none-match": etag } })).status).toBe(304)
     }
     for (const path of ["/api/board/fonts/other.woff2", "/api/board/fonts/"]) expect([404, 401]).toContain((await get(path)).status)
+  })
+
+  test("the notification worker is served under the board's path without a sign-in, and claims no more than that path", async () => {
+    const response = await get("/api/board/sw.js")
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toContain("text/javascript")
+    expect(response.headers.get("service-worker-allowed")).toBeNull()
+    const worker = await Bun.file(new URL("../web/sw.js", import.meta.url)).text()
+    expect(worker).not.toMatch(/addEventListener\(["']fetch/)
+    expect(worker).not.toContain("clients.claim")
   })
 
   test("a path that climbs out of fonts/ is not served from it, even sent raw", async () => {

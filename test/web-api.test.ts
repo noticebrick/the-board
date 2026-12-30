@@ -46,6 +46,13 @@ describe("createHttpApi", () => {
     expect(server.calls.map((call) => call.url.split("/").pop())).toEqual(["sync", "list", "list"])
   })
 
+  test("reads only the questions for the notifications, and says of which project", async () => {
+    const server = fakeServer(() => Response.json({ output: { changed: { questions: { hash: "h", data: [{ id: "q1" }] } } } }))
+    const api = createHttpApi(options(server.fetcher))
+    expect(await api.questions()).toEqual({ directory: "/work/app", questions: [{ id: "q1" }] } as any)
+    expect(server.calls[0]!.body).toEqual({ input: { have: {}, want: ["questions"] } })
+  })
+
   test("sends each action's input under input", async () => {
     const server = fakeServer(() => Response.json({ output: {} }))
     const api = createHttpApi(options(server.fetcher))

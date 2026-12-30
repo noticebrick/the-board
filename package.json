@@ -19,6 +19,7 @@
     "src",
     "gui",
     "web/bundle.js",
+    "web/sw.js",
     "web/opentui.wasm",
     "web/fonts",
     "AGENTS.md",

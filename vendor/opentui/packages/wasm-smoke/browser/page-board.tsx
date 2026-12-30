@@ -12,6 +12,8 @@ import { createGhosttyStreams } from "./ghostty-streams.ts"
 import { forwardMouse } from "./ghostty-mouse.ts"
 import { createStubApi } from "./board-stub.ts"
 import { createHttpApi } from "../../../../../src/web/api.ts"
+import { createNotifier, questionFromHash } from "../../../../../src/web/notify.ts"
+import { browserNotifyEnv } from "./board-notify.ts"
 import { sessionUrl } from "../../../../../src/web/session-url.ts"
 import { askForPassword, signInQuietly } from "./board-signin.ts"
 
@@ -146,7 +148,25 @@ try {
     grid?.render((terminal as any).wasmTerm, true, (terminal as any).viewportY ?? 0, terminal as any, 1)
     renderer.requestRender()
   })
+  // Notifications for new questions. A notification whose tab was closed opens the page with the question in the address.
+  const initial = questionFromHash(location.hash)
+  if (initial) history.replaceState(null, "", location.pathname + location.search)
+  const workerOpened = new Set<(question: { id: string; directory?: string }) => void>()
+  const notifier = createNotifier({
+    env: browserNotifyEnv(base, (question) => workerOpened.forEach((listener) => listener(question))),
+    read: httpApi ? () => httpApi.questions() : async () => ({ directory: "sample", questions: (await stub.api.list()).questions }),
+    onUpdated: (listener) => api.onUpdated(listener),
+    initial,
+  })
   const web = createWebHost({
+    notifications: {
+      ...notifier,
+      onOpened: (listener) => {
+        workerOpened.add(listener)
+        const off = notifier.onOpened(listener)
+        return () => (workerOpened.delete(listener), off())
+      },
+    },
     api,
     renderer,
     // https, or this very machine, is private enough for a token; anything else is not.
