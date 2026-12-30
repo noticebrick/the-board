@@ -1447,6 +1447,112 @@ function createOutput(ctx, ui, act) {
   };
 }
 
+// src/gui/projects.ts
+var MISSING_MS = 60000;
+function createProjects(now, onChange) {
+  const held = new Map;
+  const of = (server) => {
+    let mine = held.get(server);
+    if (!mine)
+      held.set(server, mine = { asked: -Infinity });
+    return mine;
+  };
+  const read = async (feed) => {
+    const mine = of(feed.server);
+    if (mine.missing && now() - mine.asked < MISSING_MS)
+      return;
+    mine.asked = now();
+    const before = JSON.stringify([mine.hash, mine.problem, mine.missing]);
+    try {
+      const answer = await feed.run("projects", mine.hash ? { have: mine.hash } : {});
+      mine.problem = undefined;
+      mine.missing = false;
+      if (answer.data) {
+        mine.data = answer.data;
+        mine.hash = answer.hash;
+      }
+    } catch (error) {
+      const failure = failureOfError(error);
+      if (failure === "no-method") {
+        mine.missing = true;
+        mine.data = mine.hash = mine.problem = undefined;
+      } else if (failure === "error")
+        mine.problem = error.message;
+    }
+    if (JSON.stringify([mine.hash, mine.problem, mine.missing]) !== before)
+      onChange();
+  };
+  return {
+    of: (server) => of(server),
+    load: (feed) => {
+      const mine = of(feed.server);
+      return mine.reading ??= read(feed).finally(() => mine.reading = undefined);
+    }
+  };
+}
+var offered = (state) => !state.missing && (state.data ? state.data.known > 1 : state.all);
+var showsAll = (state) => state.all && offered(state);
+var needsYou = (data) => (data?.projects ?? []).flatMap((project) => project.agents.filter((agent) => agent.state === "waiting").map((agent) => ({ project, agent }))).sort((a, b) => (a.agent.since ?? 0) - (b.agent.since ?? 0));
+function drawScope(kit, view, state, act) {
+  if (!offered(state))
+    return null;
+  const waiting = needsYou(state.data).length;
+  return kit.strip({ key: "scope", direction: "row", px: 16, py: 8 }, [
+    kit.ui.segmented({
+      key: "scope-switch",
+      w: "full",
+      showLabels: true,
+      label: "Agents shown",
+      value: state.all ? "all" : "this",
+      items: [
+        { id: "this", label: "This project" },
+        { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" }
+      ],
+      onChange: view.Handler((event) => act.scope(event.value === "all"))
+    })
+  ]);
+}
+function drawProjects(kit, state, act, lead, retry) {
+  const { ui, now, on, title, muted, small, pressable, strip, listRow, listHeading, message } = kit;
+  const fit = (content) => fitted(content, kit.narrow ? 28 : 40);
+  const { data } = state;
+  if (!data)
+    return [
+      state.problem ? message("circle-exclamation", "The projects did not load", state.problem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(retry) })) : ui.col({ w: "full", center: true, py: 48 }, [ui.loader({ size: 16 })])
+    ];
+  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined), [title(agent.name, { weight: "medium" }), ...lines]);
+  const waiting = needsYou(data);
+  const needs = waiting.length ? [
+    listHeading("Needs you", waiting.length, { key: "needs-you" }, ui.box({ w: 6, h: 6, radius: 3, fill: "status-warning" })),
+    ...waiting.map(({ project, agent }) => row(project, agent, [
+      agent.note ? muted(fit(agent.note), { maxLines: 3, color: "text-chrome" }) : null,
+      small(dots(fit(project.name), agent.role, agent.since !== undefined && ago(agent.since, now)))
+    ]))
+  ] : [];
+  const summary = (project) => {
+    const working = project.agents.filter((agent) => agent.state === "working").length;
+    return dots(working > 0 && `${working} working`, project.questions > 0 && count(project.questions, "question"), project.plans > 0 && `${count(project.plans, "plan")} to approve`, project.decisions > 0 && `${count(project.decisions, "goal")} to decide`);
+  };
+  const group = (project) => ui.col({ key: `project:${project.id}`, w: "full" }, [
+    strip({ key: `project-head:${project.id}`, direction: "col", gap: 2, px: 16, py: 8, fill: "surface-1", role: "heading", label: project.name, help: project.directory }, [
+      title(fit(project.name), { weight: "medium", color: "text-strong" }),
+      summary(project) ? small(summary(project)) : null,
+      project.error ? small(fit(`This board could not be read: ${project.error}`), { color: "status-danger", maxLines: 3 }) : null
+    ]),
+    ...project.agents.filter((agent) => agent.state !== "waiting").map((agent) => {
+      const seen = agent.state === "working" ? "working now" : lastSeen({ busy: false, running: 0, lastActive: agent.lastActive ?? null }, now);
+      return row(project, agent, [
+        small(dots(agent.role, seen)),
+        agent.work ? small(fit(agent.work), { maxLines: 2, color: "text-muted" }) : null,
+        agent.state === "stuck" ? small(fit(`Looks stuck: ${agent.note}`), { maxLines: 3, color: "status-warning" }) : null
+      ]);
+    })
+  ]);
+  if (data.projects.length === 0)
+    return [message("brain", "Nothing going on", "Agents at work in your projects appear here")];
+  return [...needs, ...data.projects.map(group)];
+}
+
 // src/view/checks.ts
 function unpassed(checks) {
   const counts = [["fail", "failed"], ["pending", "pending"], ["approval", "waiting for approval"]].map(([state, word]) => ({ n: checks.filter((c) => c.state === state).length, word })).filter((c) => c.n > 0);
@@ -2782,9 +2888,12 @@ function drawPanel(ui, view, props, feed, state, act) {
     });
   };
   const agents = () => {
+    const scope = drawScope(kit, view, state.projects, act.projects);
+    if (showsAll(state.projects))
+      return [scope, ...drawProjects(kit, state.projects, act.projects, (tone) => mark(icon("brain"), tone), act.retry)];
     const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) });
     if (snapshot.agents.length === 0)
-      return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
+      return [scope, message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
     const working = snapshot.agents.filter((agent) => isActive(agent)).length;
     const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button]);
     const origin = ({ role, startedBy }) => {
@@ -2802,7 +2911,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" })
       ]);
     };
-    return [start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
+    return [scope, start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
       listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
         title(agent.name, { weight: "medium" }),
         origin(agent),
@@ -2913,10 +3022,8 @@ function drawPanel(ui, view, props, feed, state, act) {
       }
     });
   };
-  const goals = () => {
-    const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph };
-    return drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
-  };
+  const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph };
+  const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
   const counts = snapshot.counts ?? countsOf(snapshot);
   const numbers = {
     questions: counts.questions,
@@ -3012,6 +3119,7 @@ function setup(ctx, ui) {
   const answer = ctx.CreateEditor();
   const side = ctx.CreateEditor();
   const savedTab = Store.Value("tab", "questions");
+  const allProjects = Store.Value("allProjects", false);
   const told = Store.Value("told", []);
   const notify = Store.Value("notify", true);
   const watch = createQuestionWatch(System.Now());
@@ -3033,6 +3141,7 @@ function setup(ctx, ui) {
   let asked = "";
   const menus = createMenus({ open: (spec) => Menu.OpenAsync(spec), now: () => System.Now(), narrow: () => Layout.Narrow(), redraw: () => changed.Fire() });
   const extras = createExtras(() => System.Now(), () => changed.Fire());
+  const projects = createProjects(() => System.Now(), () => changed.Fire());
   const isShown = (feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5;
   const tabOf = (feed) => tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab();
   const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" || tab() === "goals" ? "questions" : tab()) : WATCHED;
@@ -3063,6 +3172,8 @@ function setup(ctx, ui) {
     lastLoad.set(feed, System.Now());
     if (isShown(feed))
       extras.load(feed, tab());
+    if (isShown(feed) && tab() === "agents")
+      projects.load(feed);
     await feed.refresh(partsFor(feed));
     const tries = early.get(feed) ?? 0;
     if (feed.loadedAt() > 0 || tries >= FIRST_RETRIES)
@@ -3253,6 +3364,18 @@ function setup(ctx, ui) {
     leaveWindow();
     if (!Tabs.Open({ server: feed.server, sessionId: sessionID }))
       Toast.Error("Could not open the session");
+  };
+  const openAgent = (server, project, agent) => {
+    const feed = feedFor(server, Sessions.Get(agent.sessionID)?.directory ?? agent.directory ?? project.directory);
+    if (agent.question)
+      return reveal(feed, { id: agent.question, sessionID: agent.sessionID });
+    openSession(feed, agent.sessionID, agent.name);
+    if (!agent.goal)
+      return;
+    goals.actions(feed).show(agent.goal);
+    savedTab.Set("goals");
+    Layout.OpenPanel(PANEL, { sessionId: agent.sessionID });
+    changed.Fire();
   };
   const openUrl = (url) => {
     if (/^https?:\/\//.test(url))
@@ -3500,7 +3623,14 @@ function setup(ctx, ui) {
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
     item: (item, place) => openItem(feed, item, place),
-    goals: goals.actions(feed)
+    goals: goals.actions(feed),
+    projects: {
+      scope(all) {
+        allProjects.Set(all);
+        changed.Fire();
+      },
+      agent: (project, agent) => openAgent(feed.server, project, agent)
+    }
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
@@ -3525,7 +3655,7 @@ function setup(ctx, ui) {
       });
     const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|");
     return view.Memo("board", version, () => {
-      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), menus, answer, side };
+      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side };
       return drawPanel(ui, view, props, feed, state, actionsFor(feed));
     });
   };
