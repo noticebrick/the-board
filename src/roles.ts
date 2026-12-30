@@ -68,20 +68,19 @@ export const BUILTIN_ROLES: readonly Omit<Role, "builtin" | "hidden">[] = [
 export type PermissionRule = { action: string; resource: string; effect: "allow" | "deny" | "ask" }
 
 const NO_EDIT: PermissionRule = { action: "edit", resource: "*", effect: "deny" }
-const READING_GIT = ["status", "log", "diff", "show"]
+const NO_SHELL: PermissionRule = { action: "shell", resource: "*", effect: "deny" }
 
 /** The rules OpenCode holds the role's session to, and every subagent of it. */
 export function permissionsFor(access: Access): PermissionRule[] | undefined {
   if (access === "full") return undefined
   if (access === "check") return [NO_EDIT]
-  return [
-    NO_EDIT,
-    { action: "shell", resource: "*", effect: "deny" },
-    ...READING_GIT.map((name) => ({ action: "shell", resource: `git ${name} *`, effect: "allow" as const })),
-    // These write what they print into a file.
-    { action: "shell", resource: "git * --output*", effect: "deny" },
-  ]
+  // No command is let through, not even one that reads: `git diff` runs whatever program GIT_EXTERNAL_DIFF names, and an export
+  // before it is not checked against the rules.
+  return [NO_EDIT, NO_SHELL]
 }
+
+/** Whether a session's own rules, which a session made by it inherits, keep it from the shell. */
+export const deniesShell = (rules: PermissionRule[] | undefined) => rules?.findLast((rule) => rule.action === "shell" && rule.resource === "*")?.effect === "deny"
 
 /** The role called `name`, or the message that says which there are. */
 export function findRole(roles: Role[], name: string): Role {

@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path"
 import { weightNote } from "../advice.js"
 import { loopScript, quote, type Weight } from "../queue.js"
+import { deniesShell } from "../roles.js"
 import { WINDOWS } from "../windows.js"
 import { requireCapital, text, type Editor, type Services } from "./context.js"
 
@@ -71,6 +72,7 @@ export function registerQueueTools(editor: Editor, { agentRoles, ctx, queue, pro
       const { sessionID, subagent } = await owner(context.sessionID)
       const role = await agentRoles.get(sessionID)
       if (role?.access === "plan") throw new Error(`As ${role.name} you do not run commands. Give it to an agent you start.`)
+      if (deniesShell(session?.permissions)) throw new Error("This session may not run commands.")
       const base = session?.directory ?? ctx.location.directory
       // A relative folder would otherwise be resolved against the server's own.
       const cwd = args.workdir === undefined ? base : isAbsolute(args.workdir) ? args.workdir : resolve(base, args.workdir)

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RoleStore } from "../src/role-store.ts"
-import { AgentRoleStore, BUILTIN_ROLES, findRole, permissionsFor, roleText, type AgentRole } from "../src/roles.ts"
+import { AgentRoleStore, BUILTIN_ROLES, deniesShell, findRole, permissionsFor, roleText, type AgentRole } from "../src/roles.ts"
 
 const file = () => join(mkdtempSync(join(tmpdir(), "board-roles-")), "roles.json")
 const role = { name: "Scribe", instructions: "Write the docs.", access: "full" as const, starts: false }
@@ -54,11 +54,9 @@ describe("what a role may do", () => {
   test("is held to by the session's permission rules", () => {
     expect(permissionsFor("full")).toBeUndefined()
     expect(permissionsFor("check")).toEqual([{ action: "edit", resource: "*", effect: "deny" }])
-    const plan = permissionsFor("plan")!
-    expect(plan.slice(0, 2)).toEqual([{ action: "edit", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }])
-    expect(plan.filter((r) => r.effect === "allow").map((r) => r.resource)).toEqual(["git status *", "git log *", "git diff *", "git show *"])
-    // The last rule that fits wins, so what writes a file is denied again.
-    expect(plan.at(-1)).toEqual({ action: "shell", resource: "git * --output*", effect: "deny" })
+    // Not even a git command that reads: it can be made to run any program.
+    expect(permissionsFor("plan")).toEqual([{ action: "edit", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }])
+    expect([deniesShell(permissionsFor("plan")), deniesShell(permissionsFor("check")), deniesShell(undefined)]).toEqual([true, false, false])
   })
 
   test("only the Coordinator starts agents", () => {

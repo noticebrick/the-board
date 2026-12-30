@@ -23,6 +23,7 @@ type Session = {
   parentID?: string
   title?: string
   location: { directory: string }
+  permissions?: unknown
   time: { created: number; updated: number; busy?: number; idle?: number; archived?: number }
 }
 
@@ -437,6 +438,9 @@ describe("an agent with a role", () => {
     await expect(board.call("run_queued", lead.sessionID, run)).rejects.toThrow("As Coordinator you do not run commands")
     const sub = w.session("sub", { parentID: lead.sessionID, title: "Read" })
     await expect(board.call("run_queued", sub, run)).rejects.toThrow("As Coordinator")
+    // A session it made itself is no subagent, but has its rules.
+    const own = w.session("own", { permissions: lead.permissions })
+    await expect(board.call("run_queued", own, run)).rejects.toThrow("may not run commands")
     await expect(board.call("agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
 
     for (let i = 0; i < 5; i++) {

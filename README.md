@@ -140,7 +140,7 @@ is the starter's own) and what it may do:
 | ------- | -------------------------------------------------------------------------------------------------------- | ----------- |
 | `full`  | Edits and runs commands in a git worktree of its own, on a new branch `board/<id>` from the last commit. | Worker      |
 | `check` | Runs commands in a throwaway copy of the work it checks. OpenCode's edit permission is denied.           | Reviewer    |
-| `plan`  | Reads, and runs `git status`, `log`, `diff` and `show`. Edits, other commands and `run_queued` are refused. | Coordinator |
+| `plan`  | Reads files and searches them. Edits, shell commands and `run_queued` are refused.                       | Coordinator |
 
 An agent starts another with a role through `agent_dispatch`, and names the agent whose work a Reviewer checks in
 `review`. A role that may start agents does so without the human asking for each one; an agent with another role starts
