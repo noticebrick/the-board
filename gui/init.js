@@ -1917,6 +1917,11 @@ function createReview(ctx, ui, act) {
   };
 }
 
+// src/wishes.ts
+var MAX_WISHES = 10;
+var MAX_PROJECT_WISHES = 5;
+var MAX_WISH_CHARS = 200;
+
 // src/view/platforms.ts
 var PLATFORMS = {
   github: { name: "GitHub", host: "github.com", tool: "gh" },
@@ -2204,6 +2209,7 @@ function createRuleSettings(ctx, ui, input) {
 var SETTINGS = "board";
 var TEMPLATE_DIALOG = "template";
 var ROLE_DIALOG = "role";
+var WISH_DIALOG = "wish";
 var SAME_MODEL = "Same as whoever starts it";
 var ACCESS_WORDS = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
 var AWAY_MS = 1e4;
@@ -2224,7 +2230,11 @@ function addSettings(ctx, ui, input) {
   const text = ctx.CreateEditor();
   const roleName = ctx.CreateEditor();
   const instructions = ctx.CreateEditor();
+  const wishText = ctx.CreateEditor();
   let accounts;
+  let wishes;
+  let wishesFailed = "";
+  let wishDraft = { project: false };
   let roles;
   let rolesFailed = "";
   let draft = { access: "full", starts: false };
@@ -2250,16 +2260,19 @@ function addSettings(ctx, ui, input) {
   const load = async (feed) => {
     rules.load(feed);
     try {
-      const [first, second, third, fourth] = await Promise.all([
+      const [first, second, third, fourth, fifth] = await Promise.all([
         feed.run("accounts", {}),
         feed.run("templates", {}),
         feed.run("settings", {}).catch(() => {
           return;
         }),
-        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason6(error))
+        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason6(error)),
+        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason6(error))
       ]);
       if (from !== feed)
         return;
+      wishes = Array.isArray(fifth) ? fifth : undefined;
+      wishesFailed = typeof fifth === "string" ? fifth : "";
       accounts = first.accounts;
       templates = second.templates;
       options = third;
@@ -2470,6 +2483,69 @@ function addSettings(ctx, ui, input) {
       ]);
     }
   });
+  const editWish = (wish) => {
+    wishDraft = wish ? { id: wish.id, project: wish.project } : { project: false };
+    wishText.SetText(wish?.text ?? "");
+    Dialog.Open(WISH_DIALOG);
+  };
+  const saveWish = async () => {
+    const feed = input.feed();
+    const told = wishText.Text().trim();
+    if (!feed || saving || !told || told.length > MAX_WISH_CHARS)
+      return;
+    saving = true;
+    changed.Fire();
+    const saved = await act(feed, "saveWish", { ...wishDraft, text: told }, "Wish saved", "Could not save the wish");
+    saving = false;
+    if (saved)
+      Dialog.Close();
+    changed.Fire();
+  };
+  const wishMenu = async (feed, wish) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `wish:${wish.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true }
+      ]
+    });
+    if (choice === "edit")
+      editWish(wish);
+    else if (choice === "delete" && await Dialog.ConfirmAsync({ title: "Delete this wish?", body: wish.text, confirmLabel: "Delete wish", destructive: true }))
+      await act(feed, "removeWish", { id: wish.id }, "Wish deleted", "Could not delete the wish");
+  };
+  wishText.KeyPressed.Connect((key) => {
+    if (key === "Enter")
+      saveWish();
+  });
+  ctx.AddDialog({
+    id: WISH_DIALOG,
+    title: "Standing wish",
+    render: (view) => {
+      changed.Version();
+      const length = wishText.Text().trim().length;
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(wishDraft.id ? "Edit wish" : "Add wish", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "wish-text", w: "full", minH: 72, maxH: 160, editor: wishText, multiline: true, placeholder: "Test it yourself", label: "Wish", keys: ["Enter"], onSubmit: view.Handler(() => void saveWish()) }),
+        ui.text(`${length} of ${MAX_WISH_CHARS} characters`, { size: 12, lineHeight: 16, color: length > MAX_WISH_CHARS ? "status-danger" : "text-muted" }),
+        ui.checkbox({
+          key: "wish-project",
+          text: "Only this project",
+          checked: wishDraft.project,
+          onChange: (event) => {
+            wishDraft.project = !!event.checked;
+            changed.Fire();
+          }
+        }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "wish-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "wish-save", text: "Save", variant: "primary", disabled: !length || length > MAX_WISH_CHARS, loading: saving, onPress: () => void saveWish() })
+        ])
+      ]);
+    }
+  });
   const edit = (template) => {
     editing = template;
     name.SetText(template?.name ?? "");
@@ -2525,11 +2601,12 @@ function addSettings(ctx, ui, input) {
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents, roles, task templates and rules",
+    description: "Git accounts, notifications, standing wishes, agents, roles, task templates and rules",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "wishes", title: "Standing wishes", description: "What every agent is told you want", keywords: "preferences instructions always parallel test" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
       { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
@@ -2544,8 +2621,8 @@ function addSettings(ctx, ui, input) {
       const now = System.Now();
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
         if (feed !== from) {
-          accounts = templates = options = roles = undefined;
-          rolesFailed = "";
+          accounts = templates = options = roles = wishes = undefined;
+          rolesFailed = wishesFailed = "";
           rules.reset();
         }
         from = feed;
@@ -2577,6 +2654,10 @@ function addSettings(ctx, ui, input) {
             changed.Fire();
           } }))
         ]),
+        wishes || wishesFailed ? ui.settingsList({ key: "wishes", title: "Standing wishes" }, [
+          ...(wishes ?? []).map((wish) => ui.settingsRow({ key: `row:${wish.id}`, id: `wish:${wish.id}`, title: wish.text, description: wish.project ? "This project" : "Every project" }, more(`wish:${wish.id}`, `Options for ${shorten(wish.text, 60)}`, () => void wishMenu(feed, wish)))),
+          ui.settingsRow({ key: "row:wishes", id: "wishes", title: "Add wish", description: wishesFailed || `Every agent is told these. Up to ${MAX_WISHES} for every project and ${MAX_PROJECT_WISHES} for this one.` }, ui.button({ key: "add-wish", text: "Add wish", variant: "neutral", disabled: !wishes, onPress: () => editWish() }))
+        ]) : null,
         options ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
           ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
           options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
@@ -2849,6 +2930,7 @@ function drawPanel(ui, view, props, feed, state, act) {
           ui.spacer({ grow: 1 }),
           asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) })
         ]),
+        question.wish ? ui.col({ w: "full", gap: 2, px: 10, pt: 4, pb: 4 }, [muted("Standing wish"), text(question.wish, { size: 13, lineHeight: 18, color: "text-strong", selectable: true })]) : null,
         question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
         question.options.length ? ui.listbox({ key: `options:${question.id}`, w: "full", gap: 1, focusGroup: true, label: question.multiple ? `${question.question} Pick any number.` : question.question }, question.options.map((_, index) => option(question, index, chosen.includes(index), sending))) : null
       ], { pad: 6 }),
