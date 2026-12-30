@@ -587,7 +587,8 @@ export default Plugin.define({
         resume: true,
       }
       // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
-      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: messageLabel(message) })
+      // The chat opens the text only of what it takes for a background command; of anything else it shows the description alone.
+      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: messageLabel(message), metadata: { ...news.metadata, source: "shell", from: "the-board" } })
       else await ctx.session.prompt(news)
       reminder.mark()
     })
