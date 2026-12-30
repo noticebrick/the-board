@@ -33,11 +33,13 @@ const errorOf = (reply: Reply) => {
   return String(said || reply.error || reply.text || `The server answered ${reply.status}`).slice(0, 200)
 }
 
+const NO_METHOD = /method_not_found|Unknown RPC method/i
+
 /** What a failed reply says about the server. */
 export function failureOf(reply: Reply): "offline" | "missing" | "no-method" | "error" {
   if (reply.status === 0) return "offline"
   const text = `${reply.text ?? ""} ${reply.error ?? ""}`
-  if (/method_not_found|Unknown RPC method/i.test(text)) return "no-method"
+  if (NO_METHOD.test(text)) return "no-method"
   // OpenCode answers 400 `rpc.unavailable` for an RPC no plugin has registered, and an older server without RPC has no such route.
   if (reply.status === 404 || /rpc\.unavailable|RPC is unavailable/i.test(text)) return "missing"
   return "error"
@@ -45,6 +47,9 @@ export function failureOf(reply: Reply): "offline" | "missing" | "no-method" | "
 
 /** The kind of failure behind an error that `run` threw. */
 export const failureOfError = (error: unknown) => (error as { failure?: ReturnType<typeof failureOf> }).failure ?? "error"
+
+/** Whether `run` failed because the server's board is older and has no such method. */
+export const lacksMethod = (error: unknown) => failureOfError(error) === "no-method"
 
 /** The board of one project on one server: loaded in pieces by hash with `sync`, as the web board does. */
 export function createFeed(input: {

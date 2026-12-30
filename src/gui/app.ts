@@ -4,7 +4,8 @@ import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
-import { createCompose } from "./compose.js"
+import type { Role } from "../roles.js"
+import { createCompose, type Choice } from "./compose.js"
 import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
@@ -12,7 +13,7 @@ import { createGoals } from "./goals.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createOutput } from "./output.js"
 import { createReview } from "./review.js"
-import { addSettings, SETTINGS } from "./settings.js"
+import { ACCESS_WORDS, addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
 const PANEL = "board"
@@ -392,12 +393,29 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     }
   }
 
+  /** The role a new agent can be given, or none. An older server has no roles, and then nothing is offered. */
+  const roleChoice = async (feed: Feed): Promise<Choice | undefined> => {
+    const roles = await feed
+      .run<{ roles: Role[] }>("roles", {})
+      .then((result) => result.roles.filter((role) => !role.hidden))
+      .catch(() => [])
+    if (!roles.length) return
+    // A role that runs commands gets a copy of the folder, so the folder is only where it starts.
+    const copied = `It starts from ${feed.directory}, in a session of its own.`
+    return {
+      label: "Role",
+      value: "",
+      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))],
+    }
+  }
+
   const startAgent = async (feed: Feed) => {
     // An older server has no templates: the task is then written from nothing.
     const templates = await feed.run<{ templates: Template[] }>("templates", {}).then(
       (result) => result.templates.filter((template) => !template.hidden),
       () => [],
     )
+    const choice = await roleChoice(feed)
     const picked = templates.length
       ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] }))
       : ""
@@ -416,10 +434,11 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       label: "Task",
       initial: template ? fillBlanks(template.task, values) : "",
       confirm: "Start agent",
+      choice,
     })
     if (!text) return
     try {
-      const { name } = await feed.run<{ name: string }>("startAgent", { task: text })
+      const { name } = await feed.run<{ name: string }>("startAgent", { task: text, ...(choice?.value ? { role: choice.value } : {}) })
       Toast.Success(`Started ${name}`)
     } catch (error) {
       Toast.Error("Could not start the agent", reason(error))
@@ -656,8 +675,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddCommand({
     id: "settings",
     title: "Board settings",
-    description: "Git accounts, notifications and task templates",
-    keywords: "account token github gitlab gitea forgejo notifications templates",
+    description: "Git accounts, notifications, agent roles and task templates",
+    keywords: "account token github gitlab gitea forgejo notifications templates roles",
     group: "Board",
     run: () => Layout.OpenSettings(SETTINGS),
   })

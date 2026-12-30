@@ -556,6 +556,11 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
     const working = snapshot.agents.filter((agent) => isActive(agent)).length
     const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button])
+    /** Its role and who started it, for an agent that has either. */
+    const origin = ({ role, startedBy }: AgentInfo) => {
+      const line = dots(role, startedBy && `${role ? "started" : "Started"} by ${startedBy}`)
+      return line ? small(line, { maxLines: 2 }) : null
+    }
     /** An agent's part of what the project used. */
     const share = (used: Totals) => {
       const all = tokenCount(spend!.total)
@@ -574,6 +579,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
           [
             title(agent.name, { weight: "medium" }),
+            origin(agent),
             small(lastSeen(agent, now)),
             agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
           ],

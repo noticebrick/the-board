@@ -1,11 +1,18 @@
 import type { PublicAccount } from "../forge/accounts.js"
+import type { Access, Role } from "../roles.js"
 import type { SettingsInUse } from "../settings.js"
 import type { Template } from "../templates.js"
 import { hostOf, isPlainHttp, PLAIN_HTTP, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
-import type { Feed } from "./feed.js"
+import { lacksMethod, type Feed } from "./feed.js"
+import { dots } from "./format.js"
 
 export const SETTINGS = "board"
 const TEMPLATE_DIALOG = "template"
+const ROLE_DIALOG = "role"
+const SAME_MODEL = "Same as whoever starts it"
+/** What a role may do to the project, in the order they are offered. */
+export const ACCESS_WORDS: Record<Access, string> = { full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" }
+type RoleDraft = { id?: string; access: Access; starts: boolean; model?: Role["model"] }
 /** A page that was not drawn for this long was closed, and is read again when it comes back. */
 const AWAY_MS = 10_000
 
@@ -17,18 +24,25 @@ const shorten = (value: string, max = 110) => {
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The Board page in the app's Settings: git accounts, notifications and task templates. */
+/** The Board page in the app's Settings: git accounts, notifications, agent roles and task templates. */
 export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: () => Feed | undefined; notify: { Get(): boolean; Set(on: boolean): void } }) {
   const Dialog = ctx.GetService("Dialog")
   const Menu = ctx.GetService("Menu")
   const Toast = ctx.GetService("Toast")
   const System = ctx.GetService("System")
+  const Models = ctx.GetService("Models")
 
   const changed = ctx.CreateSignal()
   const name = ctx.CreateEditor()
   const text = ctx.CreateEditor()
+  const roleName = ctx.CreateEditor()
+  const instructions = ctx.CreateEditor()
 
   let accounts: PublicAccount[] | undefined
+  /** Left out by a server whose board has no roles. */
+  let roles: Role[] | undefined
+  let rolesFailed = ""
+  let draft: RoleDraft = { access: "full", starts: false }
   let templates: Template[] | undefined
   /** Left out by a server whose board has no such settings. */
   let options: SettingsInUse | undefined
@@ -41,11 +55,21 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
 
   const load = async (feed: Feed) => {
     try {
-      const [first, second, third] = await Promise.all([feed.run<{ accounts: PublicAccount[] }>("accounts", {}), feed.run<{ templates: Template[] }>("templates", {}), feed.run<SettingsInUse>("settings", {}).catch(() => undefined)])
+      const [first, second, third, fourth] = await Promise.all([
+        feed.run<{ accounts: PublicAccount[] }>("accounts", {}),
+        feed.run<{ templates: Template[] }>("templates", {}),
+        feed.run<SettingsInUse>("settings", {}).catch(() => undefined),
+        feed.run<{ roles: Role[] }>("roles", {}).then(
+          (result) => result.roles,
+          (error) => (lacksMethod(error) ? undefined : reason(error)),
+        ),
+      ])
       if (from !== feed) return
       accounts = first.accounts
       templates = second.templates
       options = third
+      roles = Array.isArray(fourth) ? fourth : undefined
+      rolesFailed = typeof fourth === "string" ? fourth : ""
       failed = ""
     } catch (error) {
       if (from !== feed) return
@@ -160,6 +184,112 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       onChange: (event) => pick(Number(event.value)),
     })
 
+  // Roles
+
+  const isModel = (model: Role["model"]) => (entry: ModelEntry) => entry.providerId === model?.providerID && entry.modelId === model.id
+  const modelName = (model: NonNullable<Role["model"]>) => dots(Models.List().find(isModel(model))?.name ?? `${model.providerID}/${model.id}`, model.variant)
+
+  const editRole = (role?: Role) => {
+    draft = role ? { id: role.id, access: role.access, starts: role.starts, model: role.model } : { access: "full", starts: false }
+    roleName.SetText(role?.name ?? "")
+    instructions.SetText(role?.instructions ?? "")
+    Dialog.Open(ROLE_DIALOG)
+  }
+
+  const pickModel = async () => {
+    const provider = (entry: ModelEntry) => entry.providerName ?? entry.providerId
+    const list = [...Models.List()].sort((a, b) => provider(a).localeCompare(provider(b)) || a.name.localeCompare(b.name))
+    const at = list.findIndex(isModel(draft.model))
+    const picked = await Dialog.SelectAsync({
+      title: "Model",
+      placeholder: "Search models",
+      value: at >= 0 ? String(at) : draft.model ? undefined : "",
+      options: [{ value: "", label: SAME_MODEL }, ...list.map((entry, index) => ({ value: String(index), label: entry.name, group: provider(entry) }))],
+    })
+    // The model already in use keeps its variant, which the list does not tell apart.
+    if (typeof picked === "string" && picked !== String(at)) {
+      const entry = picked === "" ? undefined : list[Number(picked)]
+      draft.model = entry && { id: entry.modelId, providerID: entry.providerId }
+    }
+    // The app shows one dialog of a plugin at a time, so the role's comes back.
+    task.delay(0.1, () => Dialog.Open(ROLE_DIALOG))
+  }
+
+  const saveRole = async () => {
+    const feed = input.feed()
+    const [called, told] = [roleName.Text().trim(), instructions.Text().trim()]
+    if (!feed || saving || !called || !told) return
+    saving = true
+    changed.Fire()
+    const { id, access, starts, model } = draft
+    const saved = await act(feed, "saveRole", { ...(id ? { id } : {}), name: called, instructions: told, access, starts, ...(model ? { model } : {}) }, "Role saved", "Could not save the role")
+    saving = false
+    if (saved) Dialog.Close()
+    changed.Fire()
+  }
+
+  const roleMenu = async (feed: Feed, role: Role) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `role:${role.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true },
+      ],
+    })
+    if (choice === "edit") editRole(role)
+    else if (choice === "delete" && (await Dialog.ConfirmAsync({ title: `Delete "${role.name}"?`, body: "Agents already started with it keep it.", confirmLabel: "Delete role", destructive: true })))
+      await act(feed, "removeRole", { id: role.id }, `Deleted "${role.name}"`, "Could not delete the role")
+  }
+
+  ctx.AddDialog({
+    id: ROLE_DIALOG,
+    title: "Role",
+    render: (view) => {
+      changed.Version()
+      const ready = !!roleName.Text().trim() && !!instructions.Text().trim()
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(draft.id ? "Edit role" : "Add role", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "role-name", w: "full", editor: roleName, placeholder: "Name", label: "Name" }),
+        ui.field({ key: "role-instructions", w: "full", minH: 120, maxH: 240, editor: instructions, multiline: true, placeholder: "How an agent with this role works", label: "Instructions", onSubmit: view.Handler(() => void saveRole()) }),
+        ui.col({ w: "full", gap: 6, role: "group", label: "What it may do" }, [
+          ui.text("What it may do", { size: 12, lineHeight: 16, color: "text-muted" }),
+          ...(Object.keys(ACCESS_WORDS) as Access[]).map((access) =>
+            ui.radio({
+              key: `role-access:${access}`,
+              text: ACCESS_WORDS[access],
+              checked: draft.access === access,
+              onChange: () => {
+                draft.access = access
+                changed.Fire()
+              },
+            }),
+          ),
+        ]),
+        ui.checkbox({
+          key: "role-starts",
+          text: "May start agents",
+          checked: draft.starts,
+          onChange: (event) => {
+            draft.starts = !!event.checked
+            changed.Fire()
+          },
+        }),
+        draft.model || Models.List().length
+          ? ui.row({ w: "full", gap: 12, align: "center", justify: "between" }, [
+              ui.text("Model", { size: 13, lineHeight: 16, color: "text-strong" }),
+              ui.button({ key: "role-model", text: draft.model ? modelName(draft.model) : SAME_MODEL, variant: "neutral", onPress: () => void pickModel() }),
+            ])
+          : null,
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "role-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "role-save", text: "Save", variant: "primary", disabled: !ready, loading: saving, onPress: () => void saveRole() }),
+        ]),
+      ])
+    },
+  })
+
   // Templates
 
   const edit = (template?: Template) => {
@@ -221,12 +351,14 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents and task templates",
+    description: "Git accounts, notifications, agents, roles and task templates",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
+      { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
+      { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
@@ -236,7 +368,10 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       const feed = input.feed()
       const now = System.Now()
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
-        if (feed !== from) accounts = templates = options = undefined
+        if (feed !== from) {
+          accounts = templates = options = roles = undefined
+          rolesFailed = ""
+        }
         from = feed
         task.defer(() => void load(feed))
       }
@@ -285,6 +420,12 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                 { key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` },
                 numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed!, { capacity })),
               ),
+              options.maxAgents === undefined
+                ? null
+                : ui.settingsRow(
+                    { key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" },
+                    numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed!, { maxAgents })),
+                  ),
               ui.settingsRow(
                 { key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" },
                 numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed!, { stuckMinutes })),
@@ -292,6 +433,27 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
               ui.settingsRow(
                 { key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" },
                 ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed!, options!.reviewRequest) }),
+              ),
+            ])
+          : null,
+        roles || rolesFailed
+          ? ui.settingsList({ key: "roles", title: "Roles" }, [
+              ...(roles ?? []).map((role) =>
+                ui.settingsRow(
+                  { key: `row:${role.id}`, id: `role:${role.id}`, title: role.name, description: dots(ACCESS_WORDS[role.access], role.starts && "May start agents", role.model && modelName(role.model)) },
+                  role.builtin
+                    ? ui.switch({
+                        key: `role:${role.id}`,
+                        label: `Show ${role.name}`,
+                        checked: !role.hidden,
+                        onChange: () => void act(feed!, "hideRole", { id: role.id, hidden: !role.hidden }, role.hidden ? "Role shown" : "Role hidden", "Could not change the role"),
+                      })
+                    : more(`role:${role.id}`, `Options for ${role.name}`, () => void roleMenu(feed!, role)),
+                ),
+              ),
+              ui.settingsRow(
+                { key: "row:roles", id: "roles", title: "Add role", description: rolesFailed || "Instructions and limits an agent is started with" },
+                ui.button({ key: "add-role", text: "Add role", variant: "neutral", disabled: !roles, onPress: () => editRole() }),
               ),
             ])
           : null,

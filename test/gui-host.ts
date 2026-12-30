@@ -86,16 +86,23 @@ export function fakeServer() {
   const outputs: Record<string, unknown> = {}
   /** What a method is refused with, by its name. */
   const refusals: Record<string, unknown> = {}
+  /** The methods an older board does not have. */
+  const unknown = new Set<string>()
   return {
     boards,
     outputs,
     refusals,
+    unknown,
     calls,
     fail: (reply: any) => (failure = reply),
     async rpc(method: string, input: any, options: { server?: string; directory?: string }) {
       calls.push({ method, input, ...options })
       if (failure) return failure
       if (refusals[method]) return refusals[method]
+      if (unknown.has(method)) {
+        const body = { _tag: "RpcError", type: "rpc.method_not_found", message: `Unknown RPC method: the-board.${method}` }
+        return { ok: false, status: 400, text: JSON.stringify(body), json: body }
+      }
       const snapshot = boards.get(options.directory ?? "") ?? emptySnapshot
       if (method !== "sync") return { ok: true, status: 200, text: "", json: { output: outputs[method] ?? {} } }
       const parts = splitSnapshot(snapshot) as Record<string, unknown>
@@ -115,6 +122,8 @@ export function fakeHost(server = fakeServer(), remote = false) {
   const timers: { at: number; run: () => unknown; every?: number }[] = []
   const done = { toasts: [] as any[], notified: [] as any[], opened: [] as any[], panels: [] as any[], urls: [] as string[], copied: [] as string[], menus: [] as any[], confirms: [] as any[], prompts: [] as any[], dialogs: [] as any[], settings: [] as any[] }
   const reply = { menu: null as string | null, confirm: true, select: null as string | null, prompt: null as string | null }
+  /** The app's model catalog. */
+  const models: { providerId: string; modelId: string; name: string; providerName?: string }[] = []
   const sessions = [{ id: "ses_alma", serverId: "local", directory: "/app" }] as any[]
   let routed: any = sessions[0]
   const events = signal()
@@ -149,6 +158,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
     Menu: { OpenAsync: async (spec: any) => (done.menus.push(spec), reply.menu) },
     Toast: { Show: (spec: any) => done.toasts.push(spec), Info: toast("default"), Success: toast("success"), Error: toast("error") },
     Diff: { FromPatch: (patch: string) => ({ patch }) },
+    Models: { List: () => models },
     Notifications: { Notify: (spec: any) => done.notified.push(spec) },
     System: { Now: () => clock.now, OpenExternal: (url: string) => done.urls.push(url), CopyText: (text: string) => done.copied.push(text) },
     Store: {
@@ -179,6 +189,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
     server,
     done,
     reply,
+    models,
     added,
     servers,
     sessions,
