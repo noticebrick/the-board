@@ -52,6 +52,11 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Wake-ups.** Everything that happens to a PR, finished commands and answered questions arrive as a new message in the session that asked.
   Everything that is ready for a session within a few seconds (command results, watcher results, answers to
   questions) is sent as one message, and a message is held back while the session is in a tool call.
+- **Your messages first.** While something you asked an agent has no finished reply, good news waits for the end of its turn and
+  then arrives together: commands and watchers that ended well, passing CI, reviews and comments, other agents' messages and
+  reports. What cannot wait arrives at once: a failed command or CI run, your answer to a question, a subagent's message and the
+  results of commands the turn started. An interrupt ends the wait; if it left your message unsent to the model, the wait ends
+  after a minute.
 - **Agent names.** Every root session gets a unique name (Alma, Arlo, Cleo, ...), freed when the session is deleted,
   so you can tell agents apart on the board.
 - **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to

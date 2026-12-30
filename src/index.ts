@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
-import { projectEnvFile, queueSingleton } from "./queue.js"
+import { askedStore } from "./asked.js"
+import { projectEnvFile, queueSingleton, type Wake } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
@@ -189,7 +190,7 @@ export default Plugin.define({
 
     // The human's words to an agent. While a restart waits they are held in the queue like everything else.
     const prompt = async (sessionID: string, text: string) => {
-      if (restart.holding) return queue.deliver({ id: `human:${sessionID}:${Date.now()}`, projectID, sessionID, text })
+      if (restart.holding) return queue.deliver({ id: `human:${sessionID}:${Date.now()}`, projectID, sessionID, text, human: true })
       await ctx.session.prompt({ sessionID, text, delivery: "steer", resume: true })
     }
 
@@ -571,18 +572,24 @@ export default Plugin.define({
       return { text: roadmapReminder(stale, now), mark: () => stale.forEach((t) => reminded.set(t.id, now)) }
     }
 
-    const detach = queue.attach(projectID, async (sessionID, message) => {
+    // While the human waits for a reply in a session, only what cannot wait goes there (see asked.ts).
+    const asked = askedStore()
+    const waitingSince = async (sessionID: string) => asked.since(sessionID, (await sessionInfo(sessionID))?.time)
+
+    const wake: Wake = async (sessionID, message, about) => {
       if (inToolCall(sessionID)) {
         // A tool call whose end event never came (the turn was interrupted, or the tool failed in a way that skipped the hook) would keep a
         // session unreachable for ten minutes. OpenCode knows better: when it says the turn has ended, no tool is running.
         const time = ((await ctx.session.get({ sessionID }).catch(() => undefined)) as { time?: SessionTimes } | undefined)?.time
         if (!turnEnded(time) || tracker.clear(sessionID) === 0) throw new Error("the session is still in a tool call")
       }
-      const reminder = await reminders(sessionID).catch(() => ({ text: undefined, mark: () => {} }))
+      // A reminder about the roadmap is routine news too.
+      const none = { text: undefined, mark: () => {} }
+      const reminder = (await waitingSince(sessionID)) === undefined ? await reminders(sessionID).catch(() => none) : none
       const news = {
         sessionID,
         text: reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message,
-        metadata: { source: "the-board", kind: "wake" },
+        metadata: { source: "the-board", kind: "wake", ...(about?.human ? { human: true } : {}) },
         delivery: "steer" as const,
         resume: true,
       }
@@ -594,16 +601,24 @@ export default Plugin.define({
       if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: label, metadata: { ...news.metadata, ...look } })
       else await ctx.session.prompt(news)
       reminder.mark()
-    })
+    }
+    wake.waitingSince = waitingSince
+    const detach = queue.attach(projectID, wake)
 
+    // The human's messages: they resume paused commands, and hold routine news until their turn has ended.
     const userActive = new AbortController()
     void (async () => {
       try {
-        for await (const event of ctx.event.subscribe({ types: ["session.inbox.enqueued"], signal: userActive.signal })) {
-          const item = (event as { data?: { item?: { type?: string; payload?: { metadata?: { source?: unknown } } } } }).data?.item
-          if (item?.type !== "user") continue
-          if (item.payload?.metadata?.source === "the-board") continue
-          queue.activity()
+        const types = ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+        for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
+          const { sessionID, inboxID, item } = (event as { data: { sessionID: string; inboxID: string; item?: { type?: string; payload?: { metadata?: { source?: unknown; human?: unknown } } } } }).data
+          if (event.type === "session.inbox.enqueued") {
+            const own = item?.payload?.metadata?.source === "the-board"
+            if (item?.type === "user" && !own) queue.activity()
+            // The board's own messages are synthetic, or marked as the board's; `human` marks the human's words it held for a restart.
+            if ((item?.type === "user" && !own) || item?.payload?.metadata?.human === true) asked.sent(sessionID, inboxID)
+          } else if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") asked.taken(sessionID, inboxID)
+          else if (asked.ended(sessionID)) queue.retry()
         }
       } catch {}
     })()
@@ -664,6 +679,7 @@ export default Plugin.define({
         id: `stop:${stop.id}`,
         projectID,
         sessionID: by,
+        routine: !deleted && stop.how === "finished",
         text: formatStop({
           name,
           stop,

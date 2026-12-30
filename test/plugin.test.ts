@@ -645,6 +645,51 @@ describe("messages", () => {
   })
 })
 
+describe("news while the human waits for a reply", () => {
+  const sent = (w: ReturnType<typeof world>, sessionID: string) => w.to(sessionID).join("\n\n")
+  const human = (w: ReturnType<typeof world>, sessionID: string, inboxID: string) => w.emit("session.inbox.enqueued", { sessionID, inboxID, item: { type: "user", payload: { text: "How far are you?" } } })
+
+  test("waits until the turn has ended, while the answer to a question goes at once", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const bea = w.session("bea")
+    const board = await w.boot()
+    await board.request(alma)
+    await board.request(bea)
+    const name = w.sessions.get(alma)!.title!
+    await board.call("board_ask", alma, { question: "Which one?", context: "", options: [{ label: "A", recommended: true }] })
+    human(w, alma, "m1")
+    await sleep(50)
+    w.emit("session.inbox.delivered", { sessionID: alma, inboxID: "m1" })
+    await board.call("agent_send", bea, { to: name, message: "The docs are ready." })
+    await sleep(200)
+    expect(sent(w, alma)).toBe("")
+    const [question] = (await board.rpc("list")).questions
+    await board.rpc("answer", { id: question.id, answer: "A" })
+    await until(() => w.to(alma).length === 1)
+    expect(sent(w, alma)).toContain("# Question Answered")
+    expect(sent(w, alma)).not.toContain("The docs are ready.")
+    w.sessions.get(alma)!.time.idle = Date.now()
+    w.emit("session.execution.succeeded", { sessionID: alma })
+    await until(() => sent(w, alma).includes("The docs are ready."))
+    expect(sent(w, alma)).toContain("The docs are ready.")
+  })
+
+  test("is not held for the board's own messages", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const bea = w.session("bea")
+    const board = await w.boot()
+    await board.request(alma)
+    await board.request(bea)
+    w.emit("session.inbox.enqueued", { sessionID: alma, inboxID: "m1", item: { type: "synthetic", payload: { text: "news", metadata: { source: "the-board" } } } })
+    await sleep(50)
+    await board.call("agent_send", bea, { to: w.sessions.get(alma)!.title!, message: "The docs are ready." })
+    await until(() => sent(w, alma).includes("The docs are ready."))
+    expect(sent(w, alma)).toContain("The docs are ready.")
+  })
+})
+
 describe("comments on an agent's changes", () => {
   const comments = [{ file: "src/a.txt", line: 1, quote: "new", text: "Name it." }]
 

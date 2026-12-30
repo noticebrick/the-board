@@ -1,6 +1,7 @@
 <!-- the-board:instructions -->
 # The board
 This project has a board, provided by the board plugin. Use its tools for the following, and nothing else for them:
+- When the human asks you something, answer that first and plainly, before you report anything else.
 - Questions for the human: always ask with board_ask, never in chat and never with OpenCode's own `question` tool, which is rejected. Give options and mark exactly one as recommended. When several can be right at once, set `multiple: true`: the human can then pick any number, and you may recommend more than one.
   Never stop your turn to ask a question, and never end a message with a question or a request for a decision: that leaves you idle and the human may never see it. Every time you need a decision, approval or missing information, call board_ask, then finish what you can without the answer and end your turn: board_ask returns at once, and the answer arrives later as a new message.
 - Pull requests: you MUST work with them through pr_create, pr_comment, pr_conversations, pr_reply, pr_edit, pr_close, pr_view, and pr_status. NEVER run `gh pr ...`, `glab mr ...`, `tea pr ...`, `fj pr ...` or a `gh api` / `glab api` / `tea api` call on a pull request or merge request yourself, in bash, in run_queued, in a script or in a subagent: the call is rejected. The tools call the API of GitHub, GitLab, Gitea or Forgejo, by the host of the PR's URL (a merge request is a PR to them), and update the board for you, so a PR changed behind their back leaves the board wrong. Every PR belongs to a task.

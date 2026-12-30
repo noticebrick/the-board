@@ -135,7 +135,20 @@ export type Recent = {
   agent?: string | null
 }
 
-export type Wake = (sessionID: string, text: string) => Promise<void>
+export type Wake = ((sessionID: string, text: string, about?: { human: boolean }) => Promise<void>) & {
+  /** Since when the human waits for a reply in the session: routine news is left for after that turn. */
+  waitingSince?: (sessionID: string) => Promise<number | undefined>
+}
+
+/** What a message is to a human who waits for a reply. */
+export type News = {
+  /** It can wait for the reply: something that went well, or news of others. */
+  routine?: boolean
+  /** When what a routine message reports was started: started during the turn, the turn waits for it. */
+  since?: number
+  /** The human's own words. */
+  human?: boolean
+}
 
 export type JobTag = { kind: string; url: string; watch?: string }
 
@@ -179,7 +192,7 @@ type Persisted = Omit<JobInfo, "budgetMb" | "paused"> & {
   cancelled?: boolean
 }
 
-type Undelivered = {
+type Undelivered = News & {
   id: string
   projectID: string
   sessionID: string
@@ -716,7 +729,7 @@ export class CommandQueue {
     const job = this.jobs.find((j) => j.id === id && j.projectID === projectID)
     if (!job) return "unknown"
     if (job.state === "queued") {
-      this.drop(job, "cancelled while queued")
+      this.drop(job, "cancelled while queued", { routine: true, since: job.queuedAt })
       return "dropped"
     }
     this.killed.set(job.id, "cancel")
@@ -955,6 +968,8 @@ export class CommandQueue {
       ...this.recent,
     ].filter((r, i, all) => all.slice(0, i).filter((o) => o.projectID === r.projectID).length < RECENT_LIMIT)
     const finish = job.tag ? this.finishers.get(job.projectID) : undefined
+    const failed = result.overBudget || result.timedOut || result.outputLimit || result.lost || (!result.cancelled && exitCode !== 0)
+    const news = { routine: !failed, since: job.queuedAt }
     if (job.tag?.kind === "pr-watch" && !finish) {
       // A watch job of the old design (one job per CI, review or merge). The PR watcher reports these things now.
     } else if (finish && job.tag) {
@@ -966,27 +981,28 @@ export class CommandQueue {
         .then((message) => (message === null ? null : message || fallback))
         .catch(() => fallback)
         .then((message) => {
-          if (message !== null) this.notify(job, message)
+          if (message !== null) this.notify(job, message, news)
         })
     } else {
-      this.notify(job, formatWake(job, result))
+      this.notify(job, formatWake(job, result), news)
     }
     this.emit()
     this.pump()
   }
 
-  private drop(job: Persisted, reason: string) {
+  private drop(job: Persisted, reason: string, news: News = {}) {
     this.jobs = this.jobs.filter((j) => j !== job)
     this.notify(
       job,
       ["# Queued Command Dropped", `Your queued command "${job.description}" (${job.id}) was dropped: ${reason}.`, fence(job.command, "sh")].join("\n\n"),
+      news,
     )
     this.emit()
   }
 
-  private notify(job: Persisted, text: string) {
+  private notify(job: Persisted, text: string, news: News) {
     if (this.undelivered.some((u) => u.id === job.id)) return
-    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text: forSubagent(text, job.subagent), at: Date.now() })
+    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text: forSubagent(text, job.subagent), at: Date.now(), ...news })
     this.save()
     this.scheduleFlush()
   }
@@ -995,7 +1011,7 @@ export class CommandQueue {
    * Queues a message for a session and keeps it on disk until it is sent, merged with whatever else waits for that
    * session. For a message nobody else can recreate, such as what happened on a pull request.
    */
-  deliver(item: { id: string; projectID: string; sessionID: string; text: string }) {
+  deliver(item: News & { id: string; projectID: string; sessionID: string; text: string }) {
     if (this.undelivered.some((u) => u.id === item.id)) return
     this.undelivered.push({ ...item, at: Date.now() })
     this.save()
@@ -1065,27 +1081,40 @@ export class CommandQueue {
       }
       if (this.inflight.has(key)) continue
       this.inflight.add(key)
-      const sent = new Set(items)
-      wake(items[0].sessionID, items.map((item) => item.text).join("\n\n---\n\n"))
-        .then(async () => {
-          this.note(`sent:${key}`, `sent ${items.length} message(s) to session ${items[0].sessionID.slice(4, 12)} (${items.map((i) => i.id).join(", ")})`)
-          // Recorded as delivered first, so the same answer is not queued again in between.
-          for (const item of items) await Promise.resolve(item.done?.()).catch(() => {})
-          this.undelivered = this.undelivered.filter((u) => !sent.has(u))
-          this.save()
-          if (this.undelivered.some((u) => `${u.projectID}|${u.sessionID}` === key)) this.scheduleFlush()
-        })
-        .catch((error) => {
-          this.note(`failed:${key}`, `could not send ${items.length} message(s) to session ${items[0].sessionID.slice(4, 12)} (${items.map((i) => i.id).join(", ")}): ${error instanceof Error ? error.message : String(error)}`, 60_000)
-          // A deleted session never takes it. It gets the same day of grace as a project nobody loads.
-          if (!/session.*not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${error instanceof Error ? error.message : ""}`)) return
-          const stale = new Set(items.filter((item) => Date.now() - (item.at ?? Date.now()) > STALE_MS))
-          if (stale.size === 0) return
-          this.undelivered = this.undelivered.filter((u) => !stale.has(u))
-          this.save()
-          this.note(`dropped:${key}`, `dropped ${stale.size} message(s) for session ${items[0].sessionID.slice(4, 12)}: the session is gone`)
-        })
-        .finally(() => this.inflight.delete(key))
+      void this.send(key, wake, items).finally(() => this.inflight.delete(key))
+    }
+  }
+
+  // Sends one session's messages, except the routine ones while the human waits there for a reply: those stay queued.
+  private async send(key: string, wake: Wake, items: Undelivered[]) {
+    const to = items[0].sessionID
+    let due = items
+    if (items.some((item) => item.routine)) {
+      // The human's own words in the batch start the wait themselves.
+      const since = items.find((item) => item.human)?.at ?? (await wake.waitingSince?.(to).catch(() => undefined))
+      if (since !== undefined) due = items.filter((item) => !item.routine || (item.since ?? 0) >= since)
+      if (due.length < items.length) this.note(`held:${key}`, `holding ${items.length - due.length} message(s) for session ${to.slice(4, 12)} until the human has a reply`, 10 * 60_000)
+    }
+    if (due.length === 0) return
+    const ids = `(${due.map((i) => i.id).join(", ")})`
+    const sent = new Set(due)
+    try {
+      await wake(to, due.map((item) => item.text).join("\n\n---\n\n"), { human: due.some((item) => item.human) })
+      this.note(`sent:${key}`, `sent ${due.length} message(s) to session ${to.slice(4, 12)} ${ids}`)
+      // Recorded as delivered first, so the same answer is not queued again in between.
+      for (const item of due) await Promise.resolve(item.done?.()).catch(() => {})
+      this.undelivered = this.undelivered.filter((u) => !sent.has(u))
+      this.save()
+      if (this.undelivered.some((u) => `${u.projectID}|${u.sessionID}` === key && !items.includes(u))) this.scheduleFlush()
+    } catch (error) {
+      this.note(`failed:${key}`, `could not send ${due.length} message(s) to session ${to.slice(4, 12)} ${ids}: ${error instanceof Error ? error.message : String(error)}`, 60_000)
+      // A deleted session never takes it. It gets the same day of grace as a project nobody loads.
+      if (!/session.*not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${error instanceof Error ? error.message : ""}`)) return
+      const stale = new Set(due.filter((item) => Date.now() - (item.at ?? Date.now()) > STALE_MS))
+      if (stale.size === 0) return
+      this.undelivered = this.undelivered.filter((u) => !stale.has(u))
+      this.save()
+      this.note(`dropped:${key}`, `dropped ${stale.size} message(s) for session ${to.slice(4, 12)}: the session is gone`)
     }
   }
 

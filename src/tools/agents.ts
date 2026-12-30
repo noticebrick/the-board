@@ -164,7 +164,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
       requireCopy(all[target]!, (await services.agentRoles.all())[target]?.copy)
       const wait = limiter.take(context.sessionID, target)
       if (wait > 0) throw new Error(`You have sent ${all[target]} several messages already. Wait for its answer; you can send again in ${wait}s.`)
-      queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message) })
+      queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message), routine: true })
       return text(`Sent to ${all[target]}. It arrives as a new prompt and ${all[target]} answers the same way: end your turn instead of waiting.`)
     },
   })
