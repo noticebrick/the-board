@@ -4,11 +4,11 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createJail, jailName, readJail, removeJail, sweepJails } from "./cgroup.js"
+import { createJail, jailName, killJail, readJail, removeJail, sweepJails } from "./cgroup.js"
 import { fence, formatWake, forSubagent } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
-import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
+import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, readShared, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
 import { closeJob, hitLimit, jobUsage, startJob, suspendJob, terminateJob, WINDOWS } from "./windows.js"
 
 export { fence, formatWake, freeMemoryMb, systemUsage }
@@ -39,7 +39,8 @@ export type QueueOptions = {
   totalBudgetPercent: number
   /**
    * A job that has no room yet lets the ones behind it start first, as long as they fit. Once it has been first in line for
-   * this many seconds, nothing starts before it, so it is not held back for ever. 0 keeps strict order.
+   * this many seconds, nothing starts before it while the light jobs are what it waits for, so it is not held back for
+   * ever. 0 keeps strict order.
    */
   starveSec: number
   defaultTimeoutSec: number
@@ -174,6 +175,8 @@ type Persisted = Omit<JobInfo, "budgetMb" | "paused"> & {
   /** The job's cgroup, when it has one (see `hardLimit`). On Windows the name of its job object. */
   jail?: string
   hardMb?: number
+  /** Saved, so that a server that restarts while the job is being killed does not run it again. */
+  cancelled?: boolean
 }
 
 type Undelivered = {
@@ -210,7 +213,7 @@ const NIX_PATHS = [join(homedir(), ".nix-profile", "bin"), "/nix/var/nix/profile
 export const SOURCE_ID = (() => {
   try {
     const hash = createHash("sha1")
-    for (const name of ["queue.ts", "format.ts", "proc.ts", "windows.ts"]) hash.update(readFileSync(fileURLToPath(new URL(name, import.meta.url))))
+    for (const name of ["queue.ts", "format.ts", "proc.ts", "windows.ts", "schedule.ts", "advice.ts", "cgroup.ts"]) hash.update(readFileSync(fileURLToPath(new URL(name, import.meta.url))))
     return hash.digest("hex")
   } catch {
     return `unknown-${Math.random()}`
@@ -370,7 +373,12 @@ export class CommandQueue {
 
   /** Takes over what projects have registered with the queue this one replaces, so none of them loses it. */
   adopt(previous: CommandQueue | undefined) {
-    const old = previous as unknown as { wakers?: Map<string, Wake | Wake[]>; finishers?: Map<string, Finisher>; listeners?: Set<() => void> } | undefined
+    const old = previous as unknown as { wakers?: Map<string, Wake | Wake[]>; finishers?: Map<string, Finisher>; listeners?: Set<() => void>; undelivered?: Undelivered[]; inflight?: Set<string>; killed?: Map<string, Reason> } | undefined
+    // The very same messages, so a send that is still on its way removes what it sent and is not sent twice.
+    const carried = old?.undelivered ?? []
+    this.undelivered = [...carried, ...this.undelivered.filter((u) => !carried.some((c) => c.id === u.id))]
+    this.inflight = old?.inflight ?? this.inflight
+    for (const [id, reason] of old?.killed ?? []) this.killed.set(id, reason)
     // A queue of an older version held one hook per project; this one holds a list.
     for (const [project, held] of old?.wakers ?? []) {
       const list = this.wakers.get(project) ?? []
@@ -443,7 +451,7 @@ export class CommandQueue {
   // The owner takes everything, including the wake-ups that wait; a server that only shows the queue takes the jobs.
   private read(own: boolean) {
     try {
-      const state = JSON.parse(readFileSync(this.stateFile, "utf8"))
+      const state = JSON.parse(readShared(this.stateFile))
       this.counter = state.counter ?? 0
       this.jobs = (state.jobs ?? []).map((job: Persisted) => ({ ...job, peakMb: job.peakMb ?? 0, restored: true }))
       this.recent = (state.recent ?? []).map((r: Recent) => ({ ...r, peakMb: r.peakMb ?? 0, overBudget: r.overBudget ?? false }))
@@ -455,7 +463,20 @@ export class CommandQueue {
       this.undelivered = [...saved, ...this.undelivered.filter((u) => !saved.some((s) => s.id === u.id))]
       if (typeof state.heldSince === "number") this.shiftQueued(state.heldSince)
       if (state.boot && state.boot !== bootId()) this.afterReboot()
-    } catch {}
+      for (const job of this.jobs) {
+        if (!job.cancelled) continue
+        this.killed.set(job.id, "cancel")
+        // The pid may belong to something else by now.
+        if (isAlive(job)) this.kill(job)
+      }
+    } catch (error) {
+      if (!own || (error as NodeJS.ErrnoException).code === "ENOENT") return
+      // The next save would write over the commands and messages in it.
+      try {
+        renameSync(this.stateFile, `${this.stateFile}.damaged`)
+      } catch {}
+      this.note("damaged", `could not read the saved queue, kept as state.json.damaged: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   private afterReboot() {
@@ -694,6 +715,8 @@ export class CommandQueue {
       return "dropped"
     }
     this.killed.set(job.id, "cancel")
+    job.cancelled = true
+    this.save()
     this.kill(job)
     return "killing"
   }
@@ -745,10 +768,12 @@ export class CommandQueue {
         process.kill(-pid, "SIGTERM")
       } catch {}
     }
-    setTimeout(() => this.reap(pid), KILL_GRACE_MS).unref()
+    const jail = job.jail
+    setTimeout(() => this.reap(pid, jail), KILL_GRACE_MS).unref()
   }
 
-  private reap(pid: number) {
+  private reap(pid: number, jail?: string) {
+    if (jail) killJail(jail)
     try {
       process.kill(-pid, "SIGKILL")
     } catch {}
@@ -791,7 +816,8 @@ export class CommandQueue {
       if (pick.blocked) {
         if (!this.blockedSince.has(pick.blocked.id)) this.blockedSince.set(pick.blocked.id, now)
       }
-      for (const id of [...this.blockedSince.keys()]) if (id !== pick.blocked?.id) this.blockedSince.delete(id)
+      // A watcher's pick does not say who waits, so it leaves the clock alone.
+      if (pick.start?.weight !== "watch") for (const id of [...this.blockedSince.keys()]) if (id !== pick.blocked?.id) this.blockedSince.delete(id)
       if (!pick.start) break
       this.start(this.jobs.find((j) => j.id === pick.start!.id)!)
     }
@@ -808,26 +834,34 @@ export class CommandQueue {
     if (WINDOWS) return this.startOnWindows(job)
     job.jail = this.options.hardLimit ? createJail(jailName(job.id), { limitMb: job.hardMb }, this.totalBudgetMb()) : undefined
     if (this.options.hardLimit && !job.jail) this.note("nojail", `no memory jail for ${job.id}: cgroups cannot be written here, so only the poll limits its memory`, 60 * 60_000)
-    const child = spawn(
-      "nice",
-      ["-n", "10", "bash", "-c", RUN_SCRIPT, "_", job.wrapped, job.logFile, job.exitFile, job.jail ?? ""],
-      {
-        cwd: job.cwd,
-        detached: true,
-        stdio: "ignore",
-        env: {
-          ...process.env,
-          CI: "1",
-          TERM: "dumb",
-          PATH: [...NIX_PATHS, process.env.PATH ?? ""].join(":"),
-          NIX_CONFIG: [process.env.NIX_CONFIG, "extra-experimental-features = nix-command flakes"].filter(Boolean).join("\n"),
-        },
-      },
-    )
-    child.on("error", (error) => {
-      appendFileSync(job.logFile, `could not start: ${error.message}\n`)
+    const failed = (error: unknown) => {
+      appendFileSync(job.logFile, `could not start: ${error instanceof Error ? error.message : String(error)}\n`)
       writeFileSync(job.exitFile, "127\n")
-    })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(
+        "nice",
+        ["-n", "10", "bash", "-c", RUN_SCRIPT, "_", job.wrapped, job.logFile, job.exitFile, job.jail ?? ""],
+        {
+          cwd: job.cwd,
+          detached: true,
+          stdio: "ignore",
+          env: {
+            ...process.env,
+            CI: "1",
+            TERM: "dumb",
+            PATH: [...NIX_PATHS, process.env.PATH ?? ""].join(":"),
+            NIX_CONFIG: [process.env.NIX_CONFIG, "extra-experimental-features = nix-command flakes"].filter(Boolean).join("\n"),
+          },
+        },
+      )
+    } catch (error) {
+      // Bun throws some of these at once (a folder that is a file, a command too long to pass) and raises no error event.
+      failed(error)
+      return this.started(job, null, null)
+    }
+    child.on("error", failed)
     child.unref()
     const pid = child.pid ?? null
     this.started(job, pid, pid === null ? null : (readProc(pid)?.start ?? null))
@@ -1036,9 +1070,16 @@ export class CommandQueue {
           this.save()
           if (this.undelivered.some((u) => `${u.projectID}|${u.sessionID}` === key)) this.scheduleFlush()
         })
-        .catch((error) =>
-          this.note(`failed:${key}`, `could not send ${items.length} message(s) to session ${items[0].sessionID.slice(4, 12)} (${items.map((i) => i.id).join(", ")}): ${error instanceof Error ? error.message : String(error)}`, 60_000),
-        )
+        .catch((error) => {
+          this.note(`failed:${key}`, `could not send ${items.length} message(s) to session ${items[0].sessionID.slice(4, 12)} (${items.map((i) => i.id).join(", ")}): ${error instanceof Error ? error.message : String(error)}`, 60_000)
+          // A deleted session never takes it. It gets the same day of grace as a project nobody loads.
+          if (!/session.*not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${error instanceof Error ? error.message : ""}`)) return
+          const stale = new Set(items.filter((item) => Date.now() - (item.at ?? Date.now()) > STALE_MS))
+          if (stale.size === 0) return
+          this.undelivered = this.undelivered.filter((u) => !stale.has(u))
+          this.save()
+          this.note(`dropped:${key}`, `dropped ${stale.size} message(s) for session ${items[0].sessionID.slice(4, 12)}: the session is gone`)
+        })
         .finally(() => this.inflight.delete(key))
     }
   }
@@ -1070,9 +1111,14 @@ export class CommandQueue {
         continue
       }
       if (!isAlive(job)) {
-        if (this.killed.has(job.id) || (WINDOWS ? hitLimit(job.jail, null) : readJail(job.jail).kills > 0)) this.complete(job, null)
+        // It may have written its exit code and ended since the read above.
+        const late = readExit(job.exitFile)
+        if (late !== undefined) this.complete(job, late)
+        else if (this.killed.has(job.id) || (WINDOWS ? hitLimit(job.jail, null) : readJail(job.jail).kills > 0)) this.complete(job, null)
         else if (job.attempts < MAX_ATTEMPTS) {
           job.state = "queued"
+          // It waits again from now: the time it ran is not time in the queue.
+          job.queuedAt = now
           job.startedAt = null
           job.pid = null
           job.pidStart = null
@@ -1127,7 +1173,25 @@ export function queueSingleton(options: Partial<QueueOptions>) {
   const next = new CommandQueue(options)
   next.adopt(existing)
   existing?.dispose?.()
+  if (existing) redirect(existing, next)
   return (holder[key] = next)
+}
+
+// A plugin instance that has not reloaded still holds the replaced queue, which would run jobs and write the state file
+// beside the new one. Everything it reaches on the old object is the new one's.
+function redirect(old: object, next: CommandQueue) {
+  const target = next as unknown as Record<string, unknown>
+  for (const name of new Set([...Object.keys(next), ...Object.getOwnPropertyNames(CommandQueue.prototype)])) {
+    if (name === "constructor") continue
+    Object.defineProperty(old, name, {
+      configurable: true,
+      get: () => {
+        const value = target[name]
+        return typeof value === "function" ? value.bind(next) : value
+      },
+      set: (value) => void (target[name] = value),
+    })
+  }
 }
 
 export const DEFAULT_ENV_DIR = join(homedir(), "environments")

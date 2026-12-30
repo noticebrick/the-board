@@ -118,6 +118,9 @@ export function readJail(dir: string | undefined | null) {
   return { kills, peakMb }
 }
 
+/** Ends every process in the jail, also one that left the job's session, which a signal to the group misses. */
+export const killJail = (dir: string) => write(join(dir, "cgroup.kill"), 1)
+
 /** Removes a jail. A jail with a process left in it stays until the process is gone; sweep tries again. */
 export function removeJail(dir: string | undefined | null) {
   if (!dir) return false

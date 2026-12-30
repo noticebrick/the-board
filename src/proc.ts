@@ -132,6 +132,18 @@ export function replaceFile(tmp: string, file: string) {
   }
 }
 
+/** Reads a file that Windows may refuse for a moment, for the reason replaceFile has. */
+export function readShared(file: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(file, "utf8")
+    } catch (error) {
+      if (!WINDOWS || attempt >= 50 || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+    }
+  }
+}
+
 export function readExit(file: string) {
   try {
     const code = Number.parseInt(readFileSync(file, "utf8").trim(), 10)

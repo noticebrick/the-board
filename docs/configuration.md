@@ -71,8 +71,8 @@ A command starts when all of these hold:
   The kernel's limit and the budget check still apply to every command, whatever it was promised.
 - **Alone, it always runs.** Nothing running means nothing to protect.
 
-A command that has no room yet is not passed over for ever: once it has been first in line for `starveSec` seconds, nothing
-starts before it, the running ones finish, and it goes next. The queue panel shows a running command with ▶ and a waiting one with ○.
+A command that has no room yet is not passed over for ever: once it has been first in line for `starveSec` seconds, and
+the light commands are what it waits for, nothing starts before it, the running ones finish, and it goes next. The queue panel shows a running command with ▶ and a waiting one with ○.
 
 The memory limits follow the machine's RAM: on a 16 GB machine the defaults are 1 GB, 6 GB and 1 GB free, and 2 GB, 12 GB and
 2 GB of budget, and on a 64 GB machine a heavy job may use 48 GB. A heavy job's budget is large on purpose: it is the job that

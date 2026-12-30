@@ -65,10 +65,19 @@ export function fits(job: SchedJob, running: SchedJob[], env: SchedEnv) {
 }
 
 /**
+ * Whether the blocked job would fit once the light jobs were gone. If not, it waits for a heavy job or for memory held
+ * outside the queue, and holding the others back would only stop them too.
+ */
+function drainHelps(blocked: SchedJob, running: SchedJob[], env: SchedEnv) {
+  const freed = running.filter((r) => r.weight === "light").reduce((sum, r) => sum + r.peakMb, 0)
+  return fits(blocked, running.filter((r) => r.weight === "heavy"), { ...env, freeMb: env.freeMb + freed })
+}
+
+/**
  * The next job to start, in queue order, or none. A job that does not fit does not stop the ones behind it: the first
  * that fits goes, so a light command runs beside a heavy one instead of waiting for it. The job passed over is `blocked`;
- * once it has been first in line for `starveMs`, nothing goes past it any more, and the running jobs drain until it fits.
- * Watchers go first and never wait behind anything.
+ * once it has been first in line for `starveMs`, nothing goes past it any more while draining the light jobs would let it
+ * start. Watchers go first and never wait behind anything.
  */
 export function pickNext(jobs: SchedJob[], env: SchedEnv): { start?: SchedJob; blocked?: SchedJob } {
   const running = jobs.filter((j) => j.state === "running")
@@ -80,7 +89,7 @@ export function pickNext(jobs: SchedJob[], env: SchedEnv): { start?: SchedJob; b
     if (fits(job, running, env)) {
       if (!blocked) return { start: job }
       const since = env.blockedSince.get(blocked.id) ?? env.now
-      return env.now - since >= env.starveMs ? { blocked } : { start: job, blocked }
+      return env.now - since >= env.starveMs && drainHelps(blocked, running, env) ? { blocked } : { start: job, blocked }
     }
     blocked ??= job
   }

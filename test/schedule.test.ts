@@ -84,6 +84,19 @@ describe("order and fairness", () => {
     expect(pick.start).toBeUndefined()
     expect(pick.blocked?.id).toBe("h")
   })
+  test("a heavy job that waits for another heavy one does not hold the lights back", () => {
+    const jobs = [running("h1", "heavy"), queued("h2", "heavy"), queued("l")]
+    const stuck = new Map([["h2", 1_000_000 - 90_000]])
+    expect(pickNext(jobs, env({ blockedSince: stuck })).start?.id).toBe("l")
+  })
+  test("nor does one that lacks free memory which no running job can give back", () => {
+    const stuck = new Map([["h", 1_000_000 - 90_000]])
+    const idle = [queued("h", "heavy"), queued("l")]
+    expect(pickNext(idle, env({ freeMb: 3000, blockedSince: stuck })).start?.id).toBe("l")
+    // With enough in the running lights to make the difference, it keeps its turn.
+    const draining = [running("a", "light", { peakMb: 2000 }), running("b", "light", { peakMb: 2000 }), queued("h", "heavy"), queued("l")]
+    expect(pickNext(draining, env({ freeMb: 3000, blockedSince: stuck })).start).toBeUndefined()
+  })
   test("starveMs 0 keeps strict order", () => {
     const jobs = [running("r1"), running("r2"), running("r3"), queued("h", "heavy"), queued("l")]
     expect(pickNext(jobs, env({ starveMs: 0 })).start).toBeUndefined()

@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path"
 import { weightNote } from "../advice.js"
 import { loopScript, quote, type Weight } from "../queue.js"
 import { WINDOWS } from "../windows.js"
@@ -68,7 +69,9 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
       requireCapital("description", args.description)
       const session = await sessionInfo(context.sessionID)
       const { sessionID, subagent } = await owner(context.sessionID)
-      const cwd = args.workdir ?? session?.directory ?? ctx.location.directory
+      const base = session?.directory ?? ctx.location.directory
+      // A relative folder would otherwise be resolved against the server's own.
+      const cwd = args.workdir === undefined ? base : isAbsolute(args.workdir) ? args.workdir : resolve(base, args.workdir)
       const script = args.intervalSec === undefined ? args.command : loopScript(args.command, args.intervalSec)
       const wrapped = envFile ? `nix-shell --extra-experimental-features flakes ${quote(envFile)} --run ${quote(script)}` : script
       const job = {
