@@ -48,6 +48,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Activity feed and stuck agents.** The board keeps a timeline of the newest 500 things the agents did. It marks an
   agent as stuck when it has been quiet for 15 minutes with a task that is working or verifying and nothing left to wake
   it, or when the same command failed three times in a row. The mark is for you: nothing is sent to the agent.
+- **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
+  restarts OpenCode, and then the held work goes on.
 - **Desktop panel.** A Board tab in the side panel of OpenCode Desktop, drawn with the app's own controls and theme, with a
   notification for each new question.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
@@ -165,6 +167,18 @@ the panel closed, for every project on the servers the app is connected to.
 
 The panel shows the board of the session's project on the session's server. On another server the plugin has to be
 installed there too.
+
+### Restart when idle
+
+Press **Restart when idle** above the queue panel (also in the command palette), for example after updating OpenCode or a
+plugin. It covers every project on the server. While it waits, the board names the agents and commands it waits for, and
+offers **Cancel** and **Restart now**. Watchers and paused commands are taken up again after the restart.
+
+| OpenCode runs as                                                                 | When idle                                                         |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Background service (`opencode service`) on Linux                                 | The board restarts it.                                            |
+| Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run the `service restart` command it shows. |
+| `opencode serve`                                                                 | **Ready to restart**: stop it and start it again.                 |
 
 ### Web
 

@@ -1,4 +1,5 @@
 import type { AgentInfo } from "./agents"
+import type { RestartState } from "./restart"
 import type { Counts, JobRow, RecentRow } from "./sync"
 import type { ProjectAccount } from "./view/project-accounts"
 import type { Question } from "./questions"
@@ -19,6 +20,8 @@ export type Snapshot = {
     cpuPercent: number
     jobs: JobRow[]
     recent: RecentRow[]
+    /** The waiting restart. Left out by a server that cannot hold for one. */
+    restart?: RestartState
   }
   /** The git account this project signs in with, and the others on its host. Left out where it is not known (the TUI's whole-board list). */
   account?: ProjectAccount

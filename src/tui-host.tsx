@@ -55,6 +55,7 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     answer: (input) => raw.answer(input, where()),
     dismiss: (input) => raw.dismiss(input, where()),
     archive: (input) => raw.archive(input, where()),
+    restart: (input) => raw.restart(input, where()),
     deleteTask: (input) => raw.deleteTask(input, where()),
     btw: (input) => raw.btw(input, where()),
     jobLog: (input) => raw.jobLog(input, where()) as ReturnType<BoardApi["jobLog"]>,

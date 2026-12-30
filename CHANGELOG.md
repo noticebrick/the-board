@@ -8,6 +8,8 @@ First public release.
   stopped or failed. Selecting an item opens what it is about.
 - The Agents tab marks an agent that looks stuck, with the reason: quiet for 15 minutes (the `stuckMinutes` option) with an
   unfinished task and nothing left to wake it, or the same command failed three times in a row.
+- **Restart when idle**: the board holds new commands and messages, waits until no agent is in a turn and no command runs, and restarts
+  OpenCode, after which the held work goes on. It restarts the background service on Linux itself, and shows **Ready to restart** elsewhere.
 - Task templates: **Start agent** offers a blank task or a saved one with `{{blanks}}` that are filled in at the start. Three
   are built in, and yours are shared by every project.
 - The board shows the tokens and cost of each agent, each task and the project. A subagent's usage counts for its main agent,

@@ -16,6 +16,7 @@ import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
+import { restartControl } from "./restart.js"
 import { refusing } from "./refusal.js"
 import { hasHelp, rememberSubagent } from "./subagents.js"
 import { STATES } from "./states.js"
@@ -48,6 +49,7 @@ export default Plugin.define({
     const options = ctx.options as BoardOptions
     const projectID = ctx.location.project.id
     const queue = queueSingleton(options)
+    const restart = restartControl()
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
     const forge = { accounts, projectID }
@@ -118,10 +120,17 @@ export default Plugin.define({
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts }),
         queue: {
           ...queueSnapshot,
+          restart: restart.state(),
           jobs: queueSnapshot.jobs.map((j) => ({ ...j, agent: named[j.sessionID] || null })),
           recent: queueSnapshot.recent.map((r) => ({ ...r, agent: (r.sessionID && named[r.sessionID]) || null })),
         },
       }
+    }
+
+    // The human's words to an agent. While a restart waits they are held in the queue like everything else.
+    const prompt = async (sessionID: string, text: string) => {
+      if (restart.holding) return queue.deliver({ id: `human:${sessionID}:${Date.now()}`, projectID, sessionID, text })
+      await ctx.session.prompt({ sessionID, text, delivery: "steer", resume: true })
     }
 
     const agentOf = async (sessionID: string) => {
@@ -191,7 +200,15 @@ export default Plugin.define({
         const { sessionID, text } = input as { sessionID: string; text: string }
         await agentOf(sessionID)
         if (!text.trim()) throw new Error("The message is empty.")
-        await ctx.session.prompt({ sessionID, text: text.trim(), delivery: "steer", resume: true })
+        await prompt(sessionID, text.trim())
+        return {}
+      },
+      restart: async (input) => {
+        const { action } = input as { action: "idle" | "cancel" | "now" }
+        if (action === "idle") await restart.whenIdle()
+        else if (action === "now") await restart.restartNow()
+        else restart.cancel()
+        notify()
         return {}
       },
       stopAgent: async (input) => {
@@ -211,7 +228,7 @@ export default Plugin.define({
         if (!created?.id) throw new Error("OpenCode did not return the new session.")
         const name = await names.assign(created.id, async () => true)
         await ctx.session.update({ sessionID: created.id, title: name }).catch(() => undefined)
-        await ctx.session.prompt({ sessionID: created.id, text: task.trim(), delivery: "steer", resume: true })
+        await prompt(created.id, task.trim())
         notify()
         return { sessionID: created.id, name }
       },
@@ -299,7 +316,7 @@ export default Plugin.define({
           .filter(Boolean)
           .join("\n")
         try {
-          const reply = await ctx.session.generate({ sessionID: question.subagent?.sessionID ?? question.sessionID, prompt })
+          const reply = await restart.during("Side question", () => ctx.session.generate({ sessionID: question.subagent?.sessionID ?? question.sessionID, prompt }))
           await questions.addMessage(id, { role: "assistant", text: reply.text, at: Date.now() })
         } catch (error) {
           await questions.addMessage(id, {
@@ -320,6 +337,14 @@ export default Plugin.define({
       recorder.poke()
     }
     queue.listeners.add(notify)
+    const leaveRestart = restart.attach({
+      directory: ctx.location.directory,
+      queue,
+      sessions: async () => ((await ctx.session.list({ limit: 200, order: "desc" })) as unknown as { data: { id: string; title?: string; time?: SessionTimes }[] }).data,
+      wait: (sessionID) => ctx.session.wait({ sessionID } as Parameters<typeof ctx.session.wait>[0]),
+      names: () => names.all(),
+      changed: notify,
+    })
     // An account added, removed or refused refreshes every open board of this project.
     const stopAccounts = accounts.onChange(notify)
 
@@ -432,8 +457,9 @@ export default Plugin.define({
     }
     void (async () => {
       try {
-        const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+        const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
+          if (event.type === "session.execution.started") restart.turnStarted((event as { data: { sessionID: string } }).data.sessionID)
           const stop = readStop(event)
           if (!stop) continue
           void reportStop(stop).catch(() => undefined)
@@ -559,6 +585,7 @@ export default Plugin.define({
       void naming?.dispose()
       void keepName?.dispose()
       queue.listeners.delete(notify)
+      leaveRestart()
       stopAccounts()
       detach()
       void registration.dispose()
