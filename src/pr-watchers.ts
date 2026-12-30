@@ -39,7 +39,7 @@ export type WatcherDeps = {
   entries: () => Promise<Entry[]>
   snapshots: SnapshotStore
   /** Puts the message on its way to the session. The queue merges it with anything else waiting for that session. */
-  deliver: (item: { id: string; sessionID: string; text: string }) => void
+  deliver: (item: { id: string; sessionID: string; text: string; routine?: boolean }) => void
   /** Refreshes the board row of a PR, and removes it when it is merged or closed. `release` ends a waiting_human the host's state caused. */
   sync: (url: string, sessionID: string, opts?: { release?: boolean }) => Promise<SyncResult | undefined>
   /** Called when the board changed, so the UI refreshes. */
@@ -187,7 +187,9 @@ export class PrWatchers {
     const result = next(previous, poll, me)
     if (poll.snapshot.state !== "OPEN") return this.end(entry, url, previous, poll, result)
     if (result.events.length > 0 || !previous) this.active.set(url, now)
-    if (result.events.length > 0) this.deps.deliver({ id: `pr:${url}:${now}`, sessionID: entry.sessionID!, text: describeEvents(poll.pr, result.events) })
+    // Failed CI is as urgent as a failed command; the rest can wait for a reply to the human.
+    const routine = !result.events.some((e) => e.type === "ci" && e.failed.length > 0)
+    if (result.events.length > 0) this.deps.deliver({ id: `pr:${url}:${now}`, sessionID: entry.sessionID!, text: describeEvents(poll.pr, result.events), routine })
     const snapshot = result.snapshot
     if (JSON.stringify(snapshot) !== JSON.stringify(previous)) await this.deps.snapshots.put(url, snapshot)
 
@@ -216,7 +218,7 @@ export class PrWatchers {
       removed = false
     }
     const text = [told ? "" : describeEvents(poll.pr, result.events), synced?.auto ?? ""].filter(Boolean).join("\n\n")
-    if (text) this.deps.deliver({ id: `pr:${url}:${told ? "done" : "end"}`, sessionID: entry.sessionID!, text })
+    if (text) this.deps.deliver({ id: `pr:${url}:${told ? "done" : "end"}`, sessionID: entry.sessionID!, text, routine: true })
     await this.deps.snapshots.put(url, removed ? undefined : result.snapshot)
     this.notify()
   }

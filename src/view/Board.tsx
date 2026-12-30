@@ -328,8 +328,12 @@ export function Board(props: { host: BoardHost }) {
     if (choice === "task") revealTask(entry.task)
   }
 
-  const QuestionHeader = (props: { q: { question: string; context: string }; hint: string; flat?: boolean }) => {
-    const body = props.q.context.trim() || "The agent gave no context."
+  /** A proposed wish stands first, in the words a yes would add. */
+  const bodyOf = (q: { context: string; wish?: string }, empty: string) =>
+    [q.wish && `Standing wish: ${q.wish}`, q.context.trim() || (q.wish ? "" : empty)].filter(Boolean).join("\n\n")
+
+  const QuestionHeader = (props: { q: { question: string; context: string; wish?: string }; hint: string; flat?: boolean }) => {
+    const body = bodyOf(props.q, "The agent gave no context.")
     const estimatedLines = body.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 70)), 0)
     return (
       <box flexDirection="column" flexShrink={0}>
@@ -581,7 +585,7 @@ export function Board(props: { host: BoardHost }) {
             const wanted =
               rows(q.question, 70) +
               1 +
-              rows(q.context.trim() || "The agent gave no context.", 76) +
+              rows(bodyOf(q, "The agent gave no context."), 76) +
               1 +
               items.reduce(
                 (n, item, index) =>
@@ -1654,7 +1658,7 @@ export function Board(props: { host: BoardHost }) {
             <Show when={narrow()}>
               <text wrapMode="word" fg={theme.text.base} marginBottom={1}>{q.question}</text>
             </Show>
-            <text wrapMode="word" fg={color("muted")}>{q.context.trim() || "No description."}</text>
+            <text wrapMode="word" fg={color("muted")}>{bodyOf(q, "No description.")}</text>
           </box>
         )}
       </For>

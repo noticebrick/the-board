@@ -199,13 +199,13 @@ export const callsComment = (command: string) => calls(command, "commentAgent")
 export const callsAction = (command: string) => calls(command, "startAction|commentItem|closeItem|postResult")
 
 /** What the human sets for agents, and starts or tells them, on the board. */
-export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent|labelAgent")
+export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveWish|removeWish|saveSettings|startAgent|messageAgent|stopAgent|labelAgent")
 
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
 export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests from the board. Use the board_issue_ tools and board_pr_comment."
 export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use board_agent_send."
 
-export const PANEL_MESSAGE = "Roles, settings and the panel's agent buttons are the human's, on the board. Use board_agent_dispatch to start an agent and board_agent_send to write to one."
+export const PANEL_MESSAGE = "Roles, standing wishes, settings and the panel's agent buttons are the human's, on the board. Use board_agent_dispatch to start an agent, board_agent_send to write to one and board_ask with `wish` to propose a wish."
 
 export const GOAL_MESSAGE = "Only a person starts, approves and steers a goal, and answers the board's questions, from the board. Wait for the human: the board tells you what they decided."
 

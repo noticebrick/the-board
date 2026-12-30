@@ -9,6 +9,7 @@ import type { CommandQueue, QueueOptions } from "../queue.js"
 import type { QuestionStore } from "../questions.js"
 import type { BoardStore } from "../store.js"
 import type { TaskStore } from "../tasks.js"
+import type { WishStore } from "../wish-store.js"
 
 type Setup = NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>
 export type PluginContext = Parameters<Setup>[0]
@@ -64,6 +65,9 @@ export type Services = {
   notify: () => void
   /** Who the board files a session's work under. */
   owner: (sessionID: string) => Promise<Owner>
+  /** The human's standing wishes, and the name under which this project's own are kept. */
+  wishes: WishStore
+  wishScope: string
   sessionInfo: (sessionID: string) => Promise<{ title?: string; parentID?: string; directory?: string; model?: { id: string; providerID: string; variant?: string }; time?: SessionTimes; permissions?: PermissionRule[] } | undefined>
 }
 

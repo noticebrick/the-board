@@ -92,6 +92,8 @@ const question = {
       },
     },
     multiple: { type: "boolean" },
+    wish: { type: "string" },
+    wished: { type: "boolean" },
     status: { enum: ["pending", "answered", "dismissed", "lost"] },
     answer: { type: ["string", "null"] },
     askedAt: { type: "number" },
@@ -614,6 +616,21 @@ export const TheBoard = Rpc.define({
       input: { type: "object", properties: { id: { type: "string" }, hidden: { type: "boolean" } }, required: ["id", "hidden"], additionalProperties: false },
       output: none,
     },
+    // The human's standing wishes: those for every project, and this project's own.
+    wishes: {
+      input: none,
+      output: {
+        type: "object",
+        properties: { wishes: { type: "array", items: { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, project: { type: "boolean" } }, required: ["id", "text", "project"], additionalProperties: false } } },
+        required: ["wishes"],
+        additionalProperties: false,
+      },
+    },
+    saveWish: {
+      input: { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, project: { type: "boolean" } }, required: ["text", "project"], additionalProperties: false },
+      output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    },
+    removeWish: { input: idOnly, output: none },
     // The roles an agent can be started with, one list for the whole installation.
     roles: {
       input: none,
