@@ -3,12 +3,13 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { MERGE_MESSAGE, QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, callsMerge, rawPrCommand, readsToken } from "./guard.js"
+import { MERGE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, callsMerge, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
-import { registerAgentTools, registerDispatchTool, registerStatusTool } from "./tools/agents.js"
+import { createSession, registerAgentTools, registerDispatchTool, registerStatusTool } from "./tools/agents.js"
+import { globalState } from "./json-store.js"
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
@@ -21,10 +22,10 @@ import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
 import { restartControl } from "./restart.js"
 import { refusing } from "./refusal.js"
-import { hasHelp, rememberSubagent } from "./subagents.js"
+import { hasHelp, rememberSubagent, workingSubagents } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
-import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
+import { activity, buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
 import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
 import { diffParts, hashPart } from "./sync-server.js"
 import { ActivityLog } from "./activity.js"
@@ -48,6 +49,9 @@ import { trackUsage } from "./usage-tracker.js"
 const AGENTS_MARKER = "<!-- the-board:instructions -->"
 const AGENTS = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8")
 
+const notFound = (error: unknown) =>
+  /not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${(error as { name?: string })?.name ?? ""} ${error instanceof Error ? error.message : ""}`)
+
 export default Plugin.define({
   id: "the-board",
   async setup(ctx) {
@@ -68,8 +72,11 @@ export default Plugin.define({
     const dispatches = new DispatchStore(ctx.storage, `dispatches/${projectID}`)
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
 
-    const sessionInfo = async (sessionID: string) =>
-      (await ctx.session.get({ sessionID }).catch(() => undefined)) as Awaited<ReturnType<Services["sessionInfo"]>>
+    // OpenCode keeps a session's folder under `location`.
+    const sessionInfo = async (sessionID: string) => {
+      const info = (await ctx.session.get({ sessionID }).catch(() => undefined)) as (NonNullable<Awaited<ReturnType<Services["sessionInfo"]>>> & { location?: { directory: string } }) | undefined
+      return info && { ...info, directory: info.location?.directory }
+    }
 
     // When each named session last did something. The board asks every 5 seconds, so a short cache keeps it to one
     // lookup per session per few seconds however many boards are open.
@@ -81,7 +88,7 @@ export default Plugin.define({
       try {
         value = ((await ctx.session.get({ sessionID })) as { time?: SessionTimes }).time ?? {}
       } catch (error) {
-        value = /not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${error instanceof Error ? error.message : ""}`) ? null : undefined
+        value = notFound(error) ? null : undefined
       }
       timesCache.set(sessionID, { at: Date.now(), value })
       return value
@@ -92,8 +99,19 @@ export default Plugin.define({
 
     const agentsOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], jobs: Parameters<typeof runningJobs>[0]) => {
       const times: Record<string, SessionTimes | null | undefined> = {}
-      await Promise.all(Object.keys(named).map(async (id) => void (times[id] = await sessionTimes(id))))
-      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), now: Date.now() })
+      const helpers: Record<string, number> = {}
+      // Subagents' times come from the same cache. One that cannot be read is not counted as working.
+      const cached = async (id: string) => {
+        const time = await sessionTimes(id)
+        return time ? { time } : undefined
+      }
+      await Promise.all(
+        Object.keys(named).map(async (id) => {
+          times[id] = await sessionTimes(id)
+          helpers[id] = (await workingSubagents(id, cached)).length
+        }),
+      )
+      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, now: Date.now() })
     }
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
@@ -238,15 +256,12 @@ export default Plugin.define({
       startAgent: async (input) => {
         const { task, directory } = input as { task: string; directory?: string }
         if (!task.trim()) throw new Error("The task is empty.")
-        const folder = directory?.trim() || ctx.location.directory
-        if (!isAbsolute(folder) || !existsSync(folder)) throw new Error(`There is no folder "${folder}".`)
-        const created = (await ctx.session.create({ location: { directory: folder } } as Parameters<typeof ctx.session.create>[0])) as { id?: string }
-        if (!created?.id) throw new Error("OpenCode did not return the new session.")
-        const name = await names.assign(created.id, async () => true)
-        await ctx.session.update({ sessionID: created.id, title: name }).catch(() => undefined)
-        await prompt(created.id, task.trim())
+        const sessionID = await createSession(ctx, projectID, directory?.trim() || ctx.location.directory)
+        const name = await names.assign(sessionID, async () => true)
+        await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
+        await prompt(sessionID, task.trim())
         notify()
-        return { sessionID: created.id, name }
+        return { sessionID, name }
       },
       archive: async (input) => {
         await tasks.archive((input as { id: string }).id)
@@ -313,9 +328,9 @@ export default Plugin.define({
       },
       btw: async (input) => {
         const { id, text: ask } = input as { id: string; text: string }
-        const question = await questions.get(id)
+        // The question with the new message at its end. Storage hands out copies, so one read before would not have it.
+        const question = await questions.addMessage(id, { role: "user", text: ask, at: Date.now() })
         if (!question) return {}
-        await questions.addMessage(id, { role: "user", text: ask, at: Date.now() })
         await questions.setThinking(id, true)
         notify()
         const history = question.thread
@@ -367,13 +382,14 @@ export default Plugin.define({
     // An account added, removed or refused refreshes every open board of this project.
     const stopAccounts = accounts.onChange(notify)
 
-    const tracker = new ToolTracker()
+    // Shared by the project's plugin instances: each hears the tool calls of its own folder, and any of them may send.
+    const tracker = globalState(`tool-calls:${projectID}`, () => new ToolTracker())
     const inToolCall = (sessionID: string) => tracker.busy(sessionID)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
         void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
-        const command = (event.input as { command?: unknown } | undefined)?.command
-        if (asksOffBoard(event.tool) || (typeof command === "string" && (rawPrCommand(command) || callsMerge(command)))) return
+        // A refused call gets no execute.after.
+        if (refusalFor(event.tool, event.input)) return
         tracker.begin(event.id, event.sessionID, event.tool)
       }),
       ctx.tool.hook("execute.after", (event) => {
@@ -449,6 +465,14 @@ export default Plugin.define({
       } catch {}
     })()
 
+    // An agent that waits for its subagents, or for an agent it started, has not stopped: what they report wakes it.
+    const waitsForOthers = async (sessionID: string) => {
+      if (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id))) return true
+      for (const [child, by] of Object.entries(await dispatches.all()))
+        if (by === sessionID && (queue.willWake(child) || activity((await sessionInfo(child))?.time, Date.now()).busy)) return true
+      return false
+    }
+
     // An agent that another agent started reports to it by itself when it stops. The wait lets a message that is on its way start
     // the next turn first, and an agent whose own command is still to finish has not stopped: its result wakes it.
     const STOP_SETTLE_MS = 2_000
@@ -456,9 +480,11 @@ export default Plugin.define({
       const by = (await dispatches.all())[stop.sessionID]
       if (!by || !firstSight(stop.id)) return
       await new Promise<void>((resolve) => void setTimeout(resolve, STOP_SETTLE_MS).unref?.())
-      const session = (await ctx.session.get({ sessionID: stop.sessionID }).catch(() => undefined)) as { time?: SessionTimes } | undefined
-      if (!turnEnded(session?.time)) return
-      if (stop.how === "finished" && queue.willWake(stop.sessionID)) return
+      // null: the session was deleted, which interrupts it first. Nothing else will ever tell the one that started it.
+      const session = (await ctx.session.get({ sessionID: stop.sessionID }).catch((error) => (notFound(error) ? null : undefined))) as { time?: SessionTimes } | null | undefined
+      const deleted = session === null
+      if (!deleted && !turnEnded(session?.time)) return
+      if (!deleted && stop.how === "finished" && (queue.willWake(stop.sessionID) || (await waitsForOthers(stop.sessionID)))) return
       const name = (await names.all())[stop.sessionID]
       if (!name || !(await sessionInfo(by))) return
       queue.deliver({
@@ -468,6 +494,7 @@ export default Plugin.define({
         text: formatStop({
           name,
           stop,
+          deleted,
           reply: await reply(stop.sessionID, session?.time?.busy).catch(() => undefined),
           agent: (await agents()).find((a) => a.sessionID === stop.sessionID),
           questions: (await questions.list()).filter((q) => q.sessionID === stop.sessionID && q.status === "pending").map((q) => q.question),
@@ -496,7 +523,7 @@ export default Plugin.define({
       entries: () => store.list(),
       snapshots,
       deliver: (item) => queue.deliver({ ...item, projectID }),
-      sync: (url, sessionID) => syncPr(url, sessionID, { optional: true }),
+      sync: (url, sessionID, opts) => syncPr(url, sessionID, { ...opts, optional: true }),
       notify,
     })
     // Jobs of the old design, restored from the queue's state file: the PR watcher has taken over, so they just stop.
@@ -505,13 +532,8 @@ export default Plugin.define({
 
     const rawGuards = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
-        if (asksOffBoard(event.tool)) throw new Error(QUESTION_MESSAGE)
-        const command = (event.input as { command?: unknown } | undefined)?.command
-        if (typeof command === "string" && rawPrCommand(command)) throw new Error(RAW_PR_MESSAGE)
-        if (typeof command === "string" && readsToken(command)) throw new Error(TOKEN_MESSAGE)
-        // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-        const code = (event.input as { code?: unknown } | undefined)?.code
-        if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) throw new Error(MERGE_MESSAGE)
+        const refusal = refusalFor(event.tool, event.input)
+        if (refusal) throw new Error(refusal)
       }),
       ctx.shell.hook("create.before", (event) => {
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
@@ -542,7 +564,7 @@ export default Plugin.define({
         await ctx.session.get({ sessionID })
         return true
       } catch (error) {
-        return !/not.?found/i.test(`${(error as { _tag?: string; name?: string })?._tag ?? ""} ${(error as { name?: string })?.name ?? ""} ${error instanceof Error ? error.message : ""}`)
+        return !notFound(error)
       }
     }
     const named = new Set<string>()

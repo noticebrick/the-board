@@ -49,7 +49,7 @@ export function readStop(event: unknown): Stop | undefined {
 
 /**
  * True the first time an event is seen. A project can have several plugin instances at once (its main folder and each
- * worktree), and each of them hears the same event.
+ * worktree). Each hears the events of its own folder's sessions, and an older OpenCode sends every event to all of them.
  */
 export function firstSight(id: string) {
   const seen = globalState("agent-stops", () => new Set<string>())
@@ -85,8 +85,14 @@ const openWork = (agent: Pick<AgentInfo, "tasks" | "prs"> | undefined, questions
 ]
 
 /** What the agent that started another one reads when that one stops. */
-export function formatStop(input: { name: string; stop: Stop; reply?: string; agent?: AgentInfo; questions: string[] }) {
+export function formatStop(input: { name: string; stop: Stop; reply?: string; agent?: AgentInfo; questions: string[]; deleted?: boolean }) {
   const { name, stop, reply } = input
+  if (input.deleted)
+    return [
+      `# ${name} Was Deleted`,
+      `${name}, an agent you started, is gone: its session was deleted, and its replies with it.`,
+      "This report is automatic.",
+    ].join("\n\n")
   const title = { finished: `${name} Stopped`, failed: `${name} Failed`, interrupted: `${name} Was Interrupted` }[stop.how]
   const how = {
     finished: "ended its turn, and no command of its own is left to wake it",

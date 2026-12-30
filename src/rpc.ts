@@ -200,6 +200,7 @@ const agent = {
     name: { type: "string" },
     busy: { type: "boolean" },
     running: { type: "number" },
+    helpers: { type: "number" },
     lastActive: { type: ["number", "null"] },
     tasks: {
       type: "array",

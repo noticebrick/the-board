@@ -7,6 +7,58 @@ test("OpenCode's question tool is refused with a pointer to board_ask, and board
   expect(QUESTION_MESSAGE).toContain("board_ask")
 })
 
+describe("a command that only carries the words", () => {
+  const harmless = [
+    'git commit -m "docs: say when gh pr create is refused"',
+    "git commit -m 'gh pr merge is for a person'",
+    `git commit -m "$(cat <<'EOF'\nfix: guard\n\nDon't run gh pr create here (use pr_create).\nEOF\n)"`,
+    `cat > notes.md <<'EOF'\nNever run gh pr merge yourself.\ngh api repos/a/b/pulls\nEOF`,
+    "git commit -F - <<-END\n\tglab mr create is wrapped now\n\tEND",
+    `grep -rn "run gh pr view" src/`,
+    `rg -c "gh auth token" src/`,
+    `echo "use gh pr create" # not gh pr merge`,
+    "ls # gh pr create",
+    `git commit -m "say \\"gh pr create\\" is refused"`,
+    "git commit -m @'\nfix: it's gh pr create that is refused\n'@",
+    `git commit -m "call gh api repos/a/b/pulls/1 no more"`,
+  ]
+  test("is let through", () => {
+    for (const command of harmless) expect([command, rawPrCommand(command), readsToken(command)]).toEqual([command, false, false])
+  })
+
+  test("is refused where the words are run", () => {
+    for (const command of [
+      "gh pr create --fill",
+      "gh pr new --fill",
+      "gh -R o/r pr merge 1",
+      "gh --repo o/r pr create",
+      `gh -R "o/r" pr merge 1`,
+      "gh pr -R o/r merge 1",
+      "cat <<EOF | bash\ngh pr merge 1\nEOF",
+      `cd "C:\\dir\\"; gh pr merge 1; echo "x"`,
+      `gh "pr" merge 1`,
+      `bash -c "gh pr merge 1"`,
+      `bash -lc 'cd x && gh pr create'`,
+      `pwsh -NoProfile -Command "gh pr merge 1"`,
+      `ssh host "cd repo && gh pr merge 1"`,
+      `echo "$(gh pr view 1)"`,
+      'echo "`gh pr view 1`"',
+      `git commit -m "x" && gh pr create`,
+      `echo "a\nb"\ngh pr merge 1`,
+      "bash <<EOF\ngh pr merge 1\nEOF",
+      "cat <<EOF\n$(gh pr view 1)\nEOF",
+      "cat <<EOF > x\ntext\nEOF\ngh pr merge 1",
+      "gh api graphql -f query='\nmutation {\n  resolveReviewThread(input: {threadId: \"x\"}) { thread { id } }\n}'",
+      `gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'`,
+      "gh api -X PUT \\\n  repos/o/r/pulls/1/merge",
+      // An unfinished quote is not understood, so the whole text counts.
+      `echo "oops && gh pr merge 1`,
+    ])
+      expect([command, rawPrCommand(command)]).toEqual([command, true])
+    for (const command of [`bash -c "gh auth token"`, `TOKEN="$(gh auth token)"`]) expect([command, readsToken(command)]).toEqual([command, true])
+  })
+})
+
 describe("the guard on Windows spellings", () => {
   test("the accounts file is refused with either slash", () => {
     for (const file of ["~/.local/share/opencode/the-board/accounts.json", "C:\\Users\\me\\.local\\share\\opencode\\the-board\\accounts.json", "C:\\\\the-board\\\\accounts.json"])

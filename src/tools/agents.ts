@@ -1,12 +1,34 @@
+import { existsSync } from "node:fs"
 import { isAbsolute } from "node:path"
-import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter } from "../agent-messages.js"
+import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter, type ModelRef } from "../agent-messages.js"
 import { formatStatus } from "../dispatches.js"
+import { globalState } from "../json-store.js"
 import { findSubagent, formatTeamMessage, listSubagents, workingSubagents } from "../subagents.js"
-import { agentName, text, type Editor, type Services } from "./context.js"
+import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
+
+// Kept outside the registration, which OpenCode runs again whenever it rebuilds the tool list.
+const limiters = (projectID: string) =>
+  globalState(`message-limits:${projectID}`, () => ({ send: new MessageLimiter(), dispatch: new MessageLimiter(3, 10 * 60 * 1000) }))
+
+export const requireFolder = (directory: string) => {
+  if (!isAbsolute(directory) || !existsSync(directory)) throw new Error(`There is no folder "${directory}".`)
+}
+
+/** A new session in a folder of this project. In another project the agent is on another board, which never reports back here. */
+export async function createSession(ctx: PluginContext, projectID: string, directory: string, model?: ModelRef) {
+  requireFolder(directory)
+  const created = (await ctx.session.create({ location: { directory }, ...(model ? { model } : {}) } as Parameters<typeof ctx.session.create>[0])) as { id?: string; projectID?: string }
+  if (!created?.id) throw new Error("OpenCode did not return the new session.")
+  if (created.projectID && created.projectID !== projectID) {
+    await ctx.session.remove({ sessionID: created.id } as Parameters<typeof ctx.session.remove>[0]).catch(() => undefined)
+    throw new Error(`"${directory}" belongs to another project: an agent there has to be started from that project.`)
+  }
+  return created.id
+}
 
 export function registerAgentTools(editor: Editor, services: Services) {
   const { queue, projectID, names, sessionInfo, owner } = services
-  const limiter = new MessageLimiter()
+  const limiter = limiters(projectID).send
   let counter = 0
 
   /** Between a main agent and its subagents. Undefined when `to` names none of them. */
@@ -70,7 +92,9 @@ export function registerAgentTools(editor: Editor, services: Services) {
         throw new Error(`No agent named "${args.to}". ${others.length ? `Agents: ${others.join(", ")}.` : "There is no other agent yet."}${team.length ? ` Your working subagents: ${listSubagents(team)}.` : ""}`)
       }
       if (target === context.sessionID) throw new Error("That is you. Send the message to another agent.")
-      if (!(await sessionInfo(target).catch(() => undefined))) throw new Error(`${all[target]}'s session no longer exists.`)
+      const recipient = await sessionInfo(target).catch(() => undefined)
+      if (!recipient) throw new Error(`${all[target]}'s session no longer exists.`)
+      if (recipient.time?.archived) throw new Error(`${all[target]} is archived, and a message would wake it. It can be reached again once the human unarchives it.`)
       const wait = limiter.take(context.sessionID, target)
       if (wait > 0) throw new Error(`You have sent ${all[target]} several messages already. Wait for its answer; you can send again in ${wait}s.`)
       queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message) })
@@ -82,7 +106,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
 export function registerDispatchTool(editor: Editor, services: Services) {
   const { ctx, queue, projectID, names, dispatches, sessionInfo } = services
   // A started agent can start more: this keeps a mistake from becoming a flood.
-  const limiter = new MessageLimiter(3, 10 * 60 * 1000)
+  const limiter = limiters(projectID).dispatch
   let counter = 0
 
   editor.add({
@@ -115,13 +139,11 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const session = await sessionInfo(context.sessionID)
       const directory = args.directory?.trim() || session?.directory || ctx.location.directory
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
+      requireFolder(directory)
       const wait = limiter.take(context.sessionID, "dispatch")
       if (wait > 0) throw new Error(`You have started several agents already. Wait for them to report; you can start another in ${wait}s.`)
       // The new agent works on the model the dispatcher works on, variant included.
-      const model = inheritModel(session?.model)
-      const created = (await ctx.session.create({ location: { directory }, ...(model ? { model } : {}) } as Parameters<typeof ctx.session.create>[0])) as { id?: string }
-      const sessionID = created?.id
-      if (!sessionID) throw new Error("OpenCode did not return the new session.")
+      const sessionID = await createSession(ctx, projectID, directory, inheritModel(session?.model))
       const name = await names.assign(sessionID, async () => true)
       await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
       await dispatches.add(sessionID, context.sessionID, await names.all())

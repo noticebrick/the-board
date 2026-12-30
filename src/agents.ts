@@ -8,6 +8,8 @@ export type AgentInfo = {
   busy: boolean
   /** How many queued commands of the agent are running right now (watchers that only wait are not counted). */
   running: number
+  /** How many subagents of the agent are in a turn right now. Left out when none is. */
+  helpers?: number
   /** When the agent last did something: now while it is busy, null when the session does not say. */
   lastActive: number | null
   /** Its tasks that are not closed or archived, the ones in progress first. */
@@ -19,15 +21,15 @@ export type AgentInfo = {
 }
 
 /** The times OpenCode keeps for a session. `busy` is when the last turn started and `idle` when the last one ended. */
-export type SessionTimes = { updated?: number; busy?: number; idle?: number }
+export type SessionTimes = { updated?: number; busy?: number; idle?: number; archived?: number }
 
 /** A turn that started and never ended: a session that crashed or was cut off, not one that is working. */
 const STUCK_MS = 10 * 60_000
 /** An agent with nothing open is listed while it was active within this long. */
 const RECENT_MS = 24 * 60 * 60_000
 
-/** An agent is active while its session runs a turn or one of its queued commands runs. */
-export const isActive = (agent: Pick<AgentInfo, "busy" | "running">) => agent.busy || agent.running > 0
+/** An agent is active while its session or a subagent's runs a turn, or one of its queued commands runs. */
+export const isActive = (agent: Pick<AgentInfo, "busy" | "running" | "helpers">) => agent.busy || agent.running > 0 || !!agent.helpers
 
 /** The jobs of the queue that say an agent is at work: running, not paused, and not a watcher that only waits. */
 export const runningJobs = (jobs: { sessionID: string; state: string; weight: string; paused?: boolean }[]) => {
@@ -37,9 +39,10 @@ export const runningJobs = (jobs: { sessionID: string; state: string; weight: st
 }
 
 /** "now", "40s ago", "12m ago", "5h ago", "3d ago", or "unknown" when the session does not say. */
-export function lastSeen(agent: Pick<AgentInfo, "busy" | "running" | "lastActive">, now: number) {
+export function lastSeen(agent: Pick<AgentInfo, "busy" | "running" | "helpers" | "lastActive">, now: number) {
   if (agent.busy) return "working now"
   if (agent.running > 0) return agent.running === 1 ? "running a command" : `running ${agent.running} commands`
+  if (agent.helpers) return agent.helpers === 1 ? "1 subagent working" : `${agent.helpers} subagents working`
   if (agent.lastActive === null) return "activity unknown"
   const s = Math.max(0, Math.round((now - agent.lastActive) / 1000))
   const span = s < 5 ? "just now" : s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 172800 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`
@@ -77,6 +80,8 @@ export function buildAgents(input: {
   times: Record<string, SessionTimes | null | undefined>
   /** Running commands per session, see runningJobs. */
   running?: Record<string, number>
+  /** Subagents in a turn per main agent. */
+  helpers?: Record<string, number>
   now: number
 }): AgentInfo[] {
   const agents: AgentInfo[] = []
@@ -86,8 +91,12 @@ export function buildAgents(input: {
     const turn = activity(time, input.now)
     const running = input.running?.[sessionID] ?? 0
     const busy = turn.busy
-    // A command that is running is activity too, so the agent was last active just now.
-    const lastActive = running > 0 ? input.now : turn.lastActive
+    const helpers = input.helpers?.[sessionID] ?? 0
+    const atWork = isActive({ busy, running, helpers })
+    // An archived session was put away by the human. It comes back when it is unarchived, so it keeps its name.
+    if (time?.archived && !atWork) continue
+    // A command or a subagent that is running is activity too, so the agent was last active just now.
+    const lastActive = running > 0 || helpers > 0 ? input.now : turn.lastActive
     const tasks = input.tasks
       .filter((t) => t.sessionID === sessionID && !t.archived && !isClosed(t))
       .toSorted((a, b) => RANK[a.status] - RANK[b.status] || b.updatedAt - a.updatedAt)
@@ -97,8 +106,8 @@ export function buildAgents(input: {
       .toSorted((a, b) => b.updatedAt - a.updatedAt)
       .map((e) => ({ url: e.url, pr: e.pr, title: e.title, state: e.state as string }))
     const recent = lastActive !== null && input.now - lastActive < RECENT_MS
-    if (!busy && running === 0 && !recent && tasks.length === 0 && prs.length === 0) continue
-    agents.push({ sessionID, name, busy, running, lastActive, tasks, prs })
+    if (!atWork && !recent && tasks.length === 0 && prs.length === 0) continue
+    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), lastActive, tasks, prs })
   }
   return agents.toSorted(
     (a, b) => Number(isActive(b)) - Number(isActive(a)) || Number(b.busy) - Number(a.busy) || (b.lastActive ?? 0) - (a.lastActive ?? 0) || a.name.localeCompare(b.name),

@@ -66,6 +66,24 @@ describe("buildAgents", () => {
     expect(agents[0].lastActive).toBeNull()
   })
 
+  test("an archived session is left out unless it is at work", () => {
+    const times = { ses_a: { idle: NOW - MIN, archived: NOW }, ses_b: { busy: NOW - 1000, updated: NOW - 50, archived: NOW }, ses_c: { idle: NOW - MIN, archived: NOW } }
+    const agents = buildAgents({ ...base, tasks: [task("a")], entries: [pr(1)], times, running: { ses_c: 1 } })
+    expect(agents.map((a) => a.name).toSorted()).toEqual(["Otis", "Rune"])
+  })
+
+  test("subagents in a turn make an idle agent active", () => {
+    const times = { ses_a: { idle: NOW - 5 * MIN }, ses_b: { idle: NOW - 3 * 24 * 60 * MIN }, ses_c: null }
+    const [alma, otis] = buildAgents({ ...base, tasks: [], entries: [], times, helpers: { ses_b: 4 } }).toSorted((a, b) => a.name.localeCompare(b.name))
+    expect(isActive(alma!)).toBe(false)
+    expect(isActive(otis!)).toBe(true)
+    expect(otis!.lastActive).toBe(NOW)
+    expect(lastSeen(otis!, NOW)).toBe("4 subagents working")
+    expect(lastSeen({ ...otis!, helpers: 1 }, NOW)).toBe("1 subagent working")
+    expect(lastSeen({ ...otis!, running: 1 }, NOW)).toBe("running a command")
+    expect(lastSeen({ ...otis!, busy: true }, NOW)).toBe("working now")
+  })
+
   test("an agent with nothing open is listed only while it was active in the last day", () => {
     const recent = buildAgents({ ...base, tasks: [], entries: [], times: { ses_a: { idle: NOW - 3 * 60 * MIN }, ses_b: { idle: NOW - 30 * 60 * MIN }, ses_c: { idle: NOW - 10 * MIN } } })
     expect(recent.map((a) => a.name)).toEqual(["Rune", "Alma"])

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import type { AgentInfo } from "../agents.js"
+import type { AgentInfo, SessionTimes } from "../agents.js"
 import type { DispatchStore } from "../dispatches.js"
 import type { Context as ForgeContext } from "../forge.js"
 import type { NameStore } from "../names.js"
@@ -52,7 +52,7 @@ export type Services = {
   notify: () => void
   /** Who the board files a session's work under. */
   owner: (sessionID: string) => Promise<Owner>
-  sessionInfo: (sessionID: string) => Promise<{ title?: string; parentID?: string; directory?: string; model?: { id: string; providerID: string; variant?: string } } | undefined>
+  sessionInfo: (sessionID: string) => Promise<{ title?: string; parentID?: string; directory?: string; model?: { id: string; providerID: string; variant?: string }; time?: SessionTimes } | undefined>
 }
 
 export const text = (content: string) => ({ content })
