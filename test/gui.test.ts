@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { emptySnapshot, type Snapshot } from "../src/board.js"
 import { setup } from "../src/gui/app.js"
 import { createFeed, failureOf, type Reply } from "../src/gui/feed.js"
-import { age, outcome, stateVariant, taskVariant } from "../src/gui/format.js"
+import { age, outcome, stateTone, taskTone } from "../src/gui/format.js"
 import { claim, createQuestionWatch, howToTell } from "../src/gui/notify.js"
 import { answerOf, togglePick } from "../src/gui/view.js"
 import { formatAnswer } from "../src/view/answer.js"
@@ -146,7 +146,8 @@ describe("questions", () => {
     const host = await open(board({ questions: [question()] }))
     const panel = host.draw()
     expect(words(panel)).toContain("Which database?")
-    expect(walk(panel).filter((node) => node.props.text === "Recommended")).toHaveLength(1)
+    expect(words(panel)).toContain("Postgres (Recommended)")
+    expect(byKey(panel, "option:q1:1")!.props.selected).toBe(true)
     byKey(panel, "send:q1")!.props.onPress()
     await host.pass(100)
     expect(host.server.calls.find((call) => call.method === "answer")).toMatchObject({ input: { id: "q1", answer: "Postgres" }, server: "local", directory: "/app" })
@@ -180,6 +181,20 @@ describe("questions", () => {
     byKey(host.draw(), "send:q1")!.props.onPress()
     await host.pass(100)
     expect(host.server.calls.find((call) => call.method === "answer")!.input.answer).toBe("SQLite")
+  })
+
+  test("Enter sends what was typed, and never a recommended answer nobody picked", async () => {
+    const host = await open(board({ questions: [question()] }))
+    const editor = byKey(host.draw(), "answer:q1")!.props.editor
+    editor.KeyPressed.Fire("Enter")
+    await host.pass(100)
+    expect(host.server.calls.some((call) => call.method === "answer")).toBe(false)
+    editor.SetText("DuckDB")
+    editor.KeyPressed.Fire("Shift+Enter")
+    editor.Insert("For now.")
+    editor.KeyPressed.Fire("Enter")
+    await host.pass(100)
+    expect(host.server.calls.find((call) => call.method === "answer")!.input).toEqual({ id: "q1", answer: "DuckDB\nFor now." })
   })
 
   test("what was typed for a question stays with it", async () => {
@@ -250,7 +265,7 @@ describe("roadmap and PRs", () => {
     const text = words(host.draw())
     expect(text).toContain("Build the parser")
     expect(text).toContain("Alma · #12 #9")
-    expect(text).toContain("Archived (1)")
+    expect(byKey(host.draw(), "archived")!.props.label).toBe("Archived, 1")
     expect(text).not.toContain("Old work")
     byKey(host.draw(), "archived")!.props.onPress()
     expect(words(host.draw())).toContain("Old work")
@@ -306,8 +321,8 @@ describe("agents and queue", () => {
     expect([age(0, 10_000), age(0, 240_000), age(0, 3 * 3_600_000), age(0, 3 * 86_400_000)]).toEqual(["now", "4m", "3h", "3d"])
     expect(outcome({ exitCode: 0, timedOut: false, cancelled: false, overBudget: false })).toEqual({ ok: true, text: "Done" })
     expect(outcome({ exitCode: null, timedOut: true, cancelled: false, overBudget: false }).text).toBe("Timed out")
-    expect([0, 0.38, 0.5, 1].map(stateVariant)).toEqual(["warning", "danger", "accent", "neutral"])
-    expect(["blocked", "working", "a status of a newer plugin"].map(taskVariant)).toEqual(["danger", "success", "neutral"])
+    expect([0, 0.38, 0.5, 1].map(stateTone)).toEqual(["warning", "danger", "accent", undefined])
+    expect(["waiting_human", "blocked", "working", "completed", "pending", "a status of a newer plugin"].map(taskTone)).toEqual(["warning", "danger", "accent", "success", undefined, undefined])
   })
 })
 
@@ -323,7 +338,7 @@ describe("what the panel says when there is no board", () => {
     host.server.fail(offline)
     byKey(host.draw(), "retry")!.props.onPress()
     await host.pass(100)
-    expect(words(host.draw())).toContain("Disconnected")
+    expect(words(host.draw())).toContain("Can't reach this server")
     host.server.fail(undefined)
     byKey(host.draw(), "retry")!.props.onPress()
     await host.pass(100)
@@ -349,7 +364,7 @@ describe("what the panel says when there is no board", () => {
       await host.pass(5000)
     }
     const text = words(host.draw())
-    expect(text).toContain("Disconnected. This is the board from")
+    expect(text).toContain("Can't reach this server · showing the board from")
     expect(text).toContain("Which database?")
   })
 
@@ -428,7 +443,7 @@ describe("the button and the built bundle", () => {
   test("the titlebar button and the tab show the number of open questions", async () => {
     const host = await open(board({ questions: [question(), question({ id: "q2" })] }))
     expect(host.added.titlebar.show()).toMatchObject({ label: "Board 2", title: "Board, 2 open questions" })
-    expect(host.added.panel.tabTitle("ses_alma")).toBe("Board (2)")
+    expect(host.added.panel.tabTitle("ses_alma")).toBe("Board 2")
     host.route(null)
     expect(host.added.titlebar.show()).toBeNull()
   })

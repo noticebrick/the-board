@@ -4,10 +4,10 @@ import type { Question } from "../questions.js"
 import { buildRoadmap } from "../roadmap.js"
 import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
-import { TASK_STATUSES, type Task } from "../tasks.js"
+import { isClosed, TASK_STATUSES, type Task } from "../tasks.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Feed } from "./feed.js"
-import { age, ago, dots, outcome, stateVariant, taskVariant } from "./format.js"
+import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
 export type Tab = "questions" | "roadmap" | "prs" | "agents" | "queue"
 export const TABS: { id: Tab; label: string }[] = [
@@ -103,13 +103,11 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const on = (run: () => void) => view.Handler(() => run())
   // The app keeps text on one line unless it is told to wrap.
   const text = (content: string, more: UiTextProps) => ui.text(content, more.noWrap ? more : { wrap: true, ...more })
-  const muted = (content: string, more: UiTextProps = {}) => text(content, { size: 12, lineHeight: 17, color: "text-muted", ...more })
-  const title = (content: string, more: UiTextProps = {}) => text(content, { size: 13, lineHeight: 18, weight: "medium", color: "text-strong", ...more })
-  const heading = (text: string) => ui.text(text, { size: 12, weight: "medium", color: "text-muted", role: "heading" })
+  // The app's text sizes: 13 for what a row is about, 12 under an option, 11 under a row's title.
+  const title = (content: string, more: UiTextProps = {}) => text(content, { size: 13, lineHeight: 16, color: "text-chrome", ...more })
+  const muted = (content: string, more: UiTextProps = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more })
+  const small = (content: string, more: UiTextProps = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more })
   const grown = { grow: 1, shrink: true, minW: 0 }
-  const line = { ...grown, truncate: true, noWrap: true }
-  const card = (key: string, children: Child[], more: UiFrameProps = {}) =>
-    ui.frame({ key, direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8, ...more }, children)
   const pressable = (label: string, run: () => void, menu = false): UiBoxProps => ({
     role: "button",
     label,
@@ -119,171 +117,199 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     menuTrigger: menu || undefined,
     onPress: on(run),
   })
+  /** A strip across the panel with a hairline under it. */
+  const strip = (props: UiFrameProps, children: Child[]) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children)
 
-  const message = (icon: IconName, head: string, body?: string, action?: UiNode) =>
-    ui.col({ w: "full", grow: 1, center: true, gap: 8, px: 24, py: 48 }, [
-      ui.icon(icon, { size: 24, color: "icon-weak" }),
-      text(head, { size: 14, weight: "medium", color: "text-strong", textAlign: "center" }),
-      body ? muted(body, { textAlign: "center", maxW: 320 }) : null,
-      action,
+  const dot = (tone: Tone, more: UiBoxProps = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more })
+
+  /** A row's icon, with the small dot the app puts on its corner. */
+  const mark = (icon: UiNode, tone?: Tone) => ui.box({ w: 16, h: 16 }, [icon, tone ? dot(tone, { pin: { right: -2, top: -1 }, outline: "bg-base" }) : null])
+  const icon = (name: IconName) => ui.icon(name, { size: 16, color: "icon-weak" })
+
+  /** A row of a list, as the app's Automations: an icon, a title, quiet lines under it, and what stands at its end. */
+  const listRow = (props: UiFrameProps & { key: string }, lead: Child, lines: Child[], end: Child[] = []) =>
+    strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end])
+
+  /** The heading of a part of a list, with its count. */
+  const listHeading = (name: string, amount: number, more: UiFrameProps = {}, lead?: Child, end?: Child) =>
+    strip({ direction: "row", gap: 6, px: 16, py: 8, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
+      lead,
+      ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
+      ui.text(String(amount), { size: 11, lineHeight: 14, color: "text-faint" }),
+      end,
+    ])
+
+  const status = (label: string, tone?: Tone) => ui.row({ gap: 6, align: "center", mt: 1 }, [tone ? dot(tone) : null, ui.text(label, { size: 11, lineHeight: 14, color: "text-muted" })])
+
+  const message = (name: IconName, head: string, body?: string, action?: UiNode) =>
+    ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
+      icon(name),
+      text(head, { size: 13, lineHeight: 20, weight: "medium", color: "text-strong", textAlign: "center", mt: 8, role: "heading" }),
+      body ? text(body, { size: 13, lineHeight: 20, color: "text-muted", textAlign: "center", maxW: 400, mt: 4 }) : null,
+      action ? ui.box({ mt: 16 }, [action]) : null,
     ])
   const retry = () => ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.retry) })
 
-  // Questions
+  // Questions: the app's own question prompt, with what the board adds to it
 
-  /** A round radio button or a square checkbox, as the option's row is what takes the press. */
-  const mark = (square: boolean, on: boolean) =>
-    ui.box({ w: 16, h: 16, mt: 1, center: true, radius: square ? 4 : 8, border: on ? "accent" : "border-strong", fill: on ? "accent" : undefined }, [
-      on ? (square ? ui.icon("check-small", { size: 14, color: "icon-on-accent" }) : ui.box({ w: 6, h: 6, radius: 3, fill: "icon-on-accent" })) : null,
-    ])
+  const card = (key: string, children: Child[], more: UiFrameProps = {}) => ui.frame({ key, direction: "col", w: "full", fill: "bg-base", radius: 10, shadow: "raised", ...more }, children)
 
   const option = (question: Question, index: number, chosen: boolean, disabled: boolean) => {
     const item = question.options[index]!
-    return ui.row(
+    return ui.option(
       {
         key: `option:${question.id}:${index}`,
+        direction: "row",
         w: "full",
         gap: 10,
         px: 10,
-        py: 8,
+        py: 7,
         radius: 6,
-        align: "start",
-        border: chosen ? "accent" : "border-weak",
+        align: "center",
+        label: item.label,
+        focusable: true,
         disabled,
-        ...pressable(item.label, () => act.pick(question, index)),
-        role: question.multiple ? "checkbox" : "radio",
         selected: chosen,
+        // A ticked box says it already. One choice of several is shown as the app shows it in its lists: a fill and a check.
+        fill: chosen && !question.multiple ? "surface-selected" : undefined,
+        hover: "surface-hover",
+        press: "surface-press",
+        onPress: on(() => act.pick(question, index)),
       },
       [
-        mark(!!question.multiple, chosen),
+        question.multiple ? ui.checkbox({ text: "", checked: chosen, presentation: true, surface: "layer-1" }) : null,
         ui.col({ ...grown, gap: 2 }, [
-          ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-            title(item.label, { shrink: true, minW: 0 }),
-            item.recommended ? ui.badge({ text: "Recommended", variant: "accent" }) : null,
-          ]),
+          text(item.recommended ? `${item.label} (Recommended)` : item.label, { size: 13, lineHeight: 20, color: "text-strong" }),
           item.description ? muted(item.description) : null,
         ]),
+        chosen && !question.multiple ? ui.icon("check", { size: 16, color: "icon-base" }) : null,
       ],
     )
   }
 
   const thread = (question: Question) =>
     ui.col(
-      { key: `thread:${question.id}`, w: "full", gap: 8 },
+      { key: `thread:${question.id}`, w: "full", gap: 12 },
       [
         ...question.thread.map((entry, index) =>
-          ui.col({ key: `message:${index}`, w: "full", gap: 2 }, [
-            heading(entry.role === "user" ? "You" : (question.agent ?? "The agent")),
-            entry.role === "user" ? text(entry.text, { size: 13, lineHeight: 20, selectable: true }) : ui.markdown({ source: entry.text, size: "normal" }),
+          ui.col({ key: `message:${index}`, w: "full", gap: 4 }, [
+            muted(entry.role === "user" ? "You" : (question.agent ?? "The agent")),
+            entry.role === "user" ? text(entry.text, { size: 13, lineHeight: 20, color: "text-strong", selectable: true }) : ui.markdown({ source: entry.text, size: "normal" }),
           ]),
         ),
         question.thinking ? ui.row({ gap: 8, align: "center" }, [ui.loader({ size: 14 }), muted(`${question.agent ?? "The agent"} is writing a reply`)]) : null,
       ],
     )
 
+  /** The bar a text is typed in, with its button, as under the app's question prompt. */
+  const inputBar = (field: UiNode, button: UiNode) => ui.row({ w: "full", minH: 44, gap: 8, pl: 16, pr: 8, py: 8, radius: 10, fill: "surface-1", shadow: "raised", align: "end" }, [field, button])
+
   const openCard = (question: Question) => {
     const sending = state.sending === question.id
     const chosen = pickedOptions(question, state.picked, state.answer.Text())
     const asking = state.asking || question.thread.length > 0 || question.thinking
-    return card(
-      `question:${question.id}`,
-      [
-        ui.row({ w: "full", gap: 8, align: "center" }, [
-          ui.row(
-            {
-              key: `asker:${question.id}`,
-              gap: 6,
-              px: 6,
-              py: 3,
-              ml: -6,
-              radius: 6,
-              align: "center",
-              shrink: true,
-              minW: 0,
-              ...pressable(`Go to ${question.agent ?? "the agent"}'s session`, () => act.session(question.sessionID, "This question")),
-              help: "Go to session",
-            },
-            [ui.icon("speech-bubble", { size: 14, color: "icon-weak" }), ui.text(question.agent ?? "Agent", { size: 13, weight: "medium", truncate: true, noWrap: true })],
-          ),
-          ui.spacer({ grow: 1 }),
-          muted(ago(question.askedAt, now), { color: "text-faint" }),
-        ]),
-        text(question.question, { w: "full", size: 15, lineHeight: 21, weight: "semibold", color: "text-strong", selectable: true, role: "heading" }),
-        question.context.trim() ? ui.markdown({ source: question.context, size: "normal" }) : null,
-        question.options.length
-          ? ui.col({ w: "full", gap: 6, role: "group", label: question.multiple ? "Pick any number" : "Pick one" }, [
-              question.multiple ? muted("Pick any number") : null,
-              ...question.options.map((_, index) => option(question, index, chosen.includes(index), sending)),
-            ])
-          : null,
+    return ui.col({ key: `question:${question.id}`, w: "full", gap: 8 }, [
+      card(
+        `card:${question.id}`,
+        [
+          ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "start" }, [
+            text(question.question, { ...grown, size: 13, lineHeight: 16, weight: "medium", color: "text-strong", selectable: true, role: "heading", my: 8 }),
+            ui.iconButton({ key: `dismiss:${question.id}`, icon: "close", variant: "ghost-muted", label: "Dismiss", help: "Dismiss", mt: 2, disabled: sending, onPress: on(() => act.dismiss(question)) }),
+          ]),
+          ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "center" }, [
+            ui.row(
+              {
+                key: `asker:${question.id}`,
+                px: 6,
+                py: 4,
+                ml: -6,
+                radius: 6,
+                shrink: true,
+                minW: 0,
+                ...pressable(`Go to ${question.agent ?? "the agent"}'s session`, () => act.session(question.sessionID, "This question")),
+                help: "Go to session",
+              },
+              [muted(dots(question.agent ?? "Agent", ago(question.askedAt, now)), { truncate: true, noWrap: true })],
+            ),
+            ui.spacer({ grow: 1 }),
+            asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) }),
+          ]),
+          question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
+          question.options.length
+            ? ui.listbox(
+                { key: `options:${question.id}`, w: "full", gap: 1, focusGroup: true, label: question.multiple ? `${question.question} Pick any number.` : question.question },
+                question.options.map((_, index) => option(question, index, chosen.includes(index), sending)),
+              )
+            : null,
+        ],
+        { pad: 6 },
+      ),
+      inputBar(
         ui.field({
           key: `answer:${question.id}`,
-          w: "full",
+          ...grown,
+          mt: 2,
+          mb: 6,
+          variant: "bare",
           editor: state.answer,
           multiline: true,
           maxH: 160,
-          placeholder: question.options.length ? "Add your own words" : "Write an answer",
-          label: "Your own words",
+          placeholder: "Type your answer…",
+          label: "Your answer",
           readOnly: sending,
+          keys: ["Enter", "Shift+Enter"],
           onSubmit: on(() => act.answer(question)),
         }),
-        ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-          ui.button({
-            key: `send:${question.id}`,
-            text: "Send answer",
-            variant: "primary",
-            size: "normal",
-            loading: sending,
-            disabled: answerOf(question, state.picked, state.answer.Text()) === undefined,
-            onPress: on(() => act.answer(question)),
-          }),
-          asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost", disabled: sending, onPress: on(act.toggleAsking) }),
-          ui.spacer({ grow: 1 }),
-          ui.button({ key: `dismiss:${question.id}`, text: "Dismiss", variant: "ghost-muted", disabled: sending, onPress: on(() => act.dismiss(question)) }),
-        ]),
-        asking
-          ? ui.col({ key: `side:${question.id}`, w: "full", gap: 10 }, [
-              ui.divider(),
-              thread(question),
-              ui.row({ w: "full", gap: 8, align: "end" }, [
-                ui.field({
-                  key: `side-field:${question.id}`,
-                  ...grown,
-                  editor: state.side,
-                  placeholder: "Ask about this question",
-                  label: "Side question",
-                  readOnly: question.thinking,
-                  onSubmit: on(() => act.ask(question)),
-                }),
-                ui.button({
-                  key: `ask:${question.id}`,
-                  text: "Ask",
-                  variant: "neutral",
-                  size: "normal",
-                  disabled: question.thinking || !state.side.Text().trim(),
-                  onPress: on(() => act.ask(question)),
-                }),
-              ]),
-            ])
-          : null,
-      ],
-      { pad: narrow ? 12 : 16, gap: 12 },
-    )
+        ui.button({
+          key: `send:${question.id}`,
+          text: "Send",
+          variant: "primary",
+          size: "normal",
+          loading: sending,
+          disabled: answerOf(question, state.picked, state.answer.Text()) === undefined,
+          onPress: on(() => act.answer(question)),
+        }),
+      ),
+      asking
+        ? ui.col({ key: `side:${question.id}`, w: "full", gap: 12, pt: 8 }, [
+            question.thread.length || question.thinking ? ui.box({ w: "full", px: 16 }, [thread(question)]) : null,
+            inputBar(
+              ui.field({
+                key: `side-field:${question.id}`,
+                ...grown,
+                mt: 2,
+                mb: 6,
+                variant: "bare",
+                editor: state.side,
+                placeholder: "Ask about this question…",
+                label: "Side question",
+                readOnly: question.thinking,
+                onSubmit: on(() => act.ask(question)),
+              }),
+              ui.button({ key: `ask:${question.id}`, text: "Ask", variant: "neutral", size: "normal", disabled: question.thinking || !state.side.Text().trim(), onPress: on(() => act.ask(question)) }),
+            ),
+          ])
+        : null,
+    ])
   }
 
   const questions = () => {
     const open = openQuestions(snapshot)
-    if (open.length === 0) return [message("circle-check", "No open questions", "Questions from your agents appear here.")]
+    if (open.length === 0) return [message("circle-check", "No open questions", "Questions from your agents appear here")]
     const current = currentQuestion(snapshot, state.openQuestion)
     return open.map((question) =>
       question === current
         ? openCard(question)
-        : card(`question:${question.id}`, [
-            ui.row({ w: "full", gap: 8, px: 12, py: 10, radius: 8, align: "center", ...pressable(question.question, () => act.open(question)) }, [
-              ui.col({ ...grown, gap: 2 }, [title(question.question, { maxLines: 2 }), muted(dots(question.agent, ago(question.askedAt, now)))]),
-              ui.icon("chevron-down", { size: 16, color: "icon-weak" }),
-            ]),
-          ]),
+        : card(
+            `question:${question.id}`,
+            [
+              ui.row({ w: "full", gap: 8, px: 10, py: 8, radius: 6, align: "center", ...pressable(question.question, () => act.open(question)) }, [
+                ui.col({ ...grown, gap: 4 }, [title(question.question, { maxLines: 2, weight: "medium", color: "text-strong" }), muted(dots(question.agent, ago(question.askedAt, now)))]),
+                icon("chevron-down"),
+              ]),
+            ],
+            { pad: 6 },
+          ),
     )
   }
 
@@ -295,15 +321,12 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const taskRow = (task: Task, depth: number, archived: boolean) => {
     const key = `task:${task.id}`
     const prs = prsOf(task.id).map((entry) => (entry.pr ? `#${entry.pr}` : "PR"))
-    return ui.row(
-      { key, w: "full", gap: 8, py: 7, pr: 8, pl: 8 + Math.min(depth, narrow ? 4 : 8) * 14, radius: 6, align: "start", ...pressable(`${task.title}, ${statusOf(task)}`, () => act.taskMenu(task, key), true) },
-      [
-        ui.col({ ...grown, gap: 2 }, [
-          title(task.title, { maxLines: 2, weight: depth === 0 ? "medium" : "regular", color: archived || task.status === "completed" ? "text-muted" : "text-strong" }),
-          archived ? null : muted(dots(task.agent, prs.join(" "), task.note) || "No note", { maxLines: 2, color: "text-faint" }),
-        ]),
-        ui.badge({ text: statusOf(task), variant: taskVariant(task.status) }),
-      ],
+    const about = dots(task.agent, prs.join(" "), task.note)
+    return listRow(
+      { key, pl: 16 + Math.min(depth, narrow ? 4 : 8) * 16, ...pressable(`${task.title}, ${statusOf(task)}`, () => act.taskMenu(task, key), true) },
+      null,
+      [title(task.title, { maxLines: 2, color: archived || isClosed(task) ? "text-muted" : "text-chrome" }), archived || !about ? null : small(about, { maxLines: 2 })],
+      [status(statusOf(task), taskTone(task.status))],
     )
   }
 
@@ -311,7 +334,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const all = buildRoadmap(snapshot.tasks)
     const active = all.filter((row) => !row.archived)
     const archived = all.filter((row) => row.archived)
-    if (all.length === 0) return message("checklist", "No tasks", "Tasks appear here when your agents plan their work.")
+    if (all.length === 0) return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work")
     const rows = [...active, ...(state.showArchived ? archived : [])]
     const divider = archived.length ? active.length : -1
     return ui.virtualList({
@@ -320,18 +343,19 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       h: "full",
       grow: 1,
       minH: 0,
-      px: 8,
-      py: 8,
       count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 48,
+      estimatedRowHeight: 56,
       version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}`,
       rowKey: (index) => (index === divider ? "archived" : `task:${rows[index > divider && divider >= 0 ? index - 1 : index]!.task.id}`),
       renderRow: (index) => {
         if (index === divider)
-          return ui.row({ key: "archived", w: "full", gap: 6, px: 8, py: 8, mt: 8, radius: 6, align: "center", ...pressable("Archived tasks", act.toggleArchived) }, [
-            ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 16, color: "icon-weak" }),
-            heading(`Archived (${archived.length})`),
-          ])
+          return listHeading(
+            "Archived",
+            archived.length,
+            { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) },
+            null,
+            ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }),
+          )
         const row = rows[index > divider && divider >= 0 ? index - 1 : index]!
         return taskRow(row.task, row.depth, row.archived)
       },
@@ -344,68 +368,64 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const prRow = (entry: Entry) => {
     const key = `pr:${entry.url}`
-    return ui.row({ key, w: "full", gap: 8, px: 12, py: 8, radius: 6, align: "start", ...pressable(entry.title, () => act.prMenu(entry, key), true) }, [
-      ui.col({ ...grown, gap: 2 }, [
+    return listRow(
+      { key, ...pressable(entry.title, () => act.prMenu(entry, key), true) },
+      icon("branch"),
+      [
         title(entry.title, { maxLines: 2 }),
-        muted(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now)), { color: "text-faint" }),
-        entry.note ? muted(entry.note, { maxLines: 3 }) : null,
-      ]),
-      ui.iconButton({ key: `browser:${entry.url}`, icon: "arrow-up-right", size: "small", label: "Open PR in browser", help: "Open PR in browser", onPress: on(() => act.browser(entry.url)) }),
-    ])
+        small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
+        entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null,
+      ],
+      [ui.iconButton({ key: `browser:${entry.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: "Open PR in browser", help: "Open PR in browser", onPress: on(() => act.browser(entry.url)) })],
+    )
   }
 
   const prs = () => {
-    if (snapshot.entries.length === 0) return [message("branch", "No open PRs", "Pull requests your agents open appear here.")]
+    if (snapshot.entries.length === 0) return [message("branch", "No open PRs", "Pull requests your agents open appear here")]
     return snapshot.states
       .slice()
       .sort((a, b) => a.urgency - b.urgency)
       .map((group) => ({ group, entries: snapshot.entries.filter((entry) => entry.state === group.id) }))
       .filter(({ entries }) => entries.length > 0)
-      .map(({ group, entries }) =>
-        ui.col({ key: `state:${group.id}`, w: "full", gap: 6 }, [
-          ui.row({ gap: 8, align: "center", px: 4 }, [ui.badge({ text: group.label, variant: stateVariant(group.urgency) }), muted(String(entries.length), { color: "text-faint" })]),
-          card(`prs:${group.id}`, entries.map(prRow), { py: 4 }),
-        ]),
-      )
+      .map(({ group, entries }) => {
+        const tone = stateTone(group.urgency)
+        return ui.col({ key: `state:${group.id}`, w: "full" }, [listHeading(group.label, entries.length, {}, tone ? dot(tone) : null), ...entries.map(prRow)])
+      })
   }
 
   // Agents
 
   const agents = () => {
-    if (snapshot.agents.length === 0) return [message("brain", "No agents", "Agents that worked in the last day or have open work appear here.")]
+    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here")]
     return snapshot.agents.map((agent) =>
-      card(
-        `agent:${agent.sessionID}`,
-        [
-          ui.row({ w: "full", gap: 8, px: 12, py: 8, radius: 6, align: "center", ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) }, [
-            title(agent.name, { weight: "semibold" }),
-            muted(lastSeen(agent, now), { ...line, color: isActive(agent) ? "status-success" : "text-faint" }),
-            ui.icon("chevron-right", { size: 16, color: "icon-weak" }),
-          ]),
-          ...agent.tasks.map((item) => {
-            const key = `agent:${agent.sessionID}:task:${item.id}`
-            const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
-            return ui.row(
-              { key, w: "full", gap: 8, px: 12, py: 6, radius: 6, align: "center", ...pressable(item.title, () => (task ? act.taskMenu(task, key) : act.session(agent.sessionID, agent.name)), !!task) },
-              [ui.icon("checklist", { size: 14, color: "icon-weak" }), ui.text(item.title, { size: 13, ...line }), ui.badge({ text: statusOf(item), variant: taskVariant(item.status) })],
-            )
-          }),
-          ...agent.prs.map((item) => {
-            const key = `agent:${agent.sessionID}:pr:${item.url}`
-            const entry = snapshot.entries.find((candidate) => candidate.url === item.url)
-            const group = stateOf(item.state)
-            return ui.row(
-              { key, w: "full", gap: 8, px: 12, py: 6, radius: 6, align: "center", ...pressable(item.title, () => (entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name)), !!entry) },
-              [
-                ui.icon("branch", { size: 14, color: "icon-weak" }),
-                ui.text(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { size: 13, ...line }),
-                ui.badge({ text: group?.label ?? item.state, variant: stateVariant(group?.urgency ?? 1) }),
-              ],
-            )
-          }),
-        ],
-        { py: 4 },
-      ),
+      ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
+        listRow(
+          { key: `agent-row:${agent.sessionID}`, ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) },
+          mark(icon("brain"), isActive(agent) ? "success" : undefined),
+          [title(agent.name, { weight: "medium" }), small(lastSeen(agent, now))],
+        ),
+        ...agent.tasks.map((item) => {
+          const key = `agent:${agent.sessionID}:task:${item.id}`
+          const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
+          return listRow(
+            { key, pl: 40, py: 8, ...pressable(item.title, () => (task ? act.taskMenu(task, key) : act.session(agent.sessionID, agent.name)), !!task) },
+            icon("checklist"),
+            [title(item.title, { maxLines: 2 })],
+            [status(statusOf(item), taskTone(item.status))],
+          )
+        }),
+        ...agent.prs.map((item) => {
+          const key = `agent:${agent.sessionID}:pr:${item.url}`
+          const entry = snapshot.entries.find((candidate) => candidate.url === item.url)
+          const group = stateOf(item.state)
+          return listRow(
+            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name)), !!entry) },
+            icon("branch"),
+            [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })],
+            [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))],
+          )
+        }),
+      ]),
     )
   }
 
@@ -415,20 +435,20 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const { jobs, recent, cpuPercent, memPercent, used, capacity } = snapshot.queue
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
-    const row = (key: string, icon: UiNode, label: string, meta: string, sessionID: string | undefined) =>
-      ui.row({ key, w: "full", gap: 10, px: 12, py: 7, radius: 6, align: "center", ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, [
-        icon,
-        ui.col({ ...grown, gap: 1 }, [title(label, { weight: "regular", maxLines: 2 }), muted(meta, { color: "text-faint", maxLines: 2 })]),
-      ])
-    const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full", gap: 6 }, [ui.row({ px: 4 }, [heading(name)]), card(`queue-card:${name}`, rows, { py: 4 })]) : null)
+    const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
+      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
+    const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null)
     const meter = (name: string, percent: number) =>
-      ui.col({ ...grown, gap: 4 }, [
-        ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { tabular: true })]),
-        ui.progressBar({ value: percent, max: 100, height: 4, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "accent", label: name }),
+      ui.col({ ...grown, gap: 12 }, [
+        ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
+        ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name }),
       ])
     return [
-      card("load", [ui.row({ w: "full", gap: 16 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]), muted(`${used} of ${capacity} slots in use`)], { pad: 12, gap: 8 }),
-      jobs.length || recent.length ? null : message("console", "No commands", "Commands your agents queue appear here."),
+      strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
+        ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
+        title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
+      ]),
+      jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section(
         "Running",
         running.map((job) =>
@@ -437,19 +457,13 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       ),
       section(
         "Waiting",
-        waiting.map((job) => row(`job:${job.id}`, ui.icon("clock", { size: 16, color: "icon-weak" }), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID)),
+        waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID)),
       ),
       section(
         "Finished",
         recent.map((job) => {
           const result = outcome(job)
-          return row(
-            `job:${job.id}`,
-            ui.icon(result.ok ? "circle-check" : "circle-x", { size: 16, tone: result.ok ? "success" : "danger" }),
-            job.description,
-            dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)),
-            job.sessionID,
-          )
+          return row(`job:${job.id}`, mark(icon("console"), result.ok ? undefined : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID)
         }),
       ),
     ]
@@ -459,43 +473,67 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const counts = snapshot.counts ?? countsOf(snapshot)
   const numbers: Record<Tab, number> = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length }
-  const tabs = ui.box({ w: "full", scrollX: true, px: narrow ? 4 : 8 }, [
-    ui.tabs({
-      key: "tabs",
-      value: state.tab,
-      variant: "underline",
-      size: narrow ? "small" : "normal",
-      items: TABS.map((item) => ({ id: item.id, label: item.label, badge: numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : undefined })),
-      onChange: view.Handler((event) => act.tab((event.value as Tab) ?? "questions")),
-    }),
+  // As the tabs of the app's Settings pages: `ui.tabs` draws a track around them, which the app does not.
+  const tabs = ui.box({ w: "full", scrollX: true, px: narrow ? 8 : 12, py: 8 }, [
+    ui.frame(
+      { key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true },
+      TABS.map((item) => {
+        const current = item.id === state.tab
+        return ui.frame(
+          {
+            key: `tab-${item.id}`,
+            direction: "row",
+            h: 24,
+            // The border takes a point of the width on each side.
+            px: (narrow ? 8 : 10) - (current ? 1 : 0),
+            radius: 6,
+            align: "center",
+            role: "tab",
+            label: numbers[item.id] ? `${item.label}, ${numbers[item.id]}` : item.label,
+            focusable: true,
+            selected: current,
+            border: current ? "border-weak" : undefined,
+            hover: current ? undefined : "surface-hover",
+            onPress: on(() => act.tab(item.id)),
+          },
+          [
+            ui.text(numbers[item.id] && (!narrow || item.id === "questions") ? `${item.label} ${numbers[item.id]}` : item.label, {
+              size: 13,
+              lineHeight: 16,
+              color: current ? "text-strong" : "text-muted",
+            }),
+          ],
+        )
+      }),
+    ),
   ])
 
   const root = (children: Child[]) => ui.col({ key: "the-board", w: "full", h: "full", minH: 0, fill: "bg-base" }, children)
-  const status = feed.status()
+  const loaded = feed.status()
 
   if (feed.loadedAt() === 0) {
-    if (status === "missing")
-      return root([message("extensions", "The board is not on this server", "Add opencode-the-board to the plugins of this server's opencode.jsonc to see its board here.", retry())])
-    if (status === "offline") return root([message("circle-exclamation", "Disconnected", "The server does not answer. The board loads when it is back.", retry())])
-    if (status === "error") return root([message("circle-exclamation", "The board did not load", feed.error(), retry())])
-    return root([ui.col({ w: "full", grow: 1, center: true, gap: 10 }, [ui.loader({ size: 20 }), muted("Loading the board")])])
+    if (loaded === "missing")
+      return root([message("extensions", "The board is not on this server", "Add opencode-the-board to the plugins of this server's opencode.jsonc to see its board here", retry())])
+    if (loaded === "offline") return root([message("circle-exclamation", "Can't reach this server", "The board loads when the server is back", retry())])
+    if (loaded === "error") return root([message("circle-exclamation", "The board did not load", feed.error(), retry())])
+    return root([ui.col({ w: "full", grow: 1, center: true, gap: 10 }, [ui.loader({ size: 16 }), title("Loading the board…", { color: "text-muted" })])])
   }
 
   const banner =
-    status === "ready"
+    loaded === "ready"
       ? null
-      : ui.row({ key: "stale", w: "full", gap: 8, px: 12, py: 8, align: "center", fill: "status-warning-bg", role: "status" }, [
-          ui.icon("warning", { size: 16, tone: "warning" }),
-          text(`${status === "offline" ? "Disconnected." : status === "missing" ? "The board plugin stopped." : "The board did not load."} This is the board from ${ago(feed.loadedAt(), now)}.`, { size: 12, ...grown }),
+      : strip({ key: "stale", direction: "row", gap: 8, px: 16, py: 8, align: "center", role: "status" }, [
+          dot("warning"),
+          text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
           retry(),
         ])
 
   const body = !NEEDS[state.tab].every((part) => feed.has(part))
-    ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 20 })])
+    ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })])
     : state.tab === "roadmap"
       ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [roadmap()])
       : ui.col(
-          { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, pad: narrow ? 8 : 12, gap: 12 },
+          { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),
         )
 
