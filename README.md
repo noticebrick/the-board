@@ -158,7 +158,7 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
 | PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
-| Agents    | See who is working on what, and go to an agent's session.                                                |
+| Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
 | Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
 
 A new question shows a system notification with the agent's name and the question, following the app's notification and
@@ -167,6 +167,9 @@ the panel closed, for every project on the servers the app is connected to.
 
 The panel shows the board of the session's project on the session's server. On another server the plugin has to be
 installed there too.
+
+The **Board** page in Settings adds and edits agent roles, hides the built-in ones, and sets how many agents started by
+agents work at once.
 
 ### Restart when idle
 

@@ -19,6 +19,8 @@ First public release.
   restarts OpenCode when idle.
 - OpenCode Desktop's Settings have a Board page: git accounts (a `gh` or `glab` login, or a pasted token), notifications, task
   templates, how many commands run at once, when an agent counts as stuck, and the comment on new PRs.
+- The desktop and web panel shows each agent's role and who started it, starts an agent with a role, and its Settings page
+  edits roles and sets how many agents work at once.
 - The Roadmap starts with a progress bar whose counts filter the list (`f`). Tasks show their status as an icon, a task with others below
   it shows how many are done and folds (`space`), and completed tasks are folded into one row that opens with everything below them.
 - The web board can notify you about new questions with browser notifications. Turn them on in the Questions tab (`b`): one
