@@ -16,6 +16,8 @@ export type RecorderDeps = {
     }
   >
   willWake: (sessionID: string) => boolean
+  /** A subagent is still working for this agent. */
+  hasHelp: (sessionID: string) => Promise<boolean>
   sessionTimes: (sessionID: string) => Promise<SessionTimes | null | undefined>
   /** The feed or the flags changed. */
   changed: () => void
@@ -56,7 +58,7 @@ export function createRecorder(deps: RecorderDeps) {
           now,
           quietMs,
         })
-        if (flag) stuck[id] = flag
+        if (flag && !(flag.kind === "quiet" && (await deps.hasHelp(id)))) stuck[id] = flag
       }
       moved = JSON.stringify(stuck) !== JSON.stringify(shared.flags)
       shared.flags = stuck

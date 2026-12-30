@@ -8,6 +8,7 @@ import type { AgentInfo } from "../src/agents.ts"
 import { CommandQueue } from "../src/queue.ts"
 import { createRecorder } from "../src/recorder.ts"
 import { stuckReason, type Run } from "../src/stuck.ts"
+import { hasHelp, rememberSubagent } from "../src/subagents.ts"
 import { countsOf } from "../src/sync.ts"
 
 const MINUTE = 60_000
@@ -135,14 +136,15 @@ describe("ActivityLog", () => {
 describe("recorder", () => {
   const quietSince = Date.now() - 10 * MINUTE
   const info = (over: Partial<AgentInfo> = {}): AgentInfo => ({ sessionID: "s", name: "Alma", busy: false, running: 0, lastActive: quietSince, tasks: [{ id: "a", title: "Fix it", status: "working" }], prs: [], ...over })
-  const setup = (over: { willWake?: boolean; agents?: () => AgentInfo[] } = {}) => {
+  const setup = (over: { willWake?: boolean; hasHelp?: boolean; startedBy?: Record<string, string>; agents?: () => AgentInfo[] } = {}) => {
     const log = new ActivityLog(memory(), unique())
     let changes = 0
     const recorder = createRecorder({
       projectID: unique(),
       log,
-      read: async () => ({ ...board(), startedBy: {}, agents: over.agents?.() ?? [info()] }),
+      read: async () => ({ ...board(), startedBy: over.startedBy ?? {}, agents: over.agents?.() ?? [info()] }),
       willWake: () => over.willWake === true,
+      hasHelp: async () => over.hasHelp === true,
       sessionTimes: async () => ({ busy: 1, idle: 2 }),
       changed: () => void changes++,
       quietMs: MINUTE,
@@ -172,6 +174,29 @@ describe("recorder", () => {
     await helped.recorder.observe()
     expect(helped.recorder.mark(info()).stuck).toBeUndefined()
     helped.recorder.dispose()
+  })
+
+  test("an agent whose subagent or started agent is still at work is not flagged", async () => {
+    const helped = setup({ hasHelp: true })
+    await helped.recorder.observe()
+    expect(helped.recorder.mark(info()).stuck).toBeUndefined()
+    helped.recorder.dispose()
+    for (const busy of [true, false]) {
+      const started = setup({ startedBy: { t: "s" }, agents: () => [info(), info({ sessionID: "t", name: "Otis", busy, tasks: [] })] })
+      await started.recorder.observe()
+      expect(started.recorder.mark(info()).stuck?.kind).toBe(busy ? undefined : "quiet")
+      started.recorder.dispose()
+    }
+  })
+
+  test("a subagent helps while it is in a turn or will be woken", async () => {
+    const [main, sub] = [unique(), unique()]
+    rememberSubagent({ sessionID: sub, title: "Helper", main })
+    const at = (time: { busy: number; idle: number }) => async () => ({ time })
+    expect(await hasHelp(main, at({ busy: 2, idle: 1 }), () => false)).toBe(true)
+    expect(await hasHelp(main, at({ busy: 1, idle: 2 }), () => false)).toBe(false)
+    expect(await hasHelp(main, at({ busy: 1, idle: 2 }), (id) => id === sub)).toBe(true)
+    expect(await hasHelp(unique(), at({ busy: 2, idle: 1 }), () => true)).toBe(false)
   })
 
   test("records an agent that stopped, and not one that will be woken", async () => {

@@ -17,7 +17,7 @@ import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
 import { refusing } from "./refusal.js"
-import { rememberSubagent } from "./subagents.js"
+import { hasHelp, rememberSubagent } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
 import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
@@ -99,6 +99,7 @@ export default Plugin.define({
         return { names: named, tasks: allTasks, entries, questions: asked, startedBy, jobs, recent, agents: await agentsOf(named, allTasks, entries, jobs) }
       },
       willWake: (sessionID) => queue.willWake(sessionID),
+      hasHelp: (sessionID) => hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)),
       sessionTimes,
       changed: () => changed(),
       quietMs: options.stuckMinutes === undefined ? undefined : options.stuckMinutes * 60_000,

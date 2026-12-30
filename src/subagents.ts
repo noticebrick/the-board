@@ -27,6 +27,10 @@ export async function workingSubagents(main: string, sessionInfo: SessionInfo): 
   return family.filter((_, i) => working[i])
 }
 
+/** True while a subagent of this main agent is in a turn, or something will still wake it. */
+export const hasHelp = async (main: string, sessionInfo: SessionInfo, willWake: (sessionID: string) => boolean) =>
+  [...seen().values()].some((s) => s.main === main && willWake(s.sessionID)) || (await workingSubagents(main, sessionInfo)).length > 0
+
 /** The one a name means: its title (ignoring case) or its session ID. "several" when a title fits more than one. */
 export function findSubagent(subagents: Subagent[], to: string): Subagent | "several" | undefined {
   const wanted = to.trim().toLowerCase()
