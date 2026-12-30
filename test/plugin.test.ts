@@ -567,6 +567,37 @@ describe("the board's agent list", () => {
   })
 })
 
+describe("what a task is waiting for", () => {
+  test("is worked out from the agent's turn, its subagents and its questions, without asking it", async () => {
+    const w = world()
+    const alma = w.session("alma", { time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    const board = await w.boot()
+    await board.request(alma)
+    await board.call("board_task_update", alma, { id: "parser", title: "Parser", status: "working" })
+    const sub = w.session("sub", { parentID: alma, title: "Read the docs", time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    await board.before("call_1", sub, "read", {})
+    await sleep(50)
+    const running = (await board.rpc("list")).work[0]
+    expect(running).toMatchObject({ task: "parser", waits: [] })
+    expect(running.now.map((r: { text: string }) => r.text)).toEqual([expect.stringMatching(/ is working$/), 'Subagent "Read the docs"'])
+    expect(Date.now() - running.now[1].seen).toBeLessThan(5_000)
+
+    await board.call("board_task_update", alma, { id: "parser", title: "Parser", status: "waiting_human", waitsFor: "the licence" })
+    await board.call("board_ask", alma, { question: "Which one?", context: "", options: [{ label: "A", recommended: true }] })
+    const listed = await board.rpc("list")
+    expect(listed.work[0].waits[0]).toMatchObject({ text: "Waiting for your answer: Which one?", you: true })
+    expect(listed.tasks[0]).toMatchObject({ waitsFor: "the licence", statusAt: expect.any(Number) })
+    // OpenCode refuses an answer with a field its schema does not name.
+    const unnamed = (schema: any, value: any, path: string): string[] => {
+      if (schema.type === "array") return value.flatMap((item: unknown, i: number) => unnamed(schema.items, item, `${path}[${i}]`))
+      if (schema.type !== "object") return []
+      return Object.entries(value).flatMap(([key, item]) => (item === undefined ? [] : schema.properties[key] ? unnamed(schema.properties[key], item, `${path}.${key}`) : [`${path}.${key}`]))
+    }
+    const { work, tasks } = (TheBoard.methods.list.output as any).properties
+    expect([...unnamed(work, listed.work, "work"), ...unnamed(tasks, listed.tasks, "tasks")]).toEqual([])
+  })
+})
+
 describe("a rule that starts agents", () => {
   const nightly = { name: "Nightly", trigger: { type: "hours", hours: 24 }, role: "builtin:coordinator", task: "Tidy up", perDay: 5, anyone: false }
 

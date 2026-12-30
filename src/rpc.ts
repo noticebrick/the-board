@@ -49,9 +49,44 @@ const task = {
     agent: { type: ["string", "null"] },
     createdAt: { type: "number" },
     updatedAt: { type: "number" },
+    statusAt: { type: "number" },
+    waitsFor: { type: "string" },
   },
   required: ["id", "title", "status", "parent", "note", "sessionID", "archived", "createdAt", "updatedAt"],
   additionalProperties: false,
+} as const
+
+// What each unfinished task waits for, runs and has done (see work.ts).
+const work = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      task: { type: "string" },
+      held: { const: true },
+      waits: {
+        type: "array",
+        items: { type: "object", properties: { text: { type: "string" }, since: { type: "number" }, you: { const: true } }, required: ["text"], additionalProperties: false },
+      },
+      now: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { kind: { enum: ["turn", "command", "subagent", "pr"] }, text: { type: "string" }, since: { type: "number" }, seen: { type: "number" } },
+          required: ["kind", "text"],
+          additionalProperties: false,
+        },
+      },
+      done: {
+        type: "array",
+        items: { type: "object", properties: { text: { type: "string" }, at: { type: "number" }, failed: { const: true } }, required: ["text", "at"], additionalProperties: false },
+      },
+      idle: { type: ["number", "null"] },
+      stuck: { type: "string" },
+    },
+    required: ["task", "waits", "now", "done"],
+    additionalProperties: false,
+  },
 } as const
 
 const state = {
@@ -252,6 +287,24 @@ const restart = {
     commands: { type: "array", items: { type: "string" } },
     how: { type: "string" },
     failed: { type: "string" },
+    target: { type: "object", properties: { commit: { type: "string" }, title: { type: "string" } }, required: ["commit", "title"], additionalProperties: false },
+    // New versions of the board (see update.ts).
+    update: {
+      type: "object",
+      properties: {
+        auto: { const: true },
+        version: {
+          type: "object",
+          properties: { commit: { type: "string" }, title: { type: "string" }, behind: { type: "number" }, checks: { enum: ["passed", "failed", "pending", "unknown"] } },
+          required: ["commit", "title", "behind", "checks"],
+          additionalProperties: false,
+        },
+        wanted: { const: true },
+        blocked: { type: "string" },
+        last: { type: "object", properties: { at: { type: "number" }, text: { type: "string" }, failed: { const: true } }, required: ["at", "text"], additionalProperties: false },
+      },
+      additionalProperties: false,
+    },
   },
   required: ["phase", "auto", "agents", "commands"],
   additionalProperties: false,
@@ -303,6 +356,7 @@ const snapshot = {
     questions: { type: "array", items: question },
     agents: { type: "array", items: agent },
     account: projectAccount,
+    work,
     queue: {
       type: "object",
       properties: {
@@ -371,6 +425,7 @@ const usage = {
     memPercent: { type: "number" },
     cpuPercent: { type: "number" },
     restart,
+    work,
   },
   required: ["capacity", "used", "freeMemoryMb", "memPercent", "cpuPercent"],
   additionalProperties: false,
@@ -593,14 +648,19 @@ export const TheBoard = Rpc.define({
       input: none,
       output: {
         type: "object",
-        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" } },
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" } },
         required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
         additionalProperties: false,
       },
     },
     saveSettings: {
-      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" } }, additionalProperties: false },
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" } }, additionalProperties: false },
       output: none,
+    },
+    // "Update when idle" (see update.ts). `current`: there was nothing newer.
+    update: {
+      input: none,
+      output: { type: "object", properties: { current: { type: "boolean" } }, required: ["current"], additionalProperties: false },
     },
     // The saved tasks, one list for the whole installation.
     templates: {

@@ -7,6 +7,8 @@ import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap
 import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
 import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
+import { workLine, workSections } from "../work.js"
+import { updateWords } from "../update-words.js"
 import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
@@ -90,6 +92,8 @@ export type Actions = {
   agentMenu(agent: AgentInfo, place: MenuPlace): void
   startAgent(): void
   restart(action: "idle" | "cancel" | "now"): void
+  /** "Update when idle". */
+  update(): void
   /** Opens what an item of the activity feed is about. */
   item(item: ActivityItem, place: MenuPlace): void
   goals: GoalActions
@@ -432,6 +436,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task.parent)?.agent : undefined
     const about = closed ? "" : dots(row.under, task.agent === above ? undefined : task.agent, prs.join(" "), task.note)
     const used = spend?.tasks[task.id]
+    const work = snapshot.work?.find((item) => item.task === task.id)
+    const line = work && workLine(work, now)
+    const opened = state.toggled.has(`work:${task.id}`)
     // The icon says it for the common ones; a word is for what is out of the ordinary.
     const worded = !closed && task.status !== "pending" && task.status !== "working"
     const tone = taskTone(task.status)
@@ -444,6 +451,22 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.col({ ...grown, gap: 3 }, [
           title(task.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
           about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+          line
+            ? ui.box({ key: `work:${task.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task.id}`)) }, [
+                small(line.text, { ...(opened ? { maxLines: 4 } : { truncate: true, noWrap: true }), color: line.alert ? "status-warning" : "text-muted" }),
+              ])
+            : null,
+          work && opened
+            ? ui.col(
+                { key: `progress:${task.id}`, w: "full", gap: 8, pt: 4, pb: 2 },
+                workSections(work, now).map((section) =>
+                  ui.col({ key: section.heading, w: "full", gap: 2 }, [
+                    small(section.heading, { weight: 500, color: "text-muted" }),
+                    ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" })),
+                  ]),
+                ),
+              )
+            : null,
           used ? small(spent(used), { tabular: true, help: spendParts(used).join("\n") }) : null,
         ]),
         worded ? ui.text(statusOf(task), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
@@ -679,17 +702,40 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           link("restart-idle", "Restart when idle", "idle"),
         ])
       const names = (label: string, list: string[]) => (list.length ? muted(`${label}: ${list.join(", ")}`) : null)
+      const { target } = hold
+      const heading = hold.phase === "ready" ? "Ready to restart" : target ? (hold.phase === "restarting" ? "Updating the board" : "Waiting to update") : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart"
       return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
-          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
-          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          title(heading, { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
           hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel"),
         ]),
+        target ? muted(`${target.commit} · ${target.title}`) : null,
         names("Agents", hold.agents),
         names("Commands", hold.commands),
         hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
         small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held"),
+      ])
+    }
+    /** A newer version of the board, with "Update when idle", and what the last update came to. */
+    const newVersion = () => {
+      const update = hold?.update
+      // While it waits to update, the restart below says so.
+      if (!update || hold.target) return null
+      const { version, last, blocked } = update
+      const words = version && updateWords(update)
+      if (!words && !last && !blocked) return null
+      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+        ui.col({ ...grown, gap: 2 }, [
+          version ? title("New version of the board") : null,
+          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
+          words ? small(words, { maxLines: 2, color: version!.checks === "failed" ? "status-danger" : "text-muted" }) : null,
+          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
+          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null,
+        ]),
+        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
+        update.wanted ? link("update-cancel", "Cancel", "cancel") : null,
       ])
     }
     return [
@@ -697,6 +743,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
       ]),
+      newVersion(),
       restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section(

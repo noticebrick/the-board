@@ -363,14 +363,24 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else openPull(feed, target)
   }
 
+  /** Opens or closes what folds: the subtasks of a task, the closed ones, or the progress of a task. */
+  const toggleFold = (key: string) => {
+    const next = new Set(toggled)
+    if (!next.delete(key)) next.add(key)
+    toggled = next
+    changed.Fire()
+  }
+
   const taskMenu = async (feed: Feed, item: Task, place: MenuPlace) => {
     const { tasks, entries } = feed.snapshot()
     const prs = entries.filter((entry) => entry.task === item.id)
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? []
     const about = worked[0]
+    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id)
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
+        ...(progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" as const }] : []),
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...(about ? [aboutItem(about)] : []),
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
@@ -380,7 +390,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         { id: "delete", title: "Delete task", icon: "trash", danger: true },
       ],
     })
-    if (choice === "session") openSession(feed, item.sessionID, "This task")
+    if (choice === "work") toggleFold(`work:${item.id}`)
+    else if (choice === "session") openSession(feed, item.sessionID, "This task")
     else if (choice === "about") openAbout(feed, about!)
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
@@ -513,6 +524,16 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       await feed.run("restart", { action })
     } catch (error) {
       Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason(error))
+    }
+    await load(feed)
+  }
+
+  const update = async (feed: Feed) => {
+    try {
+      const { current } = await feed.run<{ current: boolean }>("update", {})
+      if (current) Toast.Success("The board is up to date")
+    } catch (error) {
+      Toast.Error("Could not update the board", reason(error))
     }
     await load(feed)
   }
@@ -669,12 +690,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       showArchived = !showArchived
       changed.Fire()
     },
-    fold(key) {
-      const next = new Set(toggled)
-      if (!next.delete(key)) next.add(key)
-      toggled = next
-      changed.Fire()
-    },
+    fold: toggleFold,
     filter(tone) {
       filter = tone
       changed.Fire()
@@ -688,6 +704,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
+    update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),
     goals: goals.actions(feed),
     projects: {

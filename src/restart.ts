@@ -4,8 +4,10 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { activity, type SessionTimes } from "./agents.js"
+import type { HelperInput, Update } from "./apply-update.js"
 import { globalState } from "./json-store.js"
 import type { CommandQueue } from "./queue.js"
+import type { UpdateState } from "./update.js"
 
 /**
  * "Restart when idle": the queue starts nothing and sends no message until no agent is in a turn and no command runs, then
@@ -15,6 +17,8 @@ import type { CommandQueue } from "./queue.js"
 
 /** How long the server must stay idle: a turn that ends is often followed by the next one at once. */
 export const SETTLE_MS = 3000
+/** Longer before an update, which nobody may be watching for. */
+export const UPDATE_SETTLE_MS = 20_000
 /** A restart that has not replaced this process by now did not happen. */
 export const LIFT_MS = 120_000
 
@@ -30,6 +34,10 @@ export type RestartState = {
   how?: string
   /** Why the last restart did not happen. */
   failed?: string
+  /** The version the restart updates the board to. */
+  target?: { commit: string; title: string }
+  /** New versions of the board (see update.ts). */
+  update?: UpdateState
 }
 
 export const stateDir = (env: NodeJS.ProcessEnv = process.env) => join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local", "state"), "opencode")
@@ -63,6 +71,15 @@ export function restartMethod(input: { platform: string; argv: string[]; file: s
   return { auto: false, how: "Stop opencode serve and start it again." }
 }
 
+/**
+ * How an update restarts this server. It runs the restart from a process of its own, as a person would from a terminal,
+ * so it works for the background service on Windows too.
+ */
+export function updateMethod(input: { platform: string; file: string | undefined }): Method {
+  if (input.file && (input.platform === "linux" || input.platform === "win32")) return { auto: true, file: input.file }
+  return { auto: false, how: "The board can restart only OpenCode's background service on Linux and Windows: update it by hand." }
+}
+
 export type Step = "wait" | "settle" | "restart" | "ready" | "lift"
 
 /** What to do next with a hold. */
@@ -74,10 +91,12 @@ export function nextStep(input: {
   /** Since when nothing runs, or null while something does. */
   idleSince: number | null
   now: number
+  /** How long it must have been idle. */
+  settleMs?: number
 }): Step {
   if (input.restartingSince !== null) return input.now - input.restartingSince >= LIFT_MS ? "lift" : "wait"
   if (input.busy > 0) return "wait"
-  if (input.idleSince === null || input.now - input.idleSince < SETTLE_MS) return "settle"
+  if (input.idleSince === null || input.now - input.idleSince < (input.settleMs ?? SETTLE_MS)) return "settle"
   return input.auto ? "restart" : "ready"
 }
 
@@ -93,12 +112,13 @@ export type RestartHost = {
 }
 
 /** Starts the helper that restarts the service, detached so that it outlives this server. Resolves when it ends. */
-export function launchHelper(input: { file: string; directories: string[]; logDir: string }) {
-  mkdirSync(input.logDir, { recursive: true })
-  const log = openSync(join(input.logDir, "restart.log"), "a")
+export function launchHelper({ logDir, ...input }: HelperInput & { logDir: string }) {
+  mkdirSync(logDir, { recursive: true })
+  const log = openSync(join(logDir, "restart.log"), "a")
   try {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("./restart-helper.ts", import.meta.url)), JSON.stringify({ file: input.file, directories: input.directories })], {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./restart-helper.ts", import.meta.url)), JSON.stringify(input)], {
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", log, log],
       // OpenCode is a Bun executable: this makes it run the script as Bun would.
       env: { ...process.env, BUN_BE_BUN: "1" },
@@ -106,7 +126,7 @@ export function launchHelper(input: { file: string; directories: string[]; logDi
     child.unref()
     return new Promise<string>((resolve) => {
       child.once("error", (error) => resolve(error.message))
-      child.once("exit", (code) => resolve(`the restart command ended (exit ${code}), see ${join(input.logDir, "restart.log")}`))
+      child.once("exit", (code) => resolve(`the restart command ended (exit ${code}), see ${join(logDir, "restart.log")}`))
     })
   } finally {
     closeSync(log)
@@ -117,6 +137,7 @@ type Wait = { done: boolean; failed: boolean }
 
 type Deps = {
   method?: () => Method
+  updateMethod?: () => Method
   launch?: typeof launchHelper
   now?: () => number
 }
@@ -140,6 +161,10 @@ export class RestartControl {
   private ticking = false
   private timer: ReturnType<typeof setInterval> | undefined
   private told = ""
+  /** The update the restart applies. */
+  private update: Update | undefined
+  /** An update that waits for the server to be idle by itself: nothing is held until it is. */
+  private quiet: Update | undefined
 
   constructor(private deps: Deps = {}) {}
 
@@ -162,6 +187,8 @@ export class RestartControl {
 
   turnStarted(sessionID: string) {
     this.started.add(sessionID)
+    // A turn too short to be seen by a tick still ends the quiet time an automatic update counts.
+    if (this.phase === "off") this.idleSince = null
   }
 
   get holding() {
@@ -187,17 +214,52 @@ export class RestartControl {
       commands: this.waiting.commands,
       ...(this.phase !== "off" && !this.method.auto ? { how: this.method.how } : {}),
       ...(this.failed ? { failed: this.failed } : {}),
+      ...(this.update ? { target: { commit: this.update.to.slice(0, 7), title: this.update.title } } : {}),
     }
   }
 
-  private readMethod() {
+  private readMethod(update = this.update) {
+    if (update) return this.deps.updateMethod?.() ?? updateMethod({ platform: process.platform, file: serviceFile(stateDir(), process.pid) })
     return this.deps.method?.() ?? restartMethod({ platform: process.platform, argv: process.argv, file: serviceFile(stateDir(), process.pid), execPath: process.execPath })
   }
 
-  async whenIdle() {
-    if (this.phase !== "off") return
-    this.begin()
+  /** With an update, the restart moves the plugin's clone to it first. */
+  async whenIdle(update?: Update) {
+    if (this.phase === "restarting") return
+    if (update) {
+      const method = this.readMethod(update)
+      if (!method.auto) throw new Error(method.how)
+      this.quiet = undefined
+      this.update = update
+    }
+    if (this.phase === "off") this.begin()
+    // A restart that was already waiting takes the update with it.
+    else if (update) this.method = this.readMethod()
+    this.idleSince = null
     await this.tick()
+  }
+
+  /** The automatic update: it takes the first time the server stays idle, and holds nothing back until then. */
+  whenQuiet(update: Update) {
+    if (this.phase !== "off" || !this.readMethod(update).auto) return
+    if (this.quiet?.to !== update.to) this.idleSince = null
+    this.quiet = update
+    this.startTimer()
+  }
+
+  dropQuiet() {
+    this.quiet = undefined
+    if (this.phase === "off") this.stopTimer()
+  }
+
+  private startTimer() {
+    this.timer ??= setInterval(() => void this.tick(), 1000)
+    this.timer.unref?.()
+  }
+
+  private stopTimer() {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = undefined
   }
 
   private begin() {
@@ -209,8 +271,7 @@ export class RestartControl {
     this.restartingSince = null
     this.waiting = { agents: [], commands: [] }
     this.queue()?.hold()
-    this.timer ??= setInterval(() => void this.tick(), 1000)
-    this.timer.unref?.()
+    this.startTimer()
     this.publish()
   }
 
@@ -232,8 +293,10 @@ export class RestartControl {
     this.failed = failed
     this.restartingSince = null
     this.waiting = { agents: [], commands: [] }
-    if (this.timer) clearInterval(this.timer)
-    this.timer = undefined
+    this.update = undefined
+    this.idleSince = null
+    // An automatic update goes on waiting for its turn.
+    if (!this.quiet) this.stopTimer()
     this.queue()?.release()
     this.publish()
   }
@@ -250,7 +313,7 @@ export class RestartControl {
       if (this.round === round) this.end(reason)
     }
     try {
-      void (this.deps.launch ?? launchHelper)({ file: method.file, directories: [...this.directories], logDir: queue.options.logDir }).then(failed)
+      void (this.deps.launch ?? launchHelper)({ file: method.file, directories: [...this.directories], logDir: queue.options.logDir, ...(this.update ? { update: this.update } : {}) }).then(failed)
     } catch (error) {
       failed(error instanceof Error ? error.message : String(error))
     }
@@ -288,8 +351,30 @@ export class RestartControl {
     return busy
   }
 
+  /** What still runs: the sessions in a turn, the commands a restart waits for and a message on its way. */
+  private async running(host: RestartHost) {
+    const [sessions, named] = await Promise.all([this.busySessions(host), Promise.all(this.hosts.map((h) => h.names().catch(() => ({}))))])
+    const names: Record<string, string> = Object.assign({}, ...named)
+    const commands = [...host.queue.blocking().map((job) => job.description), ...this.work.values()]
+    return { agents: sessions.map((s) => names[s.id] ?? s.title ?? s.id).toSorted(), commands, busy: sessions.length + commands.length + (host.queue.sending ? 1 : 0) }
+  }
+
+  /** An automatic update starts its restart once the server has been idle long enough. Until then nothing changes. */
+  private async watchQuiet(host: RestartHost) {
+    const { busy } = await this.running(host)
+    const target = this.quiet
+    if (!target || this.phase !== "off") return
+    const now = this.now()
+    this.idleSince = busy > 0 ? null : (this.idleSince ?? now)
+    if (nextStep({ restartingSince: null, auto: true, busy, idleSince: this.idleSince, now, settleMs: UPDATE_SETTLE_MS }) !== "restart") return
+    this.quiet = undefined
+    this.update = target
+    this.begin()
+    this.restart()
+  }
+
   async tick() {
-    if (this.phase === "off" || this.ticking) return
+    if ((this.phase === "off" && !this.quiet) || this.ticking) return
     const host = this.hosts.at(-1)
     if (this.phase === "restarting") {
       if (nextStep({ restartingSince: this.restartingSince, auto: true, busy: 0, idleSince: null, now: this.now() }) === "lift") this.end("OpenCode did not restart.")
@@ -299,16 +384,14 @@ export class RestartControl {
     this.ticking = true
     const round = this.round
     try {
+      if (this.phase === "off") return await this.watchQuiet(host)
       host.queue.hold()
-      const [sessions, named] = await Promise.all([this.busySessions(host), Promise.all(this.hosts.map((h) => h.names().catch(() => ({})))) ])
+      const { agents, commands, busy } = await this.running(host)
       if (round !== this.round || this.phase === ("restarting" as RestartState["phase"])) return
-      const names: Record<string, string> = Object.assign({}, ...named)
-      const commands = [...host.queue.blocking().map((job) => job.description), ...this.work.values()]
-      this.waiting = { agents: sessions.map((s) => names[s.id] ?? s.title ?? s.id).toSorted(), commands }
-      const busy = sessions.length + commands.length + (host.queue.sending ? 1 : 0)
+      this.waiting = { agents, commands }
       const now = this.now()
       this.idleSince = busy > 0 ? null : (this.idleSince ?? now)
-      const step = nextStep({ restartingSince: null, auto: this.method.auto, busy, idleSince: this.idleSince, now })
+      const step = nextStep({ restartingSince: null, auto: this.method.auto, busy, idleSince: this.idleSince, now, settleMs: this.update ? UPDATE_SETTLE_MS : SETTLE_MS })
       if (step === "restart") this.restart()
       else if (step === "ready") this.phase = "ready"
       else if (step === "wait") this.phase = "waiting"

@@ -365,6 +365,8 @@ describe("review", () => {
     await w.call("board_task_update", owner, { id: "work", title: "Work", status: "working" })
     await w.call("board_pr_status", owner, { url: w.url("pulls/7"), task: "work" })
     const started = await w.rpc("startAction", { kind: "review", number: 7, post: true })
+    const waits = async () => (await w.rpc("list")).work.find((item: any) => item.task === "work")?.waits.map((item: any) => item.text) ?? []
+    expect(await waits()).toEqual([`Waiting for ${started.agent}, who is reviewing #7`])
     expect(await w.told(started.sessionID, "Review pull request #7")).toContain(sha.slice(0, 12))
     await expect(w.rpc("startAction", { kind: "review", number: 7 })).rejects.toThrow("already reviewing #7")
     await expect(w.call("board_result", started.sessionID, { summary: "Half", checked: "" })).rejects.toThrow("`checked` is empty")

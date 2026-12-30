@@ -13,7 +13,7 @@ export type Part = (typeof PARTS)[number]
 
 /** What the tab labels show. The server counts them, so a tab that is not on screen need not be loaded for its badge. */
 export type Counts = { prs: number; questions: number; roadmap: number; agents: number; stuck?: number }
-export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent" | "restart">
+export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent" | "restart"> & Pick<Snapshot, "work">
 
 /** A waiting or running command, with what the board draws of it. The command line and folder stay on the server. */
 export type JobRow = Pick<JobInfo, "id" | "description" | "weight" | "sessionID" | "state" | "queuedAt" | "startedAt" | "restored" | "paused"> & {
@@ -100,7 +100,8 @@ export function splitSnapshot(snapshot: Snapshot): Parts {
     agents: snapshot.agents.map(toAgentRow),
     jobs: snapshot.queue.jobs.map(toJobRow),
     recent: snapshot.queue.recent.map(toRecentRow),
-    usage: usageOf(snapshot.queue),
+    // With the load figures for the same reason the restart is: an older server refuses a request for a part it does not know.
+    usage: { ...usageOf(snapshot.queue), ...(snapshot.work ? { work: snapshot.work } : {}) },
     counts: countsOf(snapshot),
     account: snapshot.account ?? NO_ACCOUNT,
   }
@@ -108,14 +109,16 @@ export function splitSnapshot(snapshot: Snapshot): Parts {
 
 /** The snapshot with the given parts replaced. A part that is not given stays as it was. */
 export function mergeParts(base: Snapshot, parts: Partial<Parts>): Snapshot {
+  const { work, ...usage } = parts.usage ?? { ...usageOf(base.queue), work: base.work }
   return {
     states: parts.states ?? base.states,
     entries: parts.entries ?? base.entries,
     tasks: parts.tasks ?? base.tasks,
     questions: parts.questions ?? base.questions,
     agents: parts.agents ?? base.agents,
+    ...(work ? { work } : {}),
     queue: {
-      ...(parts.usage ?? usageOf(base.queue)),
+      ...usage,
       jobs: parts.jobs ?? base.queue.jobs,
       recent: parts.recent ?? base.queue.recent,
     },

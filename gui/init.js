@@ -143,14 +143,16 @@ var usageOf = (queue) => ({
   ...queue.restart ? { restart: queue.restart } : {}
 });
 function mergeParts(base, parts) {
+  const { work, ...usage } = parts.usage ?? { ...usageOf(base.queue), work: base.work };
   return {
     states: parts.states ?? base.states,
     entries: parts.entries ?? base.entries,
     tasks: parts.tasks ?? base.tasks,
     questions: parts.questions ?? base.questions,
     agents: parts.agents ?? base.agents,
+    ...work ? { work } : {},
     queue: {
-      ...parts.usage ?? usageOf(base.queue),
+      ...usage,
       jobs: parts.jobs ?? base.queue.jobs,
       recent: parts.recent ?? base.queue.recent
     },
@@ -962,6 +964,9 @@ function buttonsFor(on, work, state = {}) {
     more: [...work.working.length && fitting.main ? [fitting.main] : [], ...fitting.more].filter((kind) => !busy(kind))
   };
 }
+var BROKEN = ["resolving_conflicts", "fixing_ci"];
+var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
+var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
 var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
 var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => f.state === "open" && action.result?.findings.includes(f.id)) ? "findings" : "done";
 function statusLine(action, findings = []) {
@@ -1526,10 +1531,8 @@ var pullTarget = (item, entry) => ({ on: "pr", number: item.number, url: entry?.
 var entryTarget = (entry) => ({ on: "pr", number: entry.pr ?? 0, url: entry.url, title: entry.title, entry });
 var same2 = (a, b) => a.toLowerCase() === b.toLowerCase();
 var pullOf = (items, entry) => items?.pulls.find((item) => same2(item.url, entry.url));
-var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => same2(entry.url, item.url))) ?? [];
 var workFor = (acts, url) => workOn(url, acts?.actions ?? [], acts?.findings ?? {});
-var BROKEN = ["resolving_conflicts", "fixing_ci"];
-var rowButtons = (target, work) => buttonsFor(target.on, work, { head: target.head, broken: BROKEN.includes(target.entry?.state ?? "") });
+var buttonsOf = (target, work) => rowButtons(target.on, work, target.head, target.entry?.state);
 var TONES = { working: "accent", stopped: "status-warning", findings: "status-warning", done: "status-success" };
 var statusRow = (ui, action, findings, size, end) => ui.row({ w: "full", gap: 6, align: "start" }, [
   ui.box({ w: 6, h: 6, radius: 3, mt: size === 11 ? 4 : 6, fill: TONES[toneOf(action, findings)] }),
@@ -1541,7 +1544,7 @@ function itemRow(kit, acts, target, key, lines, act, offered = true) {
   const { ui, narrow, on } = kit;
   const work = workFor(acts, target.url);
   const latest = work.working[0] ?? work.latest;
-  const button = acts && offered ? mainButton(kit, target, rowButtons(target, work).main, act) : null;
+  const button = acts && offered ? mainButton(kit, target, buttonsOf(target, work).main, act) : null;
   const what = target.on === "issue" ? "issue" : "PR";
   return kit.listRow({ key, ...kit.pressable(target.title, () => act.open(target)), ...offered ? kit.context(key, (place) => act.menu(target, place)) : {} }, ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color: "icon-weak" }), [...lines, latest ? statusRow(ui, latest, work.findings, 11) : null, narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null], [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })]);
 }
@@ -1757,7 +1760,7 @@ function createItems(ctx, ui, host) {
     const choice = await host.menus.open(place, {
       minWidth: 200,
       items: [
-        ...rowButtons(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line" })),
+        ...buttonsOf(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line" })),
         ...target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" }] : [],
         { id: "comment", title: "Comment", icon: "comment" },
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
@@ -3177,6 +3180,7 @@ function addSettings(ctx, ui, input) {
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
+      { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host", keywords: "footer attribution signature pull request issue comment review" },
       { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" }
@@ -3229,7 +3233,8 @@ function addSettings(ctx, ui, input) {
           options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
           ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
           ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) })),
-          options.madeWith === undefined ? null : ui.settingsRow({ key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" }, ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed, { madeWith: !options.madeWith }) }))
+          options.madeWith === undefined ? null : ui.settingsRow({ key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" }, ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed, { madeWith: !options.madeWith }) })),
+          options.autoUpdate === undefined ? null : ui.settingsRow({ key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" }, ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed, { autoUpdate: !!event.checked }) }))
         ]) : null,
         roles || rolesFailed ? ui.settingsList({ key: "roles", title: "Roles" }, [
           ...(roles ?? []).map((role) => ui.settingsRow({ key: `row:${role.id}`, id: `role:${role.id}`, title: role.name, description: dots(ACCESS_WORDS[role.access], role.starts && "May start agents", role.model && modelName(role.model)) }, role.builtin ? ui.switch({
@@ -3336,6 +3341,62 @@ function outline(everything, toggled, filter) {
   };
   walk("", 0);
   return rows;
+}
+
+// src/work.ts
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
+function workLine(work, now) {
+  const [first] = work.waits;
+  if (first?.you)
+    return { text: timed(first.text, first.since, now), alert: true };
+  if (work.stuck)
+    return { text: `Looks stuck: ${work.stuck}`, alert: true };
+  const commands = work.now.filter((r) => r.kind === "command");
+  const helpers = work.now.filter((r) => r.kind === "subagent");
+  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
+  if (first && (work.held || work.now.length === 0))
+    return { text: timed(first.text, first.since, now) };
+  if (commands.length)
+    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
+  if (helpers.length)
+    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
+  if (work.now.length)
+    return { text: timed(work.now[0].text, work.now[0].since, now) };
+  if (work.idle !== undefined)
+    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
+  if (work.done.length)
+    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
+  return;
+}
+function workSections(work, now) {
+  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
+  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
+  if (work.stuck)
+    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
+  if (work.idle !== undefined)
+    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
+  const sections = [
+    { heading: "Now", lines: running },
+    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
+    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
+  ];
+  return sections.filter((section) => section.lines.length);
+}
+
+// src/update-words.ts
+function updateWords({ version, wanted, auto }) {
+  if (!version)
+    return;
+  if (version.checks === "failed")
+    return "Its checks failed";
+  if (version.checks === "pending")
+    return wanted ? "Updates once its checks pass and OpenCode is idle" : "Its checks are running";
+  const checks = version.checks === "passed" ? "Checks passed" : "Checks not read";
+  return auto ? `${checks} · updates when OpenCode is idle` : checks;
 }
 
 // src/view/answer.ts
@@ -3602,6 +3663,9 @@ function drawPanel(ui, view, props, feed, state, act) {
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task2.parent)?.agent : undefined;
     const about = closed ? "" : dots(row.under, task2.agent === above ? undefined : task2.agent, prs.join(" "), task2.note);
     const used = spend?.tasks[task2.id];
+    const work = snapshot.work?.find((item) => item.task === task2.id);
+    const line = work && workLine(work, now);
+    const opened = state.toggled.has(`work:${task2.id}`);
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
     return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
@@ -3609,6 +3673,13 @@ function drawPanel(ui, view, props, feed, state, act) {
       ui.col({ ...grown, gap: 3 }, [
         title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
         about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+        line ? ui.box({ key: `work:${task2.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task2.id}`)) }, [
+          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-muted" })
+        ]) : null,
+        work && opened ? ui.col({ key: `progress:${task2.id}`, w: "full", gap: 8, pt: 4, pb: 2 }, workSections(work, now).map((section) => ui.col({ key: section.heading, w: "full", gap: 2 }, [
+          small(section.heading, { weight: 500, color: "text-muted" }),
+          ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" }))
+        ]))) : null,
         used ? small(spent(used), { tabular: true, help: spendParts(used).join(`
 `) }) : null
       ]),
@@ -3778,17 +3849,40 @@ function drawPanel(ui, view, props, feed, state, act) {
           link("restart-idle", "Restart when idle", "idle")
         ]);
       const names = (label, list) => list.length ? muted(`${label}: ${list.join(", ")}`) : null;
+      const { target } = hold;
+      const heading = hold.phase === "ready" ? "Ready to restart" : target ? hold.phase === "restarting" ? "Updating the board" : "Waiting to update" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart";
       return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
-          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
-          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          title(heading, { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
           hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel")
         ]),
+        target ? muted(`${target.commit} · ${target.title}`) : null,
         names("Agents", hold.agents),
         names("Commands", hold.commands),
         hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
         small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held")
+      ]);
+    };
+    const newVersion = () => {
+      const update = hold?.update;
+      if (!update || hold.target)
+        return null;
+      const { version, last, blocked } = update;
+      const words = version && updateWords(update);
+      if (!words && !last && !blocked)
+        return null;
+      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+        ui.col({ ...grown, gap: 2 }, [
+          version ? title("New version of the board") : null,
+          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
+          words ? small(words, { maxLines: 2, color: version.checks === "failed" ? "status-danger" : "text-muted" }) : null,
+          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
+          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null
+        ]),
+        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
+        update.wanted ? link("update-cancel", "Cancel", "cancel") : null
       ]);
     };
     return [
@@ -3796,6 +3890,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" })
       ]),
+      newVersion(),
       restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
@@ -4227,14 +4322,23 @@ function setup(ctx, ui) {
     else
       openPull(feed, target);
   };
+  const toggleFold = (key) => {
+    const next = new Set(toggled);
+    if (!next.delete(key))
+      next.add(key);
+    toggled = next;
+    changed.Fire();
+  };
   const taskMenu = async (feed, item, place) => {
     const { tasks, entries } = feed.snapshot();
     const prs = entries.filter((entry) => entry.task === item.id);
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? [];
     const about = worked[0];
+    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id);
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
+        ...progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" }] : [],
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...about ? [aboutItem(about)] : [],
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
@@ -4244,7 +4348,9 @@ function setup(ctx, ui) {
         { id: "delete", title: "Delete task", icon: "trash", danger: true }
       ]
     });
-    if (choice === "session")
+    if (choice === "work")
+      toggleFold(`work:${item.id}`);
+    else if (choice === "session")
       openSession(feed, item.sessionID, "This task");
     else if (choice === "about")
       openAbout(feed, about);
@@ -4376,6 +4482,16 @@ function setup(ctx, ui) {
       await feed.run("restart", { action });
     } catch (error) {
       Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason7(error));
+    }
+    await load(feed);
+  };
+  const update = async (feed) => {
+    try {
+      const { current } = await feed.run("update", {});
+      if (current)
+        Toast.Success("The board is up to date");
+    } catch (error) {
+      Toast.Error("Could not update the board", reason7(error));
     }
     await load(feed);
   };
@@ -4522,13 +4638,7 @@ function setup(ctx, ui) {
       showArchived = !showArchived;
       changed.Fire();
     },
-    fold(key) {
-      const next = new Set(toggled);
-      if (!next.delete(key))
-        next.add(key);
-      toggled = next;
-      changed.Fire();
-    },
+    fold: toggleFold,
     filter(tone) {
       filter = tone;
       changed.Fire();
@@ -4542,6 +4652,7 @@ function setup(ctx, ui) {
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
+    update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),
     goals: goals.actions(feed),
     projects: {

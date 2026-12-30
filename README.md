@@ -16,6 +16,10 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   `working` for hours gets a reminder attached to its next wake-up. Each row shows the agent working on it, the
   task, its PRs and its status. Finished root tasks can be archived, and any task can be deleted from its menu
   (after a confirmation that lists what goes with it).
+- **What each task is waiting for.** A task that is not finished has one line on its row: your answer, CI or a review, a
+  command and since when, its subagents, another task, or that nothing is running for it. Open it for everything: what runs
+  now with each subagent's last sign of life, what it waits for, and what was done. The board works this out from its queue,
+  PRs, questions, subagents and goal plans, without asking an agent.
 - **Pull requests.** `board_pr_create`, `board_pr_comment`, `board_pr_conversations`, `board_pr_reply`, `board_pr_edit`, `board_pr_close`, `board_pr_view`,
   and `board_pr_status` talk to the host's API directly (no `gh` or `glab` needed) and keep the board in sync, on GitHub, GitLab, Gitea and Forgejo. Raw `gh pr ...`, `glab mr ...`, `tea pr ...` and `fj pr ...` calls are rejected.
 - **Git accounts.** A person adds accounts on the board itself (press `a`, in the terminal panel and on the web page): GitHub, GitLab, Gitea or Forgejo, on a public
@@ -68,6 +72,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   it, or when the same command failed three times in a row. The mark is for you: nothing is sent to the agent.
 - **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
   restarts OpenCode, and then the held work goes on.
+- **Update when idle.** The board shows when its own branch has a newer version, loads it once no agent is in a turn,
+  and goes back if it does not come up. A setting lets it do this by itself.
 - **Desktop panel.** A Board tab in the side panel of OpenCode Desktop, drawn with the app's own controls and theme, with a
   notification for each new question.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
@@ -290,7 +296,7 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | --------- | -------------------------------------------------------------------------------------------------------- |
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Goals     | Start a goal of any [kind](#goals), approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. A bug shows its theories with their verdicts, one big change how many parts are done. |
-| Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
+| Roadmap   | Press the line under a task for what it is doing and waiting for. Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it. |
 | PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
 | Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
 | Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
@@ -327,6 +333,21 @@ offers **Cancel** and **Restart now**. Watchers and paused commands are taken up
 | Background service (`opencode service`) on Linux                                 | The board restarts it.                                            |
 | Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run the `service restart` command it shows. |
 | `opencode serve`                                                                 | **Ready to restart**: stop it and start it again.                 |
+
+### Update when idle
+
+A board that runs from a git checkout looks every 30 minutes for a newer commit on the branch the checkout follows. When
+there is one, the queue panel shows it with **Update when idle** (also in the command palette). The board then waits until
+no agent has been in a turn for 20 seconds, pulls, restarts OpenCode and checks that the board answers. If it does not,
+the checkout goes back to the commit it was on, OpenCode restarts again and the panel says why.
+
+**Settings > Board > Update the board by itself** does the same without the button. It is off until you turn it on.
+
+- The pull is a fast-forward of a clean checkout. A folder with local changes or commits of its own is yours to update.
+- A commit whose checks run or failed waits. The checks are read with your account for the host; without one the panel
+  says **Checks not read** and the commit is taken.
+- Updating restarts OpenCode's background service, on Linux and Windows.
+- What happened is kept in `update.json` and `restart.log`, beside the queue's logs.
 
 ### Web
 

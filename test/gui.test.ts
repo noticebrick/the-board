@@ -28,6 +28,23 @@ async function open(snapshot: Snapshot, tab?: string) {
 const missing: Reply = { ok: false, status: 400, text: '{"_tag":"RpcError","type":"rpc.unavailable","message":"RPC is unavailable: the-board"}', json: { message: "RPC is unavailable: the-board" } }
 const offline: Reply = { ok: false, status: 0, text: "", error: "connection refused" }
 
+describe("what a task is waiting for", () => {
+  test("is one line on its row, and everything when opened", async () => {
+    const work = [{ task: "t1", waits: [], now: [{ kind: "command" as const, text: 'Running "Run tests"', since: 640_000 }], done: [{ text: '"Build" finished', at: 940_000 }] }]
+    const host = await open(board({ tasks: [task({})], work }), "roadmap")
+    const panel = host.draw()
+    expect(words(panel)).toContain('Running "Run tests" · 6m')
+    expect(words(panel)).not.toContain('"Build" finished')
+    byKey(panel, "work:t1")!.props.onPress()
+    expect(words(host.draw())).toContain('"Build" finished · 60s ago')
+    host.reply.menu = "work"
+    byKey(host.draw(), "task:t1")!.props.onPress()
+    await host.pass(10)
+    expect(host.done.menus.at(-1).items[0]).toMatchObject({ id: "work", title: "Hide progress" })
+    expect(words(host.draw())).not.toContain('"Build" finished')
+  })
+})
+
 describe("which questions to tell about", () => {
   test("not the ones already open when the project was first read", () => {
     const watch = createQuestionWatch(5000)
@@ -336,6 +353,23 @@ describe("agents and queue", () => {
     const host = await open(board({ queue: { ...emptySnapshot.queue, capacity: 5, used: 3, cpuPercent: 12, memPercent: 40, jobs: [job], recent: [recent] } }), "queue")
     const text = words(host.draw())
     for (const part of ["Running", "Run the tests", "Finished", "Failed (exit 2) · Alma · light", "3 of 5 slots in use", "12%"]) expect(text).toContain(part)
+  })
+
+  test("offers a new version of the board, and says what it waits for", async () => {
+    const version = { commit: "2222222", title: "feat: two", behind: 1, checks: "passed" as const }
+    const queue = (restart: object) => board({ queue: { ...emptySnapshot.queue, restart: { phase: "off", auto: false, agents: [], commands: [], ...restart } as any } })
+    const host = await open(queue({ update: { version, last: { at: 1, text: "Went back to 1111111 from 3333333: no board", failed: true } } }), "queue")
+    host.server.outputs.update = { current: true }
+    for (const part of ["New version of the board", "2222222 · feat: two", "Checks passed", "Went back to 1111111"]) expect(words(host.draw())).toContain(part)
+    byKey(host.draw(), "update-idle")!.props.onPress()
+    await host.pass(100)
+    expect(host.server.calls.some((call) => call.method === "update")).toBe(true)
+    expect(host.done.toasts.at(-1).title).toBe("The board is up to date")
+
+    const waiting = await open(queue({ phase: "waiting", auto: true, agents: ["Alma"], target: { commit: "2222222", title: "feat: two" }, update: { version } }), "queue")
+    const text = words(waiting.draw())
+    for (const part of ["Waiting to update", "Update now", "2222222 · feat: two", "Agents: Alma"]) expect(text).toContain(part)
+    expect(byKey(waiting.draw(), "update-idle")).toBeUndefined()
   })
 
   test("words and colors", () => {

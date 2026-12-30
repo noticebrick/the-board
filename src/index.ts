@@ -30,14 +30,15 @@ import { QUIET_MS } from "./stuck.js"
 import { REVIEW_REQUEST } from "./tools/watcher.js"
 import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
-import { QuestionStore, wakeText } from "./questions.js"
+import { QuestionStore, wakeText, type Question } from "./questions.js"
+import { taskWork, type Helper, type Sign } from "./work.js"
 import { TheBoard } from "./rpc.js"
 import { restartControl } from "./restart.js"
 import { refusing } from "./refusal.js"
-import { hasHelp, rememberSubagent, workingSubagents } from "./subagents.js"
+import { hasHelp, rememberSubagent, signSubagent, workingSubagents } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
-import { activity, buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
+import { activity, buildAgents, isActive, runningJobs, turnEnded, type AgentInfo, type SessionTimes } from "./agents.js"
 import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
 import { diffParts, hashPart } from "./sync-server.js"
 import { ActivityLog } from "./activity.js"
@@ -50,7 +51,8 @@ import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./f
 import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
-import { isAbsolute } from "node:path"
+import { isAbsolute, join } from "node:path"
+import { updater, withUpdate } from "./update.js"
 import { startFolder } from "./copies.js"
 import { markedName } from "./role-marks.js"
 import { AgentLabelStore } from "./agent-labels.js"
@@ -99,6 +101,13 @@ export default Plugin.define({
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
     const forge = { accounts, projectID }
+    // New versions of the board itself: one look for the whole server, at the clone this plugin runs from.
+    const update = updater({
+      folder: fileURLToPath(new URL("..", import.meta.url)),
+      resultFile: join(queue.options.logDir, "update.json"),
+      auto: () => settings.get().autoUpdate === true,
+      restart,
+    })
     const store = new BoardStore(ctx.storage, `board/${projectID}`)
     const questions = new QuestionStore(ctx.storage, `questions/${projectID}`)
     const tasks = new TaskStore(ctx.storage, `tasks/${projectID}`)
@@ -177,20 +186,47 @@ export default Plugin.define({
       quietMs: () => stuckMinutes() * 60_000,
     })
 
+    // What each unfinished task waits for and what runs for it.
+    const workOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], asked: Question[], found: AgentInfo[]) => {
+      const turns: Record<string, Sign> = {}
+      const helpers: Record<string, Helper[]> = {}
+      const cached = async (id: string) => {
+        const time = await sessionTimes(id)
+        return time ? { time } : undefined
+      }
+      await Promise.all(
+        found.filter(isActive).map(async ({ sessionID, busy }) => {
+          if (busy) {
+            const time = await sessionTimes(sessionID)
+            const seen = Math.max(recorder.signed(sessionID) ?? 0, time?.updated ?? 0)
+            turns[sessionID] = { since: time?.busy, ...(seen ? { seen } : {}) }
+          }
+          helpers[sessionID] = await workingSubagents(sessionID, cached)
+        }),
+      )
+      const [reporting, plans, items, started] = await Promise.all([dispatches.reporting(), goalDeps.goals.list(), recorder.list(), actions?.working()])
+      const { jobs } = queue.snapshot(projectID)
+      const { recent } = queue.history(projectID)
+      return taskWork({ tasks: allTasks, entries, questions: asked, jobs, recent, agents: found, names: named, turns, helpers, reporting, goals: plans, activity: items, actions: started })
+    }
+
     const board = async () => {
       const named = await names.all()
       const [allTasks, entries] = await Promise.all([tasks.list(), store.list()])
       const queueSnapshot = queue.snapshot(projectID)
+      const asked = await questions.list()
+      const found = (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark)
       return {
         states: STATES.map((s) => ({ ...s })),
         entries: entries.map((e) => ({ ...e, agent: (e.sessionID && named[e.sessionID]) || null })),
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
-        questions: await questions.list(),
-        agents: (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark),
+        questions: asked,
+        agents: found,
+        work: await workOf(named, allTasks, entries, asked, found),
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts, detect: detectHost }),
         queue: {
           ...queueSnapshot,
-          restart: restart.state(),
+          restart: withUpdate(restart.state(), update.state()),
           jobs: queueSnapshot.jobs.map((j) => ({ ...j, agent: named[j.sessionID] || null })),
           recent: queueSnapshot.recent.map((r) => ({ ...r, agent: (r.sessionID && named[r.sessionID]) || null })),
         },
@@ -223,15 +259,17 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
-      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), madeWith: madeWith() }),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), madeWith: madeWith(), autoUpdate: settings.get().autoUpdate === true }),
       saveSettings: async (input) => {
         const change = input as Settings
         settings.save(change)
         if (change.capacity !== undefined) queue.configure({ capacity: change.capacity })
+        if (change.autoUpdate !== undefined) update.poke()
         recorder.poke()
         pokeGoals()
         return {}
       },
+      update: async () => update.whenIdle(),
       templates: async () => ({ templates: templates.list() }),
       saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
       removeTemplate: async (input) => {
@@ -361,7 +399,10 @@ export default Plugin.define({
         const { action } = input as { action: "idle" | "cancel" | "now" }
         if (action === "idle") await restart.whenIdle()
         else if (action === "now") await restart.restartNow()
-        else restart.cancel()
+        else {
+          restart.cancel()
+          update.cancel()
+        }
         notify()
         return {}
       },
@@ -550,6 +591,7 @@ export default Plugin.define({
       names: () => names.all(),
       changed: notify,
     })
+    const leaveUpdate = update.attach({ forge, gitlabHosts: options.gitlabHosts, changed: notify })
     // An account added, removed or refused refreshes every open board of this project.
     const stopAccounts = accounts.onChange(notify)
 
@@ -560,7 +602,14 @@ export default Plugin.define({
     const refusalOf = (event: { tool: string; input: unknown; info?: unknown }) => (event.info ? undefined : renamedTool(event.tool)) ?? refusalFor(event.tool, event.input)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
-        void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
+        void ownerOf(sessionInfo, event.sessionID)
+          .then(({ sessionID, subagent }) => {
+            recorder.sign(sessionID)
+            if (!subagent) return
+            rememberSubagent({ ...subagent, main: sessionID })
+            signSubagent(subagent.sessionID)
+          })
+          .catch(() => undefined)
         // A refused call gets no execute.after.
         if (refusalOf(event)) return
         tracker.begin(event.id, event.sessionID, event.tool)
@@ -939,6 +988,7 @@ export default Plugin.define({
       void keepName?.dispose()
       queue.listeners.delete(notify)
       leaveRestart()
+      leaveUpdate()
       stopAccounts()
       detach()
       void registration.dispose()

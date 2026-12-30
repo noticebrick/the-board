@@ -379,6 +379,11 @@ export function createActions({ store, services, directory, waits, record, holdi
     preview,
     repository,
 
+    /** What is still being worked on, as stored. */
+    async working() {
+      return (await store.read()).actions.filter((item) => item.state === "working")
+    },
+
     /** The issue an agent was started to implement. */
     async closes(sessionID: string) {
       return (await store.read()).actions.findLast((item) => item.sessionID === sessionID && item.kind === "implement")?.number
