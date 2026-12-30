@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { Show } from "solid-js"
+import { errorText } from "../refusal.js"
 import type { RestartState } from "../restart.js"
 import type { BoardHost } from "./host.js"
 
@@ -13,7 +14,7 @@ export function Restart(props: { host: BoardHost; state: RestartState | undefine
       await host.api.restart({ action })
       props.reload()
     } catch (error) {
-      host.toast(`Could not ${action === "cancel" ? "cancel" : "restart"}: ${error instanceof Error ? error.message : String(error)}`, "error")
+      host.toast(`Could not ${action === "cancel" ? "cancel" : "restart"}: ${errorText(error)}`, "error")
     }
   }
   const now = async () => {

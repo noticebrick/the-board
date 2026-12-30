@@ -1,7 +1,9 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import { reviewMethods } from "./review-rpc.js"
 import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
+import { withRefusal } from "./refusal.js"
 
 const none = { type: "object", additionalProperties: false } as const
 const idOnly = {
@@ -425,9 +427,51 @@ const accountId = {
   additionalProperties: false,
 } as const
 
+const totals = {
+  type: "object",
+  properties: { input: { type: "number" }, output: { type: "number" }, cacheRead: { type: "number" }, cacheWrite: { type: "number" }, cost: { type: "number" }, unpriced: { type: "number" } },
+  required: ["input", "output", "cacheRead", "cacheWrite", "cost", "unpriced"],
+  additionalProperties: false,
+} as const
+const totalsByKey = { type: "object", additionalProperties: totals } as const
+
+// What the agents and tasks used. It changes with every model request, so it is asked for on its own and stays out of the snapshot.
+const spend = {
+  type: "object",
+  properties: { total: totals, untied: totals, agents: totalsByKey, tasks: totalsByKey },
+  required: ["total", "untied", "agents", "tasks"],
+  additionalProperties: false,
+} as const
+
+const template = {
+  type: "object",
+  properties: { id: { type: "string" }, name: { type: "string" }, task: { type: "string" }, builtin: { type: "boolean" }, hidden: { type: "boolean" } },
+  required: ["id", "name", "task", "builtin", "hidden"],
+  additionalProperties: false,
+} as const
+
 export const TheBoard = Rpc.define({
   id: "the-board",
-  methods: {
+  methods: withRefusal({
+    // `data` is left out when the caller already holds the version `have` names.
+    spend: {
+      input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
+      output: { type: "object", properties: { hash: { type: "string" }, data: spend }, required: ["hash"], additionalProperties: false },
+    },
+    // The saved tasks, one list for the whole installation.
+    templates: {
+      input: none,
+      output: { type: "object", properties: { templates: { type: "array", items: template } }, required: ["templates"], additionalProperties: false },
+    },
+    saveTemplate: {
+      input: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, task: { type: "string" } }, required: ["name", "task"], additionalProperties: false },
+      output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    },
+    removeTemplate: { input: idOnly, output: none },
+    hideTemplate: {
+      input: { type: "object", properties: { id: { type: "string" }, hidden: { type: "boolean" } }, required: ["id", "hidden"], additionalProperties: false },
+      output: none,
+    },
     list: { input: none, output: snapshot },
     // The board in pieces: only the wanted ones the caller does not already hold, by hash (see sync.ts).
     sync: { input: syncInput, output: syncOutput },
@@ -536,7 +580,8 @@ export const TheBoard = Rpc.define({
       },
       output: none,
     },
-  },
+    ...reviewMethods,
+  }),
   events: {
     updated: { schema: none },
   },

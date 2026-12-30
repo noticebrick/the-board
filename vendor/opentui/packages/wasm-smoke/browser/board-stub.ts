@@ -147,6 +147,60 @@ export function createStubApi() {
         return { directory: project.directory, host: "github.com", kind: "github", login: accounts.find((a) => a.host === "github.com" && a.pinned)?.login ?? accounts.find((a) => a.host === "github.com" && a.default)?.login ?? null, state: "account" }
       }),
     }),
+    prReview: async (input) => {
+      const entry = snapshot.entries.find((e) => e.url === input.url)!
+      return structuredClone({
+        url: entry.url,
+        number: entry.pr!,
+        title: entry.title,
+        state: "OPEN" as const,
+        draft: false,
+        head: "4f9c2a1b7e",
+        branch: "wasm-image-decoders",
+        base: "main",
+        review: "APPROVED",
+        conflicts: "none" as const,
+        checks: [
+          { name: "build (linux-x64)", state: "pass" as const },
+          { name: "typecheck", state: "pass" as const },
+          { name: "test (windows-latest, slow suite)", state: entry.pr === 101 ? ("fail" as const) : ("pass" as const) },
+        ],
+        blocked: entry.pr === 95 ? "A required check has not passed." : null,
+        methods: [{ id: "merge" as const, label: "Merge commit" }, { id: "squash" as const, label: "Squash" }, { id: "rebase" as const, label: "Rebase" }],
+        files: [
+          { path: "src/view/Board.tsx", status: "modified" as const, additions: 24, deletions: 3 },
+          { path: "vendor/opentui/packages/native/src/image/decoders/webassembly.zig", status: "added" as const, additions: 212, deletions: 0 },
+          { path: "README.md", status: "modified" as const, additions: 4, deletions: 1 },
+        ],
+        fileCount: 3,
+        additions: 240,
+        deletions: 4,
+        omitted: 0,
+      })
+    },
+    prDiff: async () => ({
+      cut: false,
+      note: "",
+      patch: [
+        "@@ -12,7 +12,9 @@ export function Board(props: { host: BoardHost }) {",
+        "   const host = props.host",
+        "   const api = host.api",
+        "-  const theme = host.theme",
+        "+  const theme = host.theme ?? defaultTheme",
+        "+  // A phone has about 35 columns. Labels never wrap there, and a label that does not fit ends in an ellipsis.",
+        "+  const narrow = () => host.columns() < 70",
+        "   const [keyed, setKeyed] = createSignal(false)",
+        "@@ -40,4 +42,3 @@ const load = () => {",
+        "   inFlight = true",
+        "-  again = false",
+        "   lastLoad = Date.now()",
+      ].join("\n"),
+    }),
+    mergePr: async (input) => {
+      calls.push({ method: "mergePr", input })
+      snapshot = { ...snapshot, entries: snapshot.entries.filter((e) => e.url !== input.url) }
+      notify()
+    },
     importable: async (input) => ({ available: input.host === "github.com" }),
     importAccount: async (input) => ({ id: `${input.kind}:${input.host}:imported`, login: "imported" }),
     onUpdated(listener) {

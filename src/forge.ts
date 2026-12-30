@@ -49,7 +49,7 @@ const apiFor = (context: Context, kind: Kind, host: string): ForgeApi => {
 }
 
 const onGitlab = (ref: PrRef) => ref.kind === "gitlab"
-const apiOf = (context: Context, ref: PrRef) => apiFor(context, ref.kind, ref.host)
+export const apiOf = (context: Context, ref: PrRef) => apiFor(context, ref.kind, ref.host)
 
 export const prInfo = (context: Context, url: string): Promise<PrInfo> => {
   const ref = parsePr(url)

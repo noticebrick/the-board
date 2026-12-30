@@ -1,3 +1,4 @@
+import { refusalIn } from "../refusal.js"
 import { emptySnapshot, type Snapshot } from "../board.js"
 import { mergeParts, tabParts, type Part, type Parts } from "../sync.js"
 import type { BoardApi } from "../view/host.js"
@@ -107,6 +108,8 @@ export function createHttpApi(
     })
     if (!response.ok) {
       const detail = await response.text().catch(() => "")
+      const refusal = refusalIn(detail)
+      if (refusal) throw new Error(refusal)
       throw new Error(`The board server answered ${response.status} to ${method}${detail ? `: ${detail.slice(0, 200)}` : ""}`)
     }
     const body = (await response.json()) as { output?: T }
@@ -327,6 +330,14 @@ export function createHttpApi(
     messageAgent: (input) => call("messageAgent", input),
     stopAgent: (input) => call("stopAgent", input),
     startAgent: (input) => call("startAgent", input),
+    spend: (input) => call("spend", input),
+    templates: () => call("templates"),
+    saveTemplate: (input) => call("saveTemplate", input),
+    removeTemplate: (input) => call("removeTemplate", input),
+    hideTemplate: (input) => call("hideTemplate", input),
+    prReview: (input) => call("prReview", input),
+    prDiff: (input) => call("prDiff", input),
+    mergePr: (input) => call("mergePr", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

@@ -22,10 +22,17 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   or a self-hosted host, with a token pasted into a masked field or imported from an existing `gh` or `glab` login. Each host has a default account and
   each project can pick another one for itself, so a personal and a work login can share a machine. Tokens stay on the machine in a file only its owner can
   read, go only to their own host, and never reach an agent or the model.
+- **Review and merge.** Select a PR to see its state, checks, review decision, conflicts, changed files and each file's
+  diff, and merge it there: merge commit, squash or rebase, whichever the repository allows, after a confirmation.
+  Merging is the human's: agents have no tool for it, and their commands that call it are rejected. The merge names the
+  commit you were looking at, so a PR that changed since is refused.
 - **A watcher on every PR.** A PR is watched from the moment it is on the board until it is merged or closed. The
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
   board also asks for a review (by default it mentions `@claude`).
+- **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
+- **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
+  the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
   the agent's turn with a question in chat. You answer from the board and the agent wakes up with the answer.
 - **Command queue.** `run_queued` runs tests, builds and other heavy commands with a concurrency limit, a free-memory
@@ -40,6 +47,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   that agent, marked with the subagent's title.
 - **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
   restarts OpenCode, and then the held work goes on.
+- **Desktop panel.** A Board tab in the side panel of OpenCode Desktop, drawn with the app's own controls and theme, with a
+  notification for each new question.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
   OpenCode server's own port. The web board runs on a WebAssembly build of OpenTUI, vendored in this repository
   ([VENDORED.md](VENDORED.md)), and draws with its own monospace font ([Commit Mono](https://commitmono.com), OFL), so
@@ -85,7 +94,8 @@ To pass options (see [docs/configuration.md](docs/configuration.md)):
 To run it from a checkout, point `plugins` at the directory: `"plugins": ["/path/to/the-board"]`. Installing straight
 from GitHub works too: `opencode plugin add github:LmanTW/the-board`.
 
-One entry loads every part: the server part (tools and hooks), the TUI part and the RPC contract between them.
+One entry loads every part: the server part (tools and hooks), the TUI part, the desktop part and the RPC contract between
+them.
 
 ## Use
 
@@ -99,10 +109,60 @@ Open the board with the `/board` slash command or **Open board** in the command 
 | Roadmap   | The task tree, with the agent, the PRs and the status of each task, archived tasks last. |
 | Agents    | Every agent with a PRs box and a Tasks box, and when it was last active ("working now", "active 12m ago"). Select one to go to its session. |
 
-`up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A PR or
-a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in
+`up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A task opens
+a menu. A PR opens its review window: `up`, `down` and `return` open a file's diff, `left` goes back, `m` merges, `b` opens
+the browser, `s` goes to the session, `t` reveals the task and `r` reloads. Clicking a command in
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
+
+Agents write to each other with `agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
+the same main agent by title. `agent_status` lists the subagents at work.
+
+### Usage
+
+The numbers are the totals OpenCode keeps for each session, so they include compaction and title requests. Reasoning tokens
+count as output. A subagent's usage counts for its main agent. Each request is counted once: the board adds the difference
+from the totals it last saw, also after a restart. Usage is kept per project, and what a session used before the board
+started counting it belongs to the agent and to no task.
+
+A task gets a request's usage when its agent has exactly one task in `working` or `verifying` at the moment OpenCode
+reports the request, which is after the request's tools have run: the request that sets a task to `working` counts for it,
+and the one that completes it does not. With none or several such tasks, the usage is shown as not tied to a task. A
+task shows its own usage, without its subtasks'.
+
+`$?` is a cost OpenCode did not report (it reports $0 for a model it has no price for), and `$3.40+?` a sum where part of
+the cost is unknown.
+
+### Task templates
+
+**Start agent** offers a blank task or a template. A `{{name}}` in a template's text is a blank: each is asked for when the
+template is started. **Edit templates** adds, changes and deletes them, and hides the built-in ones (fix a failing test,
+review a pull request, update dependencies). Templates are kept in `~/.local/share/opencode/the-board/templates.json`
+(or under `XDG_DATA_HOME`), so every project of the installation has them.
+
+### Desktop
+
+OpenCode Desktop 2.7 or later adds a **Board** panel to every session. Open it with the checklist button in the title bar,
+which shows the number of open questions, with `/board`, or with **Toggle board** in the command palette. In a narrow
+window it is under **More**.
+
+The first time, the app asks you to enable the plugin. It asks again after an update, because it ties your approval to
+the plugin's files. **Settings > Extensions > Plugins** has a switch for the panel and a **Reload** button.
+
+| Tab       | What you can do                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. |
+| Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
+| PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
+| Agents    | See who is working on what, and go to an agent's session.                                                |
+| Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
+
+A new question shows a system notification with the agent's name and the question, following the app's notification and
+sound settings. While the app is in front it is a toast instead. Clicking either one opens the question. This works with
+the panel closed, for every project on the servers the app is connected to.
+
+The panel shows the board of the session's project on the session's server. On another server the plugin has to be
+installed there too.
 
 ### Restart when idle
 
