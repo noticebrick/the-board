@@ -160,6 +160,64 @@ var BY_TAB = {
 };
 var tabParts = (tab) => [...ALWAYS, ...BY_TAB[tab ?? "prs"] ?? BY_TAB.prs];
 
+// src/templates.ts
+var BLANK = /\{\{\s*([^{}]*?[^{}\s])\s*\}\}/g;
+var blanksOf = (task2) => [...new Set([...task2.matchAll(BLANK)].map((match) => match[1]))];
+var fillBlanks = (task2, values) => task2.replace(BLANK, (whole, name) => Object.hasOwn(values, name) ? values[name] : whole);
+
+// src/gui/compose.ts
+var COMPOSE = "compose";
+function createCompose(ctx, ui) {
+  const Dialog = ctx.GetService("Dialog");
+  const text = ctx.CreateEditor();
+  let open;
+  const finish = (value) => {
+    const current = open;
+    open = undefined;
+    current?.resolve(value?.trim() || undefined);
+  };
+  const send = () => {
+    if (!text.Text().trim())
+      return;
+    finish(text.Text());
+    Dialog.Close();
+  };
+  ctx.AddDialog({
+    id: COMPOSE,
+    onDismiss: () => finish(undefined),
+    render: (view) => {
+      if (!open)
+        return null;
+      const { draft } = open;
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.col({ w: "full", gap: 4 }, [
+          ui.text(draft.title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
+          draft.hint ? ui.text(draft.hint, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }) : null
+        ]),
+        ui.field({ key: "compose-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: draft.placeholder, label: draft.label, onSubmit: view.Handler(send) }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({
+            key: "compose-cancel",
+            text: "Cancel",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              finish(undefined);
+              Dialog.Close();
+            })
+          }),
+          ui.button({ key: "compose-send", text: draft.confirm, variant: "primary", disabled: !text.Text().trim(), onPress: view.Handler(send) })
+        ])
+      ]);
+    }
+  });
+  return (draft) => new Promise((resolve) => {
+    finish(undefined);
+    text.SetText(draft.initial ?? "");
+    open = { draft, resolve };
+    Dialog.Open(COMPOSE);
+  });
+}
+
 // src/board.ts
 var emptySnapshot = {
   states: [],
@@ -368,6 +426,138 @@ var KEEP = 100;
 var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
 var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
 
+// src/view/log.ts
+var LOG_LINES = 500;
+var ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+function readableLog(raw, max = LOG_LINES) {
+  const lines = raw.replace(ESCAPES, "").replace(/\r+\n/g, `
+`).split(`
+`).map((line) => line.split("\r").findLast((part) => part !== "") ?? "");
+  return lines.slice(-max - (lines.at(-1) === "" ? 1 : 0)).join(`
+`).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+}
+
+// src/gui/output.ts
+var OUTPUT = "output";
+var READ_SEC = 1;
+var KEEP2 = 256 * 1024;
+var reason = (error) => error instanceof Error ? error.message : String(error);
+var wrapped = (line) => line.replace(/\S{80}(?=\S)/g, `$&
+`) || " ";
+var statusOf = (log) => {
+  if (!log)
+    return { text: "Loading" };
+  if (log.state === "queued")
+    return { text: "Waiting for its turn" };
+  if (log.state === "running")
+    return { text: "Running", tone: "success" };
+  if (log.exitCode === 0)
+    return { text: "Finished" };
+  return { text: log.exitCode === null ? "Stopped" : `Failed (exit ${log.exitCode})`, tone: "danger" };
+};
+function createOutput(ctx, ui, act) {
+  const Dialog = ctx.GetService("Dialog");
+  const System = ctx.GetService("System");
+  const changed = ctx.CreateSignal();
+  let shown;
+  const read = async (mine) => {
+    let more = true;
+    try {
+      const part = await mine.feed.run("jobLog", { id: mine.job.id, ...mine.next === undefined ? {} : { offset: mine.next } });
+      if (shown !== mine)
+        return;
+      mine.log = { state: part.state, exitCode: part.exitCode, skipped: mine.log?.skipped || part.skipped };
+      mine.problem = undefined;
+      if (part.text)
+        mine.raw = (mine.raw + part.text).slice(-KEEP2);
+      more = part.state !== "finished" || part.next !== mine.next;
+      mine.next = part.next;
+    } catch (error) {
+      if (shown !== mine)
+        return;
+      mine.problem = reason(error);
+    }
+    changed.Fire();
+    if (more)
+      task.delay(READ_SEC, () => void (shown === mine && read(mine)));
+  };
+  const scrolled = (mine, y, maxY) => {
+    if (y >= maxY - 8)
+      mine.follow = true;
+    else if (y < mine.y)
+      mine.follow = false;
+    mine.y = y;
+  };
+  const close = () => {
+    shown = undefined;
+    Dialog.Close();
+  };
+  ctx.AddDialog({
+    id: OUTPUT,
+    size: "large",
+    onDismiss: () => {
+      shown = undefined;
+    },
+    render: (view) => {
+      changed.Version();
+      if (!shown)
+        return null;
+      const { feed, job, raw, log, problem } = shown;
+      const status = statusOf(log);
+      const text = readableLog(raw).trimEnd();
+      const lines = [...log?.skipped ? ["Earlier output is in the log file."] : [], ...text.split(`
+`)];
+      const mine = shown;
+      return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.row({ w: "full", gap: 12, align: "center" }, [
+          ui.text(job.description, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0 }),
+          ui.row({ gap: 6, align: "center" }, [
+            status.tone ? ui.box({ w: 6, h: 6, radius: 3, fill: `status-${status.tone}` }) : null,
+            ui.text(status.text, { size: 12, lineHeight: 16, color: "text-muted" })
+          ])
+        ]),
+        ui.col({ key: `log:${job.id}`, w: "full", grow: 1, minH: 0, shrink: true, fill: "surface-1", border: "border-weak", radius: 8, clip: true }, [
+          text ? ui.virtualList({
+            key: "log-lines",
+            w: "full",
+            h: "full",
+            grow: 1,
+            minH: 0,
+            count: lines.length,
+            estimatedRowHeight: 18,
+            version: `${job.id}|${shown.next}|${lines.length}`,
+            scrollToIndex: shown.follow ? lines.length - 1 : undefined,
+            onScroll: view.Handler((event) => scrolled(mine, event.y ?? 0, event.maxY ?? 0)),
+            renderRow: (index) => ui.col({ w: "full", px: 12, pt: index === 0 ? 10 : 0, pb: index === lines.length - 1 ? 10 : 0 }, [
+              ui.text(wrapped(lines[index]), { w: "full", mono: true, size: 12, lineHeight: 18, color: "text-base", wrap: true, selectable: true })
+            ])
+          }) : ui.box({ px: 12, py: 10 }, [ui.text(log ? "No output yet" : "", { size: 12, lineHeight: 18, color: "text-muted" })])
+        ]),
+        problem ? ui.text(problem, { size: 12, lineHeight: 16, color: "status-danger", wrap: true }) : null,
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          log && log.state !== "finished" ? ui.button({ key: "output-cancel", text: "Cancel command", variant: "danger", onPress: view.Handler(() => void act.cancel(feed, job)) }) : null,
+          text ? ui.button({ key: "output-copy", text: "Copy", variant: "ghost", onPress: view.Handler(() => System.CopyText(text)) }) : null,
+          job.sessionID ? ui.button({
+            key: "output-session",
+            text: "Go to session",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              close();
+              act.session(feed, job);
+            })
+          }) : null,
+          ui.button({ key: "output-close", text: "Close", variant: "neutral", onPress: view.Handler(close) })
+        ])
+      ]);
+    }
+  });
+  return (feed, job) => {
+    shown = { feed, job, raw: "", follow: true, y: 0 };
+    Dialog.Open(OUTPUT);
+    read(shown);
+  };
+}
+
 // src/view/platforms.ts
 var PLATFORMS = {
   github: { name: "GitHub", host: "github.com", tool: "gh" },
@@ -404,7 +594,7 @@ var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
 };
-var reason = (error) => error instanceof Error ? error.message : String(error);
+var reason2 = (error) => error instanceof Error ? error.message : String(error);
 function addSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -435,7 +625,7 @@ function addSettings(ctx, ui, input) {
     } catch (error) {
       if (from !== feed)
         return;
-      failed = reason(error);
+      failed = reason2(error);
     }
     changed.Fire();
   };
@@ -445,7 +635,7 @@ function addSettings(ctx, ui, input) {
       Toast.Success(typeof done === "string" ? done : done(result));
       return true;
     } catch (error) {
-      Toast.Error(problem, reason(error));
+      Toast.Error(problem, reason2(error));
       return false;
     } finally {
       await load(feed);
@@ -1064,10 +1254,17 @@ function drawPanel(ui, view, props, feed, state, act) {
     });
   };
   const agents = () => {
+    const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) });
     if (snapshot.agents.length === 0)
-      return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here")];
-    return snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-      listRow({ key: `agent-row:${agent.sessionID}`, ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) }, mark(icon("brain"), isActive(agent) ? "success" : undefined), [title(agent.name, { weight: "medium" }), small(lastSeen(agent, now))]),
+      return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
+    const working = snapshot.agents.filter((agent) => isActive(agent)).length;
+    const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button]);
+    return [start, ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
+      listRow({ key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) }, mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
+        title(agent.name, { weight: "medium" }),
+        small(lastSeen(agent, now)),
+        agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
+      ]),
       ...agent.tasks.map((item) => {
         const key = `agent:${agent.sessionID}:task:${item.id}`;
         const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
@@ -1079,23 +1276,51 @@ function drawPanel(ui, view, props, feed, state, act) {
         const group = stateOf(item.state);
         return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name), !!entry) }, icon("branch"), [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })], [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))]);
       })
-    ]));
+    ]))];
   };
   const queue = () => {
     const { jobs, recent, cpuPercent, memPercent, used, capacity } = snapshot.queue;
     const running = jobs.filter((job) => job.state === "running");
     const waiting = jobs.filter((job) => job.state !== "running");
-    const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })]);
+    const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })]);
     const section = (name, rows) => rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null;
     const meter = (name, percent) => ui.col({ ...grown, gap: 12 }, [
       ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
       ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name })
     ]);
+    const { restart: hold } = snapshot.queue;
+    const link = (key, name, action, variant = "neutral") => ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) });
+    const restart = () => {
+      if (!hold)
+        return null;
+      if (hold.phase === "off")
+        return strip({ key: "restart", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+          ui.col({ ...grown, gap: 2 }, [
+            title("Restart OpenCode"),
+            hold.failed ? small(`Not restarted: ${hold.failed}`, { color: "status-danger" }) : small("Waits until agents and commands are done", { color: "text-muted" })
+          ]),
+          link("restart-idle", "Restart when idle", "idle")
+        ]);
+      const names = (label, list) => list.length ? muted(`${label}: ${list.join(", ")}`) : null;
+      return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
+          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel")
+        ]),
+        names("Agents", hold.agents),
+        names("Commands", hold.commands),
+        hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
+        small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held")
+      ]);
+    };
     return [
       strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" })
       ]),
+      restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
       section("Waiting", waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
@@ -1168,7 +1393,7 @@ var RETRY_MS = 15000;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var reason3 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const Server = ctx.GetService("Server");
   const Servers = ctx.GetService("Servers");
@@ -1340,7 +1565,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason2(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason3(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -1352,7 +1577,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason2(error));
+      Toast.Error(failed, reason3(error));
     }
     await load(feed);
   };
@@ -1404,6 +1629,85 @@ function setup(ctx, ui) {
       await deleteTask(feed, item);
     else if (choice?.startsWith("pr:"))
       openUrl(prs[Number(choice.slice(3))]?.url ?? "");
+  };
+  const compose = createCompose(ctx, ui);
+  const output = createOutput(ctx, ui, {
+    cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
+    session: (feed, job) => openSession(feed, job.sessionID, "This command")
+  });
+  const agentMenu = async (feed, agent, anchorKey) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "session", title: "Go to session", icon: "speech-bubble" },
+        { id: "message", title: "Send message", icon: "pencil-line" },
+        { kind: "separator" },
+        { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy }
+      ]
+    });
+    if (choice === "session")
+      openSession(feed, agent.sessionID, agent.name);
+    else if (choice === "stop")
+      await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent");
+    else if (choice === "message") {
+      const text = await compose({
+        title: `Message ${agent.name}`,
+        hint: isActive(agent) ? "It reads the message during its current turn." : "It starts working on the message at once.",
+        placeholder: "What should it do?",
+        label: "Message",
+        confirm: "Send"
+      });
+      if (text)
+        await act(feed, "messageAgent", { sessionID: agent.sessionID, text }, `Sent to ${agent.name}`, "Could not send the message");
+    }
+  };
+  const startAgent = async (feed) => {
+    const templates = await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
+    const picked = templates.length ? await Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] }) : "";
+    if (typeof picked !== "string")
+      return;
+    const template = templates.find((item) => item.id === picked);
+    const values = {};
+    for (const blank of blanksOf(template?.task ?? "")) {
+      const value = await Dialog.PromptAsync({ title: template.name, body: blank, placeholder: blank, confirmLabel: "Continue" });
+      if (typeof value !== "string")
+        return;
+      if (value.trim())
+        values[blank] = value.trim();
+    }
+    const text = await compose({
+      title: template?.name ?? "Start agent",
+      hint: `It works in ${feed.directory}, in a session of its own.`,
+      placeholder: "What should the agent do?",
+      label: "Task",
+      initial: template ? fillBlanks(template.task, values) : "",
+      confirm: "Start agent"
+    });
+    if (!text)
+      return;
+    try {
+      const { name } = await feed.run("startAgent", { task: text });
+      Toast.Success(`Started ${name}`);
+    } catch (error) {
+      Toast.Error("Could not start the agent", reason3(error));
+    }
+    await load(feed);
+  };
+  const restart = async (feed, action) => {
+    if (action === "now") {
+      const agents = feed.snapshot().queue.restart?.agents ?? [];
+      const sure = await Dialog.ConfirmAsync({ title: "Restart now?", body: agents.length ? `This cuts off ${agents.join(", ")}.` : "OpenCode restarts at once.", confirmLabel: "Restart now", destructive: true });
+      if (!sure)
+        return;
+    }
+    try {
+      await feed.run("restart", { action });
+    } catch (error) {
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason3(error));
+    }
+    await load(feed);
   };
   const prMenu = async (feed, entry, anchorKey) => {
     const choice = await Menu.OpenAsync({
@@ -1457,7 +1761,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason2(error));
+          Toast.Error("Could not ask the agent", reason3(error));
       }
       await load(feed);
     },
@@ -1490,7 +1794,11 @@ function setup(ctx, ui) {
       changed.Fire();
     },
     retry: () => void load(feed),
-    settings: () => Layout.OpenSettings(SETTINGS)
+    settings: () => Layout.OpenSettings(SETTINGS),
+    output: (job) => output(feed, job),
+    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    startAgent: () => void startAgent(feed),
+    restart: (action) => void restart(feed, action)
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")

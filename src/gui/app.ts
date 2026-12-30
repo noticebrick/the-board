@@ -2,9 +2,13 @@ import type { Question } from "../questions.js"
 import type { Entry } from "../store.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
+import { isActive, type AgentInfo } from "../agents.js"
+import { blanksOf, fillBlanks, type Template } from "../templates.js"
+import { createCompose } from "./compose.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { createOutput } from "./output.js"
 import { addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
@@ -278,6 +282,89 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice?.startsWith("pr:")) openUrl(prs[Number(choice.slice(3))]?.url ?? "")
   }
 
+  // Agents and commands
+
+  const compose = createCompose(ctx, ui)
+  const output = createOutput(ctx, ui, {
+    cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
+    session: (feed, job) => openSession(feed, job.sessionID, "This command"),
+  })
+
+  const agentMenu = async (feed: Feed, agent: AgentInfo, anchorKey: string) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "session", title: "Go to session", icon: "speech-bubble" },
+        { id: "message", title: "Send message", icon: "pencil-line" },
+        { kind: "separator" as const },
+        { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy },
+      ],
+    })
+    if (choice === "session") openSession(feed, agent.sessionID, agent.name)
+    else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
+    else if (choice === "message") {
+      const text = await compose({
+        title: `Message ${agent.name}`,
+        hint: isActive(agent) ? "It reads the message during its current turn." : "It starts working on the message at once.",
+        placeholder: "What should it do?",
+        label: "Message",
+        confirm: "Send",
+      })
+      if (text) await act(feed, "messageAgent", { sessionID: agent.sessionID, text }, `Sent to ${agent.name}`, "Could not send the message")
+    }
+  }
+
+  const startAgent = async (feed: Feed) => {
+    // An older server has no templates: the task is then written from nothing.
+    const templates = await feed.run<{ templates: Template[] }>("templates", {}).then(
+      (result) => result.templates.filter((template) => !template.hidden),
+      () => [],
+    )
+    const picked = templates.length
+      ? await Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })
+      : ""
+    if (typeof picked !== "string") return
+    const template = templates.find((item) => item.id === picked)
+    const values: Record<string, string> = {}
+    for (const blank of blanksOf(template?.task ?? "")) {
+      const value = await Dialog.PromptAsync({ title: template!.name, body: blank, placeholder: blank, confirmLabel: "Continue" })
+      if (typeof value !== "string") return
+      if (value.trim()) values[blank] = value.trim()
+    }
+    const text = await compose({
+      title: template?.name ?? "Start agent",
+      hint: `It works in ${feed.directory}, in a session of its own.`,
+      placeholder: "What should the agent do?",
+      label: "Task",
+      initial: template ? fillBlanks(template.task, values) : "",
+      confirm: "Start agent",
+    })
+    if (!text) return
+    try {
+      const { name } = await feed.run<{ name: string }>("startAgent", { task: text })
+      Toast.Success(`Started ${name}`)
+    } catch (error) {
+      Toast.Error("Could not start the agent", reason(error))
+    }
+    await load(feed)
+  }
+
+  const restart = async (feed: Feed, action: "idle" | "cancel" | "now") => {
+    if (action === "now") {
+      const agents = feed.snapshot().queue.restart?.agents ?? []
+      const sure = await Dialog.ConfirmAsync({ title: "Restart now?", body: agents.length ? `This cuts off ${agents.join(", ")}.` : "OpenCode restarts at once.", confirmLabel: "Restart now", destructive: true })
+      if (!sure) return
+    }
+    try {
+      await feed.run("restart", { action })
+    } catch (error) {
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason(error))
+    }
+    await load(feed)
+  }
+
   const prMenu = async (feed: Feed, entry: Entry, anchorKey: string) => {
     const choice = await Menu.OpenAsync({
       anchorKey,
@@ -358,6 +445,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     retry: () => void load(feed),
     settings: () => Layout.OpenSettings(SETTINGS),
+    output: (job) => output(feed, job),
+    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    startAgent: () => void startAgent(feed),
+    restart: (action) => void restart(feed, action),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,

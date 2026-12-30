@@ -326,7 +326,9 @@ describe("agents and queue", () => {
   test("goes to an agent's session", async () => {
     const host = await open(board({ agents: [{ sessionID: "ses_cleo", name: "Cleo", busy: true, running: 0, lastActive: null, tasks: [], prs: [] }] }), "agents")
     expect(words(host.draw())).toContain("working now")
-    walk(host.draw()).find((node) => node.props.label === "Cleo, go to session")!.props.onPress()
+    host.reply.menu = "session"
+    walk(host.draw()).find((node) => node.props.label === "Cleo")!.props.onPress()
+    await host.pass(100)
     expect(host.done.opened).toEqual([{ server: "local", sessionId: "ses_cleo" }])
   })
 

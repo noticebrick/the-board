@@ -119,7 +119,7 @@ export function fakeHost(server = fakeServer()) {
   const routedChanged = signal()
   const values = new Map<string, any>()
   const servers = [{ key: "local", state: "ready" }] as any[]
-  const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, commands: new Map<string, any>() }
+  const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, dialogs: new Map<string, any>(), commands: new Map<string, any>() }
   const toast = (variant: string) => (title: string, description?: string) => void done.toasts.push({ variant, title, description })
   const services: Record<string, any> = {
     Server: { RpcAsync: (_id: string, method: string, input: any, options: any) => server.rpc(method, input, options), OnEvent: () => events, Connected: connected },
@@ -152,7 +152,7 @@ export function fakeHost(server = fakeServer()) {
     FocusChanged: focus,
     AddPanel: (spec: any) => (added.panel = spec),
     AddSettingsPage: (spec: any) => (added.settings = spec),
-    AddDialog: (spec: any) => (added.dialog = spec),
+    AddDialog: (spec: any) => (added.dialogs.set(spec.id, spec), spec.id === "template" && (added.dialog = spec)),
     AddCommand: (spec: any) => added.commands.set(spec.id, spec),
     AddTitlebarItem: (spec: any) => ((added.titlebar = spec), { Refresh() {}, Withdraw() {} }),
   }

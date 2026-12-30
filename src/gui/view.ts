@@ -1,4 +1,4 @@
-import { isActive, lastSeen } from "../agents.js"
+import { isActive, lastSeen, type AgentInfo } from "../agents.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
 import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
@@ -7,6 +7,7 @@ import { countsOf, type Part } from "../sync.js"
 import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Feed } from "./feed.js"
+import type { OutputJob } from "./output.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
 export type Tab = "questions" | "roadmap" | "prs" | "agents" | "queue"
@@ -65,6 +66,10 @@ export type Actions = {
   filter(tone: TaskTone | undefined): void
   retry(): void
   settings(): void
+  output(job: OutputJob): void
+  agentMenu(agent: AgentInfo, anchorKey: string): void
+  startAgent(): void
+  restart(action: "idle" | "cancel" | "now"): void
 }
 
 /** The open questions, the one that has waited longest first. */
@@ -518,13 +523,20 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Agents
 
   const agents = () => {
-    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here")]
-    return snapshot.agents.map((agent) =>
+    const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) })
+    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
+    const working = snapshot.agents.filter((agent) => isActive(agent)).length
+    const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button])
+    return [start, ...snapshot.agents.map((agent) =>
       ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
         listRow(
-          { key: `agent-row:${agent.sessionID}`, ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) },
-          mark(icon("brain"), isActive(agent) ? "success" : undefined),
-          [title(agent.name, { weight: "medium" }), small(lastSeen(agent, now))],
+          { key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) },
+          mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
+          [
+            title(agent.name, { weight: "medium" }),
+            small(lastSeen(agent, now)),
+            agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
+          ],
         ),
         ...agent.tasks.map((item) => {
           const key = `agent:${agent.sessionID}:task:${item.id}`
@@ -548,7 +560,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           )
         }),
       ]),
-    )
+    )]
   }
 
   // Queue
@@ -558,18 +570,47 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
     const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
-      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
+      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
     const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null)
     const meter = (name: string, percent: number) =>
       ui.col({ ...grown, gap: 12 }, [
         ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
         ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name }),
       ])
+    const { restart: hold } = snapshot.queue
+    const link = (key: string, name: string, action: "idle" | "cancel" | "now", variant: ButtonVariant = "neutral") =>
+      ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) })
+    /** "Restart when idle", and while it waits, what for. */
+    const restart = () => {
+      if (!hold) return null
+      if (hold.phase === "off")
+        return strip({ key: "restart", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+          ui.col({ ...grown, gap: 2 }, [
+            title("Restart OpenCode"),
+            hold.failed ? small(`Not restarted: ${hold.failed}`, { color: "status-danger" }) : small("Waits until agents and commands are done", { color: "text-muted" }),
+          ]),
+          link("restart-idle", "Restart when idle", "idle"),
+        ])
+      const names = (label: string, list: string[]) => (list.length ? muted(`${label}: ${list.join(", ")}`) : null)
+      return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
+          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel"),
+        ]),
+        names("Agents", hold.agents),
+        names("Commands", hold.commands),
+        hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
+        small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held"),
+      ])
+    }
     return [
       strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
       ]),
+      restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section(
         "Running",
