@@ -318,7 +318,15 @@ var ago = (at, now) => {
 var count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 var dots = (...parts) => parts.filter(Boolean).join(" · ");
 var stateTone = (urgency) => urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : undefined;
-var TASK_TONE = { waiting_human: "warning", blocked: "danger", in_review: "accent", ready: "accent", verifying: "success", working: "success" };
+var TASK_TONE = {
+  waiting_human: "warning",
+  in_review: "warning",
+  ready: "warning",
+  blocked: "danger",
+  verifying: "accent",
+  working: "accent",
+  completed: "success"
+};
 var taskTone = (status) => TASK_TONE[status];
 function outcome(row) {
   if (row.overBudget)

@@ -21,9 +21,17 @@ export const dots = (...parts: (string | null | undefined | false)[]) => parts.f
 /** The dot of a PR state. Low urgency numbers need a human or a fix (see STATES), high ones are left alone and have none. */
 export const stateTone = (urgency: number): Tone | undefined => (urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : undefined)
 
-const TASK_TONE: Record<string, Tone> = { waiting_human: "warning", blocked: "danger", in_review: "accent", ready: "accent", verifying: "success", working: "success" }
+const TASK_TONE: Record<string, Tone> = {
+  waiting_human: "warning",
+  in_review: "warning",
+  ready: "warning",
+  blocked: "danger",
+  verifying: "accent",
+  working: "accent",
+  completed: "success",
+}
 
-/** The dot of a task status. One that asks for nothing has none, and neither has one this panel does not know. */
+/** The dot of a task status. One that is not being worked on (pending, on hold, cancelled) has none, and neither has one this panel does not know. */
 export const taskTone = (status: string): Tone | undefined => TASK_TONE[status]
 
 /** What became of a finished command. */

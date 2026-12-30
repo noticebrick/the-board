@@ -322,7 +322,7 @@ describe("agents and queue", () => {
     expect(outcome({ exitCode: 0, timedOut: false, cancelled: false, overBudget: false })).toEqual({ ok: true, text: "Done" })
     expect(outcome({ exitCode: null, timedOut: true, cancelled: false, overBudget: false }).text).toBe("Timed out")
     expect([0, 0.38, 0.5, 1].map(stateTone)).toEqual(["warning", "danger", "accent", undefined])
-    expect(["waiting_human", "blocked", "working", "cancelled", "a status of a newer plugin"].map(taskTone)).toEqual(["warning", "danger", "success", undefined, undefined])
+    expect(["waiting_human", "in_review", "blocked", "working", "completed", "pending", "a status of a newer plugin"].map(taskTone)).toEqual(["warning", "warning", "danger", "accent", "success", undefined, undefined])
   })
 })
 
