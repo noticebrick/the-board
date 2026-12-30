@@ -66,6 +66,9 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     saveTemplate: (input) => raw.saveTemplate(input, where()) as ReturnType<NonNullable<BoardApi["saveTemplate"]>>,
     removeTemplate: (input) => raw.removeTemplate(input, where()),
     hideTemplate: (input) => raw.hideTemplate(input, where()),
+    prReview: (input) => raw.prReview(input, where()) as ReturnType<BoardApi["prReview"]>,
+    prDiff: (input) => raw.prDiff(input, where()) as ReturnType<BoardApi["prDiff"]>,
+    mergePr: (input) => raw.mergePr(input, where()),
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }

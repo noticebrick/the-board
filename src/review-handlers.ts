@@ -1,0 +1,46 @@
+import { parsePr, type Context } from "./forge.js"
+import { mergeRequest, readDiff, readReview, type MergeMethod } from "./forge/review.js"
+import type { PrWatchers } from "./pr-watchers.js"
+import type { Entry } from "./store.js"
+import type { SyncPr } from "./tools/sync.js"
+
+export type ReviewDeps = {
+  forge: Context
+  entries: () => Promise<Entry[]>
+  /** Asked for after a merge: the watchers and the sync are set up after the RPC is registered. */
+  board: () => { watchers: Pick<PrWatchers, "refresh">; syncPr: SyncPr }
+  notify: () => void
+}
+
+export function reviewHandlers({ forge, entries, board, notify }: ReviewDeps) {
+  const onBoard = async (url: string) => {
+    const clean = parsePr(url).url
+    const entry = (await entries()).find((e) => e.url === clean)
+    if (!entry) throw new Error("That PR is not on this project's board.")
+    return entry
+  }
+
+  // The watcher sees the merge first, so the agent is told and the row leaves as for any merge. The sync covers a row nobody watches.
+  const settle = async (entry: Entry) => {
+    const { watchers, syncPr } = board()
+    await watchers.refresh(entry.url).catch(() => undefined)
+    if ((await entries()).some((e) => e.url === entry.url)) await syncPr(entry.url, entry.sessionID ?? "", { optional: true })
+  }
+
+  return {
+    prReview: async (input: unknown) => readReview(forge, (await onBoard((input as { url: string }).url)).url),
+    prDiff: async (input: unknown) => {
+      const { url, path, head } = input as { url: string; path: string; head: string }
+      return readDiff(forge, (await onBoard(url)).url, path, head)
+    },
+    mergePr: async (input: unknown) => {
+      const { url, sha, method } = input as { url: string; sha: string; method: MergeMethod }
+      const entry = await onBoard(url)
+      await mergeRequest(forge, entry.url, { sha, method })
+      // The merge happened: a board that could not be refreshed now is caught up by the watcher.
+      await settle(entry).catch(() => undefined)
+      notify()
+      return {}
+    },
+  }
+}

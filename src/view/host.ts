@@ -5,6 +5,7 @@ import type { JSX } from "@opentui/solid"
 import type { Snapshot } from "../board.js"
 import type { Template } from "../templates.js"
 import type { Spend } from "../usage.js"
+import type { FileDiff, MergeMethod, Review } from "../forge/review.js"
 
 /**
  * Everything the board view needs from the program that shows it. The view itself imports only @opentui/core,
@@ -55,6 +56,11 @@ export interface BoardApi {
   saveTemplate?(input: { id?: string; name: string; task: string }): Promise<{ id: string }>
   removeTemplate?(input: { id: string }): Promise<unknown>
   hideTemplate?(input: { id: string; hidden: boolean }): Promise<unknown>
+  /** A PR's checks, files and whether it can be merged, read from its host when asked. */
+  prReview(input: { url: string }): Promise<Review>
+  prDiff(input: { url: string; path: string; head: string }): Promise<FileDiff>
+  /** A person's merge. `sha` is the head the person was looking at. */
+  mergePr(input: { url: string; sha: string; method: MergeMethod }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */
   onUpdated(listener: () => void): () => void
 }

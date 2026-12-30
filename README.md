@@ -22,6 +22,10 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   or a self-hosted host, with a token pasted into a masked field or imported from an existing `gh` or `glab` login. Each host has a default account and
   each project can pick another one for itself, so a personal and a work login can share a machine. Tokens stay on the machine in a file only its owner can
   read, go only to their own host, and never reach an agent or the model.
+- **Review and merge.** Select a PR to see its state, checks, review decision, conflicts, changed files and each file's
+  diff, and merge it there: merge commit, squash or rebase, whichever the repository allows, after a confirmation.
+  Merging is the human's: agents have no tool for it, and their commands that call it are rejected. The merge names the
+  commit you were looking at, so a PR that changed since is refused.
 - **A watcher on every PR.** A PR is watched from the moment it is on the board until it is merged or closed. The
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
@@ -103,8 +107,9 @@ Open the board with the `/board` slash command or **Open board** in the command 
 | Roadmap   | The task tree, with the agent, the PRs and the status of each task, archived tasks last. |
 | Agents    | Every agent with a PRs box and a Tasks box, and when it was last active ("working now", "active 12m ago"). Select one to go to its session. |
 
-`up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A PR or
-a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in
+`up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A task opens
+a menu. A PR opens its review window: `up`, `down` and `return` open a file's diff, `left` goes back, `m` merges, `b` opens
+the browser, `s` goes to the session, `t` reveals the task and `r` reloads. Clicking a command in
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
 

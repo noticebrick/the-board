@@ -334,6 +334,9 @@ export function createHttpApi(
     saveTemplate: (input) => call("saveTemplate", input),
     removeTemplate: (input) => call("removeTemplate", input),
     hideTemplate: (input) => call("hideTemplate", input),
+    prReview: (input) => call("prReview", input),
+    prDiff: (input) => call("prDiff", input),
+    mergePr: (input) => call("mergePr", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

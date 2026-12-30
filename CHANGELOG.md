@@ -8,6 +8,8 @@ First public release.
   are built in, and yours are shared by every project.
 - The board shows the tokens and cost of each agent, each task and the project. A subagent's usage counts for its main agent,
   and a task gets what its agent used while it was its one task in `working` or `verifying`.
+- A PR opens a review window: state, checks, review decision, conflicts, changed files and diffs, and a Merge button with the
+  methods the repository allows (GitHub and GitLab). Only a person can merge: there is no agent tool for it.
 - On Linux, commands of two OpenCode servers on one host each have a memory limit of their own. They shared it before, which could stop
   a small command because of a large one of the other server.
 - Subagents take part in the conversation: while they work they can write to their main agent and to each other with `agent_send`, and
