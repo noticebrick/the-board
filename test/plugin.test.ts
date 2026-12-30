@@ -661,6 +661,18 @@ describe("comments on an agent's changes", () => {
     expect(w.to(sessionID)[0]).toContain("## src/a.txt, line 1\n\n    new\n\nName it.\n\n## src/new.txt\n\nRemove it.")
   })
 
+  test("an agent started from the board of a copy begins in the project itself", async () => {
+    const { w, directory } = await started()
+    const copy = await w.boot(directory)
+    expect((await copy.rpc("roles", {})).folder).toBe(w.root)
+    await copy.rpc("startAgent", { task: "Do another thing" })
+    expect(w.created.at(-1)!.location.directory).toBe(w.root)
+    // A worktree the human made is where they want the work.
+    const own = join(mkdtempSync(join(tmpdir(), "board-own-")), "tree")
+    git(w.root, "worktree", "add", "-q", "-b", "mine", own)
+    expect((await (await w.boot(own)).rpc("roles", {})).folder).toBe(own)
+  })
+
   test("is refused for an archived agent, and for a session that is no agent", async () => {
     const { w, board, sessionID } = await started()
     w.sessions.get(sessionID)!.time.archived = Date.now()

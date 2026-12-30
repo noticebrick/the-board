@@ -3466,19 +3466,20 @@ function setup(ctx, ui) {
     }
   };
   const roleChoice = async (feed) => {
-    const roles = await feed.run("roles", {}).then((result) => result.roles.filter((role) => !role.hidden)).catch(() => []);
+    const { roles, folder } = await feed.run("roles", {}).then((result) => ({ roles: result.roles.filter((role) => !role.hidden), folder: result.folder ?? feed.directory })).catch(() => ({ roles: [], folder: feed.directory }));
     if (!roles.length)
-      return;
-    const copied = `It starts from ${feed.directory}, in a session of its own.`;
-    return {
+      return { folder };
+    const copied = `It starts from ${folder}, in a session of its own.`;
+    const choice = {
       label: "Role",
       value: "",
       options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))]
     };
+    return { folder, choice };
   };
   const startAgent = async (feed) => {
     const templates = await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
-    const choice = await roleChoice(feed);
+    const { folder, choice } = await roleChoice(feed);
     const picked = templates.length ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })) : "";
     if (typeof picked !== "string")
       return;
@@ -3493,7 +3494,7 @@ function setup(ctx, ui) {
     }
     const text = await compose({
       title: template?.name ?? "Start agent",
-      hint: `It works in ${feed.directory}, in a session of its own.`,
+      hint: `It works in ${folder}, in a session of its own.`,
       placeholder: "What should the agent do?",
       label: "Task",
       initial: template ? fillBlanks(template.task, values) : "",
