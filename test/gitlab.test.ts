@@ -154,7 +154,7 @@ describe("mrInfo and the board state", () => {
   })
   test("describe words it like a pull request", async () => {
     const info = await mrInfo(ref(), answering(graphql(mr({ draft: true }))).exec)
-    expect(describePr(info, "waiting_ci")).toContain("#12 feat: add the parser (OPEN, draft) feature/parser -> main")
+    expect(describePr(info, "waiting_ci")).toContain("PR #12 feat: add the parser (OPEN, draft) feature/parser -> main")
   })
   test("GraphQL errors and a missing merge request are explained", async () => {
     await expect(mrInfo(ref(), answering({ errors: [{ message: "Field x is not defined" }] }).exec)).rejects.toThrow(/GitLab: Field x is not defined/)
@@ -212,7 +212,7 @@ describe("conversationsMr", () => {
   const reviewers = { nodes: [{ username: "bob", mergeRequestInteraction: { reviewState: "REQUESTED_CHANGES" } }] }
   const data = graphql(mr({ discussions, reviewers, approvedBy: { nodes: [{ username: "claude" }] } }))
 
-  test("lists unresolved threads with the id pr_reply takes, then reviews and comments", async () => {
+  test("lists unresolved threads with the id board_pr_reply takes, then reviews and comments", async () => {
     const text = await conversationsMr(ref(), false, answering(data).exec)
     expect(text).toContain("Review threads (1 unresolved):")
     expect(text).toContain("- thread b19f8315362fd0d7e3405f2daf9288405b29ec37 src/parser.ts:14")
@@ -234,7 +234,7 @@ describe("conversationsMr", () => {
 describe("viewMr", () => {
   test("shows the same facts as a pull request", async () => {
     const text = await viewMr(ref(), true, answering(graphql(mr({ approvedBy: { nodes: [{ username: "claude" }] }, reviewers: { nodes: [{ username: "claude" }] } }))).exec)
-    expect(text).toContain("#12 feat: add the parser (OPEN)")
+    expect(text).toContain("PR #12 feat: add the parser (OPEN)")
     expect(text).toContain("Author: alma")
     expect(text).toContain("Branches: feature/parser -> main")
     expect(text).toContain("Labels: type::feature")

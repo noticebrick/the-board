@@ -212,7 +212,7 @@ export function Board(props: { host: BoardHost }) {
     return theme.error
   }
 
-  const openSession = (sessionID: string | null, label: string, missing = "The agent must call pr_status once more.") => {
+  const openSession = (sessionID: string | null, label: string, missing = "The agent must call board_pr_status once more.") => {
     if (!sessionID) {
       host.toast(`${label} has no session recorded. ${missing}`.trim(), "warning")
       return

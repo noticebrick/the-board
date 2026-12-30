@@ -29,7 +29,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   }
 
   editor.add({
-    name: "goal_plan",
+    name: "board_goal_plan",
     options: { codemode: false },
     description: [
       "For the coordinator of a goal: hand in the plan, or a change of it. The human approves it on the board, and the board then starts an agent for each step,",
@@ -52,7 +52,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_conclude",
+    name: "board_goal_conclude",
     options: { codemode: false },
     description: "For the coordinator of a goal that finds a bug: name the cause once the theories are checked, then end your turn. When none holds, leave `theory` out and say that none survived.",
     input: {
@@ -69,7 +69,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_status",
+    name: "board_goal_status",
     options: { codemode: false },
     description: "For an agent of a goal: show the goal, its steps with who works on them and how they stand, what was spent and its notes. The board tells you what needs you, so do not call it to wait.",
     input: nothing,
@@ -77,7 +77,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_retry",
+    name: "board_goal_retry",
     options: { codemode: false },
     description: "For the coordinator of a goal: what happens with a step that failed. The same agent tries again, or a new one, with another role or a changed brief if you give one; `cancel` drops the step.",
     input: {
@@ -96,7 +96,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_report",
+    name: "board_goal_report",
     options: { codemode: false },
     description: "For the worker of a step of a goal: hand in your work. It ends your step: commit first, then call this and end your turn.",
     input: {
@@ -109,7 +109,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_verdict",
+    name: "board_goal_verdict",
     options: { codemode: false },
     description: "For the reviewer of a step of a goal: give the result of your review, then end your turn.",
     input: {
@@ -128,7 +128,7 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
   })
 
   editor.add({
-    name: "goal_note",
+    name: "board_goal_note",
     options: { codemode: false },
     description: `For an agent of a goal: save a finding or a decision that others of the goal need, at most ${MAX_NOTE_CHARS} characters. A goal holds ${MAX_NOTES}.`,
     input: {

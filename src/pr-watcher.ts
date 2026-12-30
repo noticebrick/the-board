@@ -214,7 +214,7 @@ export function describeEvents(pr: Poll["pr"], events: Event[]): string {
         return e.to === "APPROVED"
           ? "## Review status: approved\n\nWhen CI is green and there are no conflicts, wait for the human to merge."
           : e.to === "CHANGES_REQUESTED"
-            ? "## Review status: changes requested\n\nRead the comments with pr_conversations, answer with pr_reply, push the fixes, then ask for a review again with pr_comment."
+            ? "## Review status: changes requested\n\nRead the comments with board_pr_conversations, answer with board_pr_reply, push the fixes, then ask for a review again with board_pr_comment."
             : `## Review status changed: ${e.from} → ${e.to}`
       case "ci":
         return e.failed.length

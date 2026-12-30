@@ -214,7 +214,7 @@ export function renderView(mr: Raw, files: boolean): string {
   const dates = [`created ${mr.createdAt}`, `updated ${mr.updatedAt}`, mr.mergedAt ? `merged ${mr.mergedAt}` : "", mr.closedAt && !mr.mergedAt ? `closed ${mr.closedAt}` : ""].filter(Boolean)
   const summary = mr.diffStatsSummary
   const lines = [
-    `#${mr.iid} ${mr.title} (${state}${mr.draft ? ", draft" : ""})`,
+    `PR #${mr.iid} ${mr.title} (${state}${mr.draft ? ", draft" : ""})`,
     mr.webUrl,
     `Author: ${who(mr.author)}`,
     `Branches: ${mr.sourceBranch} -> ${mr.targetBranch}`,
@@ -270,7 +270,7 @@ export async function commentOnMr(ref: PrRef, body: string, api: ForgeApi) {
 
 export async function replyToDiscussion(ref: PrRef, thread: string, body: string, resolve: boolean, api: ForgeApi) {
   const id = threadId(thread.trim())
-  if (!/^[0-9a-f]{8,64}$/i.test(id)) throw new Error(`"${thread}" is not a thread id: take it from pr_conversations.`)
+  if (!/^[0-9a-f]{8,64}$/i.test(id)) throw new Error(`"${thread}" is not a thread id: take it from board_pr_conversations.`)
   const note = await api.rest("POST", `${mrPath(ref)}/discussions/${id}/notes`, { body })
   return resolveAfterReply(`${ref.url}#note_${note.id}`, resolve, () => api.rest("PUT", `${mrPath(ref)}/discussions/${id}`, { resolved: true }))
 }
