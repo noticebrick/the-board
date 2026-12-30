@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter, type ModelRef } from "../agent-messages.js"
 import { activity } from "../agents.js"
-import { createCopy, isDirty } from "../copies.js"
+import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
 import { findRole, permissionsFor, type AgentRole, type Role } from "../roles.js"
@@ -19,14 +19,14 @@ export const requireFolder = (directory: string) => {
 }
 
 /** A new session in a folder of this project. In another project the agent is on another board, which never reports back here. */
-export async function createSession(ctx: PluginContext, projectID: string, directory: string, { model, access }: { model?: ModelRef; access?: Role["access"] } = {}) {
+export async function createSession(ctx: PluginContext, projectID: string, directory: string, { model, access, asked = directory }: { model?: ModelRef; access?: Role["access"]; asked?: string } = {}) {
   requireFolder(directory)
   const permissions = access && permissionsFor(access)
   const created = (await ctx.session.create({ location: { directory }, ...(model ? { model } : {}), ...(permissions ? { permissions } : {}) } as Parameters<typeof ctx.session.create>[0])) as { id?: string; projectID?: string }
   if (!created?.id) throw new Error("OpenCode did not return the new session.")
   if (created.projectID && created.projectID !== projectID) {
     await ctx.session.remove({ sessionID: created.id } as Parameters<typeof ctx.session.remove>[0]).catch(() => undefined)
-    throw new Error(`"${directory}" belongs to another project: an agent there has to be started from that project.`)
+    throw new Error(`"${asked}" belongs to another project: an agent there has to be started from that project.`)
   }
   return created.id
 }
@@ -55,23 +55,40 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
 
 /**
  * Starts an agent with a role, in a copy of the repository when the role works in one: a new branch at the commit `directory` is on,
- * or for a role that only checks a copy without a branch. The caller sends the first prompt.
+ * or for a role that only checks a copy without a branch. With `copy` the caller has made the copy and keeps it: the agent starts
+ * in `directory`, a folder inside it. `goal` is the goal it works for. The caller sends the first prompt.
  */
-export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef }) {
-  const { directory, role } = input
+export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string }) {
+  const { directory, role, goal } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
-  const copy = role && role.access !== "plan" ? await createCopy({ directory, name: id, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
-  const missing = copy !== undefined && (await isDirty(directory))
-  const model = role?.model ?? input.model
-  const sessionID = await createSession(ctx, projectID, copy?.directory ?? directory, { model, access: role?.access })
-  const name = await names.assign(sessionID, async () => true)
-  await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
-  if (role) {
-    const given: AgentRole = { name: role.name, instructions: role.instructions, access: role.access, starts: role.starts, ...(copy ? { copy } : {}) }
-    await agentRoles.set(sessionID, given, await names.all())
+  const made = !input.copy && role && role.access !== "plan" ? await createCopy({ directory, name: id, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
+  let sessionID: string | undefined
+  try {
+    const missing = made !== undefined && (await isDirty(directory))
+    const folder = made ? await folderIn(made, directory) : directory
+    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, asked: directory })
+    const name = await names.assign(sessionID, async () => true)
+    await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
+    const copy = input.copy ?? made
+    if (role) {
+      const given: AgentRole = {
+        name: role.name,
+        instructions: role.instructions,
+        access: role.access,
+        starts: role.starts,
+        ...(copy ? { copy: input.copy ? { ...copy, external: true } : copy } : {}),
+        ...(goal ? { goal } : {}),
+      }
+      await agentRoles.set(sessionID, given, await names.all())
+    }
+    return { sessionID, name, directory: folder, copy, missing }
+  } catch (error) {
+    // Nothing has run yet: an agent without its role, or a copy nobody works in, would only be in the way.
+    if (sessionID) await ctx.session.remove({ sessionID } as Parameters<typeof ctx.session.remove>[0]).catch(() => undefined)
+    if (made) await removeCopy(made, { discard: true, branch: true }).catch(() => undefined)
+    throw error
   }
-  return { sessionID, name, directory: copy?.directory ?? directory, copy, missing }
 }
 
 export function registerAgentTools(editor: Editor, services: Services) {
@@ -143,6 +160,8 @@ export function registerAgentTools(editor: Editor, services: Services) {
       const recipient = await sessionInfo(target).catch(() => undefined)
       if (!recipient) throw new Error(`${all[target]}'s session no longer exists.`)
       if (recipient.time?.archived) throw new Error(`${all[target]} is archived, and a message would wake it. It can be reached again once the human unarchives it.`)
+      const copy = (await services.agentRoles.all())[target]?.copy
+      if (copy && !existsSync(copy.directory)) throw new Error(`${all[target]}'s copy of the repository has been removed, so it cannot go on. Start a new agent for what is left.`)
       const wait = limiter.take(context.sessionID, target)
       if (wait > 0) throw new Error(`You have sent ${all[target]} several messages already. Wait for its answer; you can send again in ${wait}s.`)
       queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message) })
@@ -157,6 +176,41 @@ export function registerDispatchTool(editor: Editor, services: Services) {
   const limiter = limiters(projectID).dispatch
   let counter = 0
 
+  /** Where the agent that checks `wanted`'s work starts, and what it is told about that work. */
+  const reviewOf = async (wanted: string, role: Role | undefined, directory: string | undefined) => {
+    const all = await names.all()
+    const target = findAgent(all, wanted)
+    if (!target) throw new Error(`No agent named "${wanted}".`)
+    if (role?.access !== "check") throw new Error("`review` goes with a role that checks work, such as Reviewer.")
+    if (directory?.trim()) throw new Error("Pass `review` or `directory`, not both.")
+    const name = all[target]
+    const work = (await agentRoles.all())[target]?.copy
+    const session = await sessionInfo(target)
+    if (work && !existsSync(work.directory)) throw new Error(`${name}'s copy of the repository has been removed.`)
+    if (work?.branch && (await headOf(work.directory)) === work.base) throw new Error(`${name} has committed nothing on its branch yet, so there is nothing to check.`)
+    const folder = session?.directory ?? work?.directory
+    if (!folder) throw new Error(`${name}'s session no longer exists.`)
+    return {
+      name,
+      directory: folder,
+      about: (copy: Copy | undefined) => {
+        if (!copy) return [`You check the work of ${name}, in ${folder}.`]
+        const head = copy.base.slice(0, 12)
+        return [`You check the work of ${name}: your copy is at its last commit, ${head}.${work ? ` Its own commits: git log ${work.base.slice(0, 12)}..${head}` : ""}`]
+      },
+    }
+  }
+
+  /** A file of roles that cannot be read is reported when a role is asked for, not here, where it would take every tool along. */
+  const known = () => {
+    try {
+      return roles.list().filter((role) => !role.hidden)
+    } catch {
+      return []
+    }
+  }
+  const does = { full: "edits, in its own copy", check: "runs checks and edits nothing", plan: "reads and plans" }
+
   editor.add({
     name: "agent_dispatch",
     options: { codemode: false },
@@ -165,8 +219,8 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       "uses the same model as you,",
       "appears on the board, and works in its own session, in parallel with you. It starts from nothing, so write the task so it can be done with no other context.",
       "When it stops, the board sends you its last reply as a new prompt: end your turn instead of waiting for it. To look in on it before that, call agent_status.",
-      "With `role` it gets that role's instructions and limits. A role that edits works in a copy of the repository of its own, on a new branch from your folder's last commit;",
-      "a role that only checks gets a throwaway copy, of the agent's work named in `review`.",
+      "With `role` it gets that role's instructions and limits. A role that edits works in a copy of the repository of its own, on a new branch from the last commit of `directory`;",
+      "a role that only checks gets a throwaway copy, and `review` names the agent whose work it checks.",
       "NEVER use this unless the human has explicitly asked you to start another agent, or your own role or task says to. Doing the work yourself, or with a subagent, is the default.",
       "Each new agent costs the human model quota and queue capacity, so only a few may be at work at once.",
     ].join(" "),
@@ -175,8 +229,8 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       properties: {
         task: { type: "string", description: `What the new agent must do, written to stand alone. At most ${MAX_MESSAGE_CHARS} characters.` },
         directory: { type: "string", description: "Absolute directory the new agent works in, or starts its copy from. Defaults to your own session's directory." },
-        role: { type: "string", description: `Name of its role. ${roles.list().filter((r) => !r.hidden).map((r) => `${r.name}: ${{ full: "edits, in its own copy", check: "runs checks and edits nothing", plan: "reads and plans" }[r.access]}`).join("; ")}.` },
-        review: { type: "string", description: "Name of the agent whose committed work the new one checks. Its copy starts at that work." },
+        role: { type: "string", description: `Name of its role. ${known().map((role) => `${role.name}: ${does[role.access]}`).join("; ")}.` },
+        review: { type: "string", description: "Name of the agent whose committed work the new one checks, with a role that checks, such as Reviewer. Its copy starts at that work. Leave out `directory`." },
       },
       required: ["task"],
       additionalProperties: false,
@@ -191,29 +245,28 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const mine = await agentRoles.get(context.sessionID)
       if (mine && !mine.starts) throw new Error(`As ${mine.name} you do not start agents. Say in your last reply what someone else has to do.`)
       const role = args.role?.trim() ? findRole(roles.list(), args.role) : undefined
-      const reviewed = args.review?.trim() ? findAgent(await names.all(), args.review) : undefined
-      if (args.review?.trim() && !reviewed) throw new Error(`No agent named "${args.review}".`)
+      const review = args.review?.trim() ? await reviewOf(args.review, role, args.directory) : undefined
       const session = await sessionInfo(context.sessionID)
-      const directory = args.directory?.trim() || (reviewed && (await sessionInfo(reviewed))?.directory) || session?.directory || ctx.location.directory
+      const directory = review?.directory ?? (args.directory?.trim() || session?.directory || ctx.location.directory)
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       requireFolder(directory)
       return startsOf(projectID).run(async () => {
         const working = await atWork(services)
         if (working.length >= maxAgents()) throw new Error(`${working.length} started agents are at work (${working.join(", ")}), and the human allows ${maxAgents()} at once. End your turn: the next report wakes you, and then there is room.`)
-        // The human gave the role that starts agents, and the limit above holds it back.
+        // A role that starts agents was made for it, and the limit above holds it back.
         const wait = mine?.starts ? 0 : limiter.take(context.sessionID, "dispatch")
         if (wait > 0) throw new Error(`You have started several agents already. Wait for them to report; you can start another in ${wait}s.`)
         // The new agent works on the model the dispatcher works on, variant included, unless its role names one.
         const started = await startWithRole(services, { directory, role, model: inheritModel(session?.model) })
         const { sessionID, name, copy } = started
         await dispatches.add(sessionID, context.sessionID, await names.all())
-        const work = reviewed ? await agentRoles.get(reviewed) : undefined
-        const about = reviewed && copy ? [`You check the work of ${args.review}${work?.copy ? `: the commits from ${work.copy.base.slice(0, 12)} to ${copy.base.slice(0, 12)}` : `, at commit ${copy.base.slice(0, 12)}`}.`] : []
-        queue.deliver({ id: `dispatch:${context.sessionID}:${sessionID}:${++counter}`, projectID, sessionID, text: formatDispatch(from, name, task, about) })
-        const where = copy ? `${copy.directory}${copy.branch ? ` on the branch ${copy.branch}` : ""}` : started.directory
+        queue.deliver({ id: `dispatch:${context.sessionID}:${sessionID}:${++counter}`, projectID, sessionID, text: formatDispatch(from, name, task, { about: review?.about(copy), starts: role?.starts }) })
+        const where = copy ? `${started.directory}${copy.branch ? ` on the branch ${copy.branch}` : ""}` : started.directory
         const notes = [
-          ...(started.missing ? [`${reviewed ? `${args.review}'s folder` : "The folder"} has changes that are not committed: they are not in the copy.`] : []),
-          ...(role && role.access !== "plan" && !copy ? ["There is no git commit to copy, so it works in the folder itself: do not let two agents edit there at once."] : []),
+          ...(started.missing ? [`${review ? `${review.name}'s folder` : "The folder"} has changes that are not committed: they are not in the copy.`] : []),
+          ...(role && role.access !== "plan" && !copy
+            ? [role.access === "full" ? "There is no git commit to copy, so it works in the folder itself: do not let two agents edit there at once." : "There is no git commit to copy, so it checks the folder itself."]
+            : []),
         ]
         return text([`Started ${name}${role ? ` as ${role.name}` : ""} in ${where}. It begins at once, and its last reply arrives as a new prompt when it stops: end your turn instead of waiting.`, ...notes].join("\n"))
       })

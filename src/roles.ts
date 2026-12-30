@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import type { ModelRef } from "./agent-messages.js"
 import { JsonStore } from "./json-store.js"
 
@@ -31,7 +32,8 @@ export const BUILTIN_ROLES: readonly Omit<Role, "builtin" | "hidden">[] = [
       "You lead the work and leave doing it to the agents you start.",
       "- Read enough of the project to split the goal into tasks that one agent can finish and check on its own. Put them on the roadmap.",
       "- Start a Worker for each with agent_dispatch and `role`. Its task must stand alone: the goal, the files or parts it concerns, what not to touch, and how the result is checked. Tasks that change the same files run one after another.",
-      "- When a worker reports, start a Reviewer for its work with `review` set to the worker's name. Send what the reviewer finds to that worker with agent_send, and have it reviewed again.",
+      "- A task that builds on another worker's commits starts from them: pass that worker's folder as `directory`.",
+      "- When a worker reports, start a Reviewer for its work with `review` set to the worker's name. Send what the reviewer finds to that worker with agent_send, then start a new Reviewer for the result.",
       "- End your turn while others work: their reports wake you.",
       "- Finish with a reply to the human that says what was done, on which branches, how it was checked, and what is left.",
     ].join("\n"),
@@ -92,8 +94,20 @@ export function findRole(roles: Role[], name: string): Role {
 
 /** The role an agent was started with, as it was then: a later change of the role is for agents started later. */
 export type AgentRole = Pick<Role, "name" | "instructions" | "access" | "starts"> & {
-  /** Its copy of the repository, when it has one. */
-  copy?: { directory: string; branch?: string; base: string }
+  /** Its copy of the repository, when it has one. An external one was made by the caller of startWithRole, who also removes it. */
+  copy?: { directory: string; branch?: string; base: string; external?: boolean }
+  /** The goal it works for. The goal engine removes the copies of its agents. */
+  goal?: string
+}
+
+const copyText = ({ access, copy }: AgentRole) => {
+  if (!copy) return []
+  const at = copy.base.slice(0, 12)
+  const lacks = "Files git does not track, such as installed packages, are not in it."
+  if (access === "full" && copy.branch)
+    return [`You work in a copy of the repository of your own, ${copy.directory}, on the branch \`${copy.branch}\`, which started at commit ${at}. ${lacks} A file of the project named by another path means the same file in your copy.`]
+  if (copy.external) return [`You are in a copy of the repository, ${copy.directory}. ${lacks}`]
+  return [`You are in a throwaway copy of the repository, ${copy.directory}, at commit ${at}. ${lacks} Nothing written in it is kept.`]
 }
 
 /** What an agent reads about its role with every request, so that it still knows it when its first prompt is summarised away. */
@@ -101,14 +115,8 @@ export const roleText = (role: AgentRole) =>
   [
     `# Your role: ${role.name}`,
     role.instructions,
-    ...(role.copy
-      ? [
-          role.copy.branch
-            ? `You work in a copy of the repository of your own, ${role.copy.directory}, on the branch \`${role.copy.branch}\`, which started at commit ${role.copy.base.slice(0, 12)}. Keep your changes in it.`
-            : `You are in a throwaway copy of the repository, ${role.copy.directory}, at commit ${role.copy.base.slice(0, 12)}. Nothing written in it is kept.`,
-        ]
-      : []),
-    ...(role.starts ? ["The human gave you this role, so you may start agents with agent_dispatch without asking for each one."] : []),
+    ...copyText(role),
+    ...(role.starts ? ["With this role you may start agents with agent_dispatch without asking the human for each one."] : []),
   ].join("\n\n")
 
 export class AgentRoleStore extends JsonStore<Record<string, AgentRole>> {
@@ -129,10 +137,13 @@ export class AgentRoleStore extends JsonStore<Record<string, AgentRole>> {
     return this.known[sessionID] ?? (await this.all())[sessionID]
   }
 
-  /** Records an agent's role, and forgets the agents that have no name any more: their sessions are gone. */
+  /**
+   * Records an agent's role, and forgets the agents that have no name any more: their sessions are gone. One whose copy is
+   * still there stays, so that the copy is found and removed (see copy-sweep.ts).
+   */
   set(sessionID: string, role: AgentRole, names: Record<string, string>) {
     return this.exclusive(async () => {
-      const kept = Object.entries(await this.read()).filter(([id]) => names[id])
+      const kept = Object.entries(await this.read()).filter(([id, { copy, goal }]) => names[id] || (copy && !goal && !copy.external && existsSync(copy.directory)))
       this.known = { ...Object.fromEntries(kept), [sessionID]: role }
       await this.persist(this.known)
     })

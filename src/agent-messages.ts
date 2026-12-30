@@ -30,7 +30,7 @@ export function formatMessage(from: string, message: string) {
 }
 
 /** The first prompt of an agent another agent started. It has no other context, so it says who started it, what for, and how to report. */
-export function formatDispatch(from: string, name: string, task: string, about: string[] = []) {
+export function formatDispatch(from: string, name: string, task: string, { about = [], starts = false }: { about?: string[]; starts?: boolean } = {}) {
   return [
     `# You were started by ${from}`,
     `You are ${name}, a new agent on this project. ${from}, another agent, started you (not the human) to do the task below.`,
@@ -43,7 +43,7 @@ export function formatDispatch(from: string, name: string, task: string, about: 
       `- When you stop, the board sends your last reply to ${from} by itself. End your turn, done or blocked, with a reply that says what you did, where, and what is left.`,
       `- Use agent_send (to: "${from}") only for something ${from} must know while you are still working.`,
       "- Ask the human with board_ask only for a decision that is theirs.",
-      "- Do not start other agents with agent_dispatch unless the task above says to.",
+      ...(starts ? [] : ["- Do not start other agents with agent_dispatch unless the task above says to."]),
     ].join("\n"),
   ].join("\n\n")
 }
