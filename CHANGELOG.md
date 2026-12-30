@@ -4,6 +4,8 @@
 
 First public release.
 
+- OpenCode's own `question` tool is rejected with a pointer to `board_ask`. A question asked with it stopped the agent until it was
+  answered, and did not show on the board.
 - Fixed: the web board's colors did not match the TUI. They were OpenCode's default theme of an older version (white-grey text, orange
   selection, #0a0a0a page). They now are the ones OpenCode v2.4 draws with, read off a truecolor capture of the TUI: white text, blue
   selection and headings, the panel's #141414, and a dialog one step lighter. The light palette follows the theme's light values.

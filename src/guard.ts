@@ -15,6 +15,14 @@ export function readsToken(command: string) {
   return TOKEN_FILE.test(command)
 }
 
+/** OpenCode's own question tool: it holds the turn until it is answered, and the question never shows on the board. */
+export function asksOffBoard(tool: string) {
+  return tool === "question"
+}
+
+export const QUESTION_MESSAGE =
+  "Do not use the question tool. Ask with board_ask, with the same question and options and one of them marked recommended: it returns at once, the question shows on the board, and the answer arrives later as a new message."
+
 export const TOKEN_MESSAGE = "Do not read git host tokens: the board signs in for you with the accounts a person added on the board (press a). Use pr_create, pr_view, pr_status and the other pr_ tools."
 
 export const RAW_PR_MESSAGE =

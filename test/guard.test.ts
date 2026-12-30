@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { rawPrCommand, readsToken } from "../src/guard.ts"
+import { asksOffBoard, QUESTION_MESSAGE, rawPrCommand, readsToken } from "../src/guard.ts"
+
+test("OpenCode's question tool is refused with a pointer to board_ask, and board_ask is not", () => {
+  expect(asksOffBoard("question")).toBe(true)
+  expect(asksOffBoard("board_ask")).toBe(false)
+  expect(QUESTION_MESSAGE).toContain("board_ask")
+})
 
 describe("the guard on Windows spellings", () => {
   test("the accounts file is refused with either slash", () => {

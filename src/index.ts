@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { RAW_PR_MESSAGE, TOKEN_MESSAGE, rawPrCommand, readsToken } from "./guard.js"
+import { QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, rawPrCommand, readsToken } from "./guard.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -225,7 +225,7 @@ export default Plugin.define({
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
         const command = (event.input as { command?: unknown } | undefined)?.command
-        if (typeof command === "string" && rawPrCommand(command)) return
+        if (asksOffBoard(event.tool) || (typeof command === "string" && rawPrCommand(command))) return
         tracker.begin(event.id, event.sessionID, event.tool)
       }),
       ctx.tool.hook("execute.after", (event) => {
@@ -319,6 +319,7 @@ export default Plugin.define({
 
     const rawGuards = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
+        if (asksOffBoard(event.tool)) throw new Error(QUESTION_MESSAGE)
         const command = (event.input as { command?: unknown } | undefined)?.command
         if (typeof command === "string" && rawPrCommand(command)) throw new Error(RAW_PR_MESSAGE)
         if (typeof command === "string" && readsToken(command)) throw new Error(TOKEN_MESSAGE)
