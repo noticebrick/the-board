@@ -877,6 +877,9 @@ function createExtras(now, onChange) {
   };
 }
 
+// src/goals.ts
+var awaitsCause = (goal) => goal.kind === "bug" && !goal.conclusion && goal.steps.length > 0 && goal.steps.every((step) => step.state === "done" || step.state === "cancelled");
+
 // src/usage.ts
 var noTotals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unpriced: 0 });
 var tokenCount = (t) => t.input + t.output + t.cacheRead + t.cacheWrite;
@@ -933,6 +936,26 @@ var STEP_LOOKS = {
   blocked: { label: "Blocked", like: "blocked" },
   cancelled: { label: "Cancelled", like: "cancelled" }
 };
+var VERDICT_LOOKS = {
+  holds: { label: "Holds", like: "completed" },
+  ruled_out: { label: "Ruled out", like: "cancelled" },
+  unclear: { label: "Unclear", like: "paused" }
+};
+var theoryLook = (step) => {
+  if (step.verdict)
+    return VERDICT_LOOKS[step.verdict];
+  if (step.state === "working")
+    return { label: "Investigating", like: "working" };
+  if (step.state === "reviewing")
+    return { label: "Being challenged", like: "in_review" };
+  return step.state === "done" ? { label: "Not challenged", like: "paused" } : STEP_LOOKS[step.state];
+};
+var KINDS = [
+  { name: "Goal", does: "A plan of steps, worked through once you approve it.", ask: "What should be done?" },
+  { kind: "bug", name: "Find a bug", does: "Rival theories of its cause, each investigated and then challenged.", ask: "What goes wrong, and when?" },
+  { kind: "split", name: "One big change", does: "One recipe and many small parts at once, then a check of the whole.", ask: "What should change?" }
+];
+var kindName = (kind) => KINDS.find((item) => item.kind === kind).name;
 var dollars = (amount) => `$${amount.toFixed(2)}`;
 var spentOf = (goal) => spendWords({ ...noTotals(), cost: goal.spent, unpriced: goal.unpriced ? 1 : 0 }).cost;
 var costOf = (goal) => {
@@ -941,7 +964,23 @@ var costOf = (goal) => {
     return spent;
   return goal.unpriced && goal.spent === 0 ? `${spent}, limit ${dollars(goal.budget)}` : `${spent} of ${dollars(goal.budget)}`;
 };
-var progressOf = (goal) => goal.steps.length ? `${goal.steps.filter((step) => step.state === "done").length} of ${count(goal.steps.length, "step")}` : "No plan yet";
+var doneOf = (steps) => steps.filter((step) => step.state === "done").length;
+var partsOf = (goal) => goal.steps.filter((step) => step.files && step.state !== "cancelled");
+var progressOf = (goal) => {
+  if (!goal.steps.length)
+    return "No plan yet";
+  if (goal.kind === "split")
+    return `${doneOf(partsOf(goal))} of ${count(partsOf(goal).length, "part")} done`;
+  if (goal.kind === "bug" && goal.conclusion) {
+    const fix = goal.steps.filter((step) => !step.theory);
+    return dots(goal.conclusion.theory ? "Cause found" : "No theory survived", fix.length > 0 && `${doneOf(fix)} of ${count(fix.length, "fix step")}`);
+  }
+  if (goal.kind === "bug") {
+    const theories = goal.steps.filter((step) => step.theory);
+    return `${theories.filter((step) => step.state === "done" || step.state === "cancelled").length} of ${count(theories.length, "theory", "theories")} checked`;
+  }
+  return `${doneOf(goal.steps)} of ${count(goal.steps.length, "step")}`;
+};
 var reason2 = (error) => error instanceof Error ? error.message : String(error);
 var fitted = (content, most) => content.replace(new RegExp(`\\S{${most}}(?=\\S)`, "g"), `$&
 `);
@@ -953,9 +992,13 @@ function createGoals(ctx, ui, host) {
   const text = ctx.CreateEditor();
   const limit = ctx.CreateEditor();
   let showOver = false;
+  let showParts = false;
+  let showBriefs = false;
   let sending;
   let starting;
   let saving = false;
+  let kind;
+  const picked = ctx.CreateSignal();
   const keyOf = (feed, id) => `${feed.server}\x00${feed.directory}\x00${id}`;
   const run = async (feed, id, method, input, done, failed) => {
     if (sending)
@@ -997,6 +1040,7 @@ function createGoals(ctx, ui, host) {
   };
   const actions = (feed) => ({
     show(id) {
+      showParts = showBriefs = false;
       if (id === undefined)
         open.delete(feed);
       else {
@@ -1009,8 +1053,17 @@ function createGoals(ctx, ui, host) {
       showOver = !showOver;
       host.changed();
     },
+    toggleParts() {
+      showParts = !showParts;
+      host.changed();
+    },
+    toggleBriefs() {
+      showBriefs = !showBriefs;
+      host.changed();
+    },
     start() {
       starting = feed;
+      kind = undefined;
       text.SetText("");
       limit.SetText("");
       Dialog.Open(START);
@@ -1056,7 +1109,7 @@ function createGoals(ctx, ui, host) {
     saving = true;
     host.changed();
     try {
-      const { name } = await feed.run("startGoal", { text: text.Text().trim(), ...budget === undefined ? {} : { budget } });
+      const { name } = await feed.run("startGoal", { text: text.Text().trim(), ...budget === undefined ? {} : { budget }, ...kind ? { kind } : {} });
       Toast.Success(`Started ${name}`);
       if (starting === feed) {
         starting = undefined;
@@ -1082,13 +1135,24 @@ function createGoals(ctx, ui, host) {
     render: (view) => {
       if (!starting)
         return null;
+      picked.Version();
       const budget = parseLimit(limit.Text());
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
           ui.text("Start goal", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
           ui.text(`A Coordinator plans it in ${fitted(starting.directory, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
         ]),
-        ui.field({ key: "goal-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: "What should be done?", label: "Goal", onSubmit: view.Handler(() => void submit()) }),
+        ui.col({ w: "full", gap: 6, role: "group", label: "Kind" }, KINDS.map((item) => ui.radio({
+          key: `goal-kind:${item.kind ?? "steps"}`,
+          text: item.name,
+          description: item.does,
+          checked: kind === item.kind,
+          onChange: view.Handler(() => {
+            kind = item.kind;
+            picked.Fire();
+          })
+        }))),
+        ui.field({ key: "goal-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: KINDS.find((item) => item.kind === kind).ask, label: "Goal", onSubmit: view.Handler(() => void submit()) }),
         ui.col({ w: "full", gap: 4 }, [
           ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
           ui.field({ key: "goal-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(budget), onSubmit: view.Handler(() => void submit()) })
@@ -1112,7 +1176,7 @@ function createGoals(ctx, ui, host) {
     actions,
     state: (feed) => {
       const id = open.get(feed);
-      return { open: id, showOver, sending, change: id === undefined ? undefined : fields.get(keyOf(feed, id)) };
+      return { open: id, showOver, showParts, showBriefs, sending, change: id === undefined ? undefined : fields.get(keyOf(feed, id)) };
     },
     version: (feed) => fields.get(keyOf(feed, open.get(feed) ?? ""))?.Version()
   };
@@ -1125,13 +1189,17 @@ function drawGoals(kit, data, state, act) {
     const tone = taskTone2(look.like);
     return ui.text(look.label, { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` });
   };
-  const lookOf = (goal) => needsHuman(goal) ? NEEDS_YOU : GOAL_LOOKS[goal.status];
+  const lookOf = (goal) => {
+    if (needsHuman(goal))
+      return NEEDS_YOU;
+    return goal.status === "planning" && awaitsCause(goal) ? { label: "Concluding", like: "working" } : GOAL_LOOKS[goal.status];
+  };
   const buttons = (children) => ui.frame({ w: "full", direction: "row", wrap: true, gap: 8 }, children);
   const button = (key, name, variant, disabled, run) => ui.button({ key, text: name, size: "small", variant, disabled, onPress: on(run) });
   const start = () => ui.button({ key: "start-goal", text: "Start goal", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.start) });
   const goalRow = (goal) => {
     const look = lookOf(goal);
-    return listRow({ key: `goal:${goal.id}`, ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)) }, glyph({ status: look.like }), [title(fit(goal.title), { maxLines: 3 }), small(dots(progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })], [word(look)]);
+    return listRow({ key: `goal:${goal.id}`, ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)) }, glyph({ status: look.like }), [title(fit(goal.title), { maxLines: 3 }), small(dots(goal.kind && kindName(goal.kind), progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })], [word(look)]);
   };
   const list = (goals) => {
     const current = goals.filter((goal) => !isOver(goal)).sort((a, b) => Number(needsHuman(b)) - Number(needsHuman(a)) || b.createdAt - a.createdAt);
@@ -1149,19 +1217,40 @@ function drawGoals(kit, data, state, act) {
     const name = (sessionID) => goal.names[sessionID] ?? "Agent";
     const cancel = () => button("goal-cancel-run", "Cancel goal", "danger", sending, () => act.cancel(goal));
     const asks = (step) => !!step.ask && !isOver(goal);
-    const stepRow = (step) => {
-      const look = asks(step) ? NEEDS_YOU : STEP_LOOKS[step.state];
+    const lookFor = (step) => asks(step) ? NEEDS_YOU : STEP_LOOKS[step.state];
+    const waits = (step) => {
+      const on = ["waiting", "ready", "blocked"].includes(step.state) ? goal.steps.filter((other) => step.after.includes(other.id) && other.state !== "done") : [];
+      if (!on.length)
+        return null;
+      const names = goal.kind === "split" && on.length > 3 ? `${on.length} parts` : fit(on.map((other) => other.title).join(", "));
+      return small(`Waits for ${names}`, { color: "text-muted" });
+    };
+    const row = (step, look, lines) => {
       const session = step.state === "reviewing" ? step.reviewer ?? step.worker : step.worker ?? step.reviewer;
-      const waits = ["waiting", "ready", "blocked"].includes(step.state) ? goal.steps.filter((other) => step.after.includes(other.id) && other.state !== "done") : [];
       return listRow({ key: `step:${step.id}`, ...session ? pressable(`${step.title}, ${look.label}`, () => act.session(session, name(session))) : {} }, glyph({ status: look.like }), [
         title(fit(step.title)),
-        small(dots(step.role, step.worker && name(step.worker), step.reviewer && `reviewed by ${name(step.reviewer)}`, !step.review && "not reviewed", step.rounds > 0 && count(step.rounds, "review round"))),
-        waits.length ? small(`Waits for ${fit(waits.map((other) => other.title).join(", "))}`, { color: "text-muted" }) : null,
-        approval ? muted(fit(step.brief), { selectable: true }) : null,
-        step.result ? muted(fit(step.result), { selectable: true }) : null,
+        ...lines,
         step.reason && step.state !== "done" ? muted(fit(step.reason), { selectable: true, color: step.state === "failed" || step.state === "blocked" ? "status-danger" : "text-muted" }) : null
       ], [word(look)]);
     };
+    const stepRow = (step) => row(step, lookFor(step), [
+      small(dots(step.role, step.worker && name(step.worker), step.reviewer && `reviewed by ${name(step.reviewer)}`, !step.review && "not reviewed", step.rounds > 0 && count(step.rounds, "review round"))),
+      waits(step),
+      approval ? muted(fit(step.brief), { selectable: true }) : null,
+      step.result ? muted(fit(step.result), { selectable: true }) : null
+    ]);
+    const theoryRow = (step) => row(step, asks(step) ? NEEDS_YOU : theoryLook(step), [
+      step.worker ? small(dots(name(step.worker), step.reviewer && `challenged by ${name(step.reviewer)}`)) : null,
+      approval && step.state === "waiting" ? muted(fit(step.brief), { selectable: true }) : null,
+      step.result ? muted(fit(`Investigator: ${step.result}`), { selectable: true, maxLines: 6 }) : null,
+      step.challenge ? muted(fit(`Challenger: ${step.challenge}`), { selectable: true, maxLines: 6 }) : null
+    ]);
+    const partRow = (step) => row(step, lookFor(step), [
+      small(fit(step.files.join(", ")), { maxLines: 2 }),
+      step.worker ? small(dots(name(step.worker), step.reviewer && `reviewed by ${name(step.reviewer)}`, step.rounds > 0 && count(step.rounds, "review round"))) : null,
+      waits(step),
+      approval && state.showBriefs ? muted(fit(step.brief), { selectable: true }) : null
+    ]);
     const decision = (step) => strip({ key: `decide:${step.id}`, direction: "col", gap: 8, px: 16, py: 10, fill: "surface-1", role: "group", label: `Decide about ${step.title}` }, [
       title(fit(step.ask), { selectable: true }),
       buttons([
@@ -1170,14 +1259,62 @@ function drawGoals(kit, data, state, act) {
         button(`stop:${step.id}`, "Stop", "danger", sending, () => act.decide(goal, step, "stop"))
       ])
     ]);
+    const rows = (steps, draw) => steps.flatMap((step) => [draw(step), asks(step) ? decision(step) : null]);
+    const noPlan = () => goal.steps.length ? null : strip({ key: "no-plan", direction: "row", px: 16, py: 11 }, [muted("No plan yet")]);
+    const section = (key, head, content) => strip({ key, direction: "col", gap: 6, px: 16, py: 12 }, [
+      title(fit(head), { weight: "medium", color: "text-strong" }),
+      muted(fit(content), { color: "text-base", selectable: true })
+    ]);
+    const theories = goal.steps.filter((step) => step.theory);
+    const conclusion = () => {
+      if (!goal.conclusion)
+        return null;
+      const cause = theories.find((step) => step.id === goal.conclusion.theory);
+      return section("cause", cause ? `Cause: ${cause.title}` : "No theory survived", goal.conclusion.text);
+    };
+    const bug = () => {
+      const fix = goal.steps.filter((step) => !step.theory);
+      return [
+        listHeading("Theories", theories.length),
+        noPlan(),
+        ...rows(theories, theoryRow),
+        fix.length ? listHeading("Fix", fix.length) : null,
+        ...rows(fix, stepRow)
+      ];
+    };
+    const split = () => {
+      const parts = goal.steps.filter((step) => step.files);
+      const total = partsOf(goal).length;
+      const rank = (step) => asks(step) || step.state === "failed" || step.state === "blocked" ? 0 : step.state === "working" || step.state === "reviewing" ? 1 : 2;
+      const finished = parts.filter((step) => step.state === "done" || step.state === "cancelled");
+      const open = parts.filter((step) => !finished.includes(step)).sort((a, b) => rank(a) - rank(b));
+      const check = goal.steps.filter((step) => !step.files);
+      const recipe = goal.recipe ? section("recipe", "Recipe for every part", goal.recipe) : null;
+      return [
+        approval ? recipe : null,
+        listHeading("Parts", total),
+        noPlan(),
+        approval || !total ? null : strip({ key: "progress", direction: "col", gap: 8, px: 16, py: 12 }, [
+          title(progressOf(goal), { tabular: true }),
+          ui.progressBar({ w: "full", value: doneOf(parts), max: total, height: 6, tone: "accent", label: "Parts done" })
+        ]),
+        ...rows(open, partRow),
+        finished.length ? listHeading("Finished", finished.length, { key: "parts-done", ...pressable(`Finished parts, ${finished.length}`, act.toggleParts) }, null, ui.icon(state.showParts ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" })) : null,
+        ...state.showParts ? rows(finished, partRow) : [],
+        check.length ? strip({ key: "check-head", direction: "row", px: 16, py: 8, role: "heading" }, [small("Then, over all of it", { color: "text-muted" })]) : null,
+        ...rows(check, stepRow),
+        approval ? null : recipe
+      ];
+    };
     const look = lookOf(goal);
+    const kind = goal.kind && kindName(goal.kind);
     return body(goal.id, [
       strip({ key: "goal-nav", direction: "row", px: 8, py: 4 }, [
         ui.button({ key: "goal-back", text: "All goals", icon: "arrow-left", size: "small", variant: "ghost-muted", onPress: on(() => act.show(undefined)) })
       ]),
       strip({ key: "goal-head", direction: "col", gap: 8, px: 16, py: 12 }, [
         text(fit(goal.title), { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", selectable: true }),
-        ui.row({ gap: 6, align: "center" }, [glyph({ status: look.like }), word(look)]),
+        ui.row({ gap: 6, align: "center" }, [glyph({ status: look.like }), word(look), kind ? small(kind, { color: "text-muted" }) : null]),
         goal.reason ? muted(fit(goal.reason), { selectable: true }) : null,
         isOver(goal) || approval ? null : buttons([
           goal.status === "paused" ? button("goal-resume", "Resume", "neutral", sending, () => act.pause(goal, false)) : button("goal-pause", "Pause", "neutral", sending, () => act.pause(goal, true)),
@@ -1185,8 +1322,12 @@ function drawGoals(kit, data, state, act) {
         ])
       ]),
       approval ? strip({ key: "approval", direction: "col", gap: 8, px: 16, py: 12 }, [
-        title("The plan waits for your approval", { weight: "medium", color: "text-strong" }),
-        buttons([button("goal-approve", "Approve", "primary", sending, () => act.approve(goal)), cancel()]),
+        title(goal.conclusion ? "The fix waits for your approval" : "The plan waits for your approval", { weight: "medium", color: "text-strong" }),
+        buttons([
+          button("goal-approve", "Approve", "primary", sending, () => act.approve(goal)),
+          cancel(),
+          goal.kind === "split" ? button("goal-briefs", state.showBriefs ? "Hide briefs" : "Show briefs", "ghost-muted", false, act.toggleBriefs) : null
+        ]),
         state.change ? kit.inputBar(ui.field({
           key: `change:${goal.id}`,
           grow: 1,
@@ -1205,12 +1346,13 @@ function drawGoals(kit, data, state, act) {
           onSubmit: on(() => act.change(goal))
         }), button("goal-change", "Ask for changes", "neutral", sending || !state.change.Text().trim(), () => act.change(goal))) : null
       ]) : null,
+      conclusion(),
       strip({ key: "about", direction: "col", gap: 6, px: 16, py: 12 }, [
         text(fit(goal.text), { size: 13, lineHeight: 20, color: "text-base", selectable: true }),
         goal.coordinator ? ui.row({ key: "coordinator", radius: 6, px: 6, py: 4, ml: -6, ...pressable(`Go to ${name(goal.coordinator)}'s session`, () => act.session(goal.coordinator, name(goal.coordinator))), help: "Go to session" }, [
           muted(`Led by ${name(goal.coordinator)}`)
         ]) : null,
-        goal.branch ? small(`Branch ${fit(goal.branch)}`, { selectable: true }) : null
+        goal.branch && (goal.kind !== "bug" || goal.steps.some((step) => !step.theory)) ? small(`Branch ${fit(goal.branch)}`, { selectable: true }) : null
       ]),
       strip({ key: "cost", direction: "col", gap: 8, px: 16, py: 12 }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
@@ -1227,9 +1369,7 @@ function drawGoals(kit, data, state, act) {
         }),
         goal.unpriced ? small("Part of the work ran on a model without a known price.", { color: "text-muted" }) : null
       ]),
-      listHeading("Steps", goal.steps.length),
-      goal.steps.length ? null : strip({ key: "no-plan", direction: "row", px: 16, py: 11 }, [muted("No plan yet")]),
-      ...goal.steps.flatMap((step) => [stepRow(step), asks(step) ? decision(step) : null]),
+      ...goal.kind === "bug" ? bug() : goal.kind === "split" ? split() : [listHeading("Steps", goal.steps.length), noPlan(), ...rows(goal.steps, stepRow)],
       goal.notes.length ? listHeading("Notes", goal.notes.length) : null,
       ...goal.notes.map((note) => strip({ key: `note:${note.id}`, direction: "col", gap: 4, px: 16, py: 10 }, [
         muted(fit(note.text), { color: "text-base", selectable: true }),
