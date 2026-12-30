@@ -392,6 +392,58 @@ var buildSection = (all, archived) => {
   walk(null, []);
   return rows;
 };
+var ROADMAP_PARTS = [
+  { tone: "success", label: "Completed" },
+  { tone: "accent", label: "In progress" },
+  { tone: "warning", label: "Waiting" },
+  { tone: "danger", label: "Blocked" },
+  { tone: "muted", label: "Not started" }
+];
+var counted = (task2) => !task2.archived && task2.status !== "cancelled";
+var roadmapParts = (all) => ROADMAP_PARTS.map((part) => ({ ...part, count: all.filter((task2) => counted(task2) && taskTone(task2.status) === part.tone).length })).filter((part) => part.count > 0);
+function outline(everything, toggled, filter) {
+  const sorted = buildRoadmap(everything.filter((task2) => !task2.archived));
+  if (filter) {
+    const title = new Map(everything.map((task2) => [task2.id, task2.title]));
+    return sorted.filter(({ task: task2 }) => counted(task2) && taskTone(task2.status) === filter).map(({ task: task2 }) => ({ kind: "task", key: task2.id, task: task2, depth: 0, under: task2.parent ? title.get(task2.parent) : undefined }));
+  }
+  const known = new Set(sorted.map(({ task: task2 }) => task2.id));
+  const below = new Map;
+  for (const { task: task2 } of sorted) {
+    const parent = task2.parent && known.has(task2.parent) ? task2.parent : "";
+    below.set(parent, [...below.get(parent) ?? [], task2]);
+  }
+  const progressOf = (id) => (below.get(id) ?? []).reduce((sum, task2) => {
+    const deeper = progressOf(task2.id);
+    return { done: sum.done + deeper.done + (task2.status === "completed" ? 1 : 0), total: sum.total + deeper.total + (counted(task2) ? 1 : 0) };
+  }, { done: 0, total: 0 });
+  const settled = (task2) => isClosed(task2) && (below.get(task2.id) ?? []).every(settled);
+  const rows = [];
+  const add = (task2, depth) => {
+    const parent = below.has(task2.id);
+    const folded = parent && settled(task2) !== toggled.has(task2.id);
+    rows.push({ kind: "task", key: task2.id, task: task2, depth, ...parent ? { progress: progressOf(task2.id), folded } : {} });
+    if (parent && !folded)
+      walk(task2.id, depth + 1);
+  };
+  const walk = (parent, depth) => {
+    const all = below.get(parent) ?? [];
+    const closed = all.filter(settled);
+    for (const task2 of all)
+      if (!settled(task2))
+        add(task2, depth);
+    if (closed.length === 0)
+      return;
+    const key = `closed:${parent}`;
+    const folded = !toggled.has(key);
+    rows.push({ kind: "closed", key, depth, count: closed.length, completed: closed.every((task2) => task2.status === "completed"), folded });
+    if (!folded)
+      for (const task2 of closed)
+        add(task2, depth);
+  };
+  walk("", 0);
+  return rows;
+}
 
 // src/view/answer.ts
 function formatAnswer(labels, text = "") {
@@ -595,18 +647,99 @@ function drawPanel(ui, view, props, feed, state, act) {
   };
   const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
   const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
-  const taskRow = (task2, depth, archived) => {
+  const glyph = (task2) => {
+    const tone = taskTone2(task2.status);
+    const color = tone === undefined ? "icon-weak" : tone === "accent" ? "accent" : `status-${tone}`;
+    const named = {
+      waiting_human: "circle-exclamation",
+      blocked: "circle-ban-sign",
+      in_review: "eye",
+      ready: "circle-check",
+      verifying: "flask",
+      completed: "circle-check",
+      cancelled: "circle-x",
+      paused: "clock"
+    };
+    const icon = named[task2.status];
+    if (icon)
+      return ui.icon(icon, { size: 16, color });
+    return ui.box({ w: 16, h: 16, pad: 2 }, [
+      ui.frame({ w: 12, h: 12, radius: 6, border: color, align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
+    ]);
+  };
+  const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 16 : 24);
+  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children]);
+  const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
+    ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
+  ]);
+  const meterOf = ({ done, total }) => total === 0 ? null : ui.row({ gap: 8, align: "center", h: 16 }, [
+    narrow ? null : ui.progressBar({ w: 56, value: done, max: total, height: 4, tone: done === total ? "success" : "accent", label: "Completed" }),
+    ui.text(`${done}/${total}`, { size: 11, lineHeight: 14, color: "text-muted", tabular: true })
+  ]);
+  const taskRow = (row, last) => {
+    const { task: task2 } = row;
     const key = `task:${task2.id}`;
     const prs = prsOf(task2.id).map((entry) => entry.pr ? `#${entry.pr}` : "PR");
-    const about = dots(task2.agent, prs.join(" "), task2.note);
-    return listRow({ key, pl: 16 + Math.min(depth, narrow ? 4 : 8) * 16, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, null, [title(task2.title, { maxLines: 2, color: archived || isClosed(task2) ? "text-muted" : "text-chrome" }), archived || !about ? null : small(about, { maxLines: 2 })], [status(statusOf(task2), taskTone2(task2.status))]);
+    const closed = isClosed(task2) || task2.archived;
+    const urgent = task2.status === "waiting_human" || task2.status === "blocked";
+    const about = closed ? "" : dots(row.under, task2.agent, prs.join(" "), task2.note);
+    const worded = !closed && task2.status !== "pending" && task2.status !== "working";
+    const tone = taskTone2(task2.status);
+    return roadmapRow({ key, pl: indent(row.depth), help: task2.note || undefined, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
+      glyph(task2),
+      ui.col({ ...grown, gap: 3 }, [
+        title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
+        about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null
+      ]),
+      worded ? ui.text(statusOf(task2), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
+      row.progress ? meterOf(row.progress) : null
+    ]);
+  };
+  const closedRow = (row, last) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, last, ui.icon(row.folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }), [muted(`${row.count} ${row.completed ? "completed" : "closed"}`)]);
+  const progress = () => {
+    const parts = roadmapParts(snapshot.tasks);
+    const total = parts.reduce((sum, part) => sum + part.count, 0);
+    if (total === 0)
+      return null;
+    const done = parts.find((part) => part.tone === "success")?.count ?? 0;
+    const fill = (tone) => tone === "accent" ? "accent" : tone === "muted" ? "surface-press" : `status-${tone}`;
+    return strip({ key: "progress", direction: "col", gap: 10, pt: 14, pb: 8 }, [
+      ui.row({ w: "full", px: 16, justify: "between", align: "center" }, [
+        title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
+        title(`${Math.round(done / total * 100)}%`, { weight: "medium", tabular: true })
+      ]),
+      ui.box({ w: "full", px: 16 }, [
+        ui.row({ w: "full", h: 8, gap: 2, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })))
+      ]),
+      ui.box({ w: "full", scrollX: true, px: 8 }, [
+        ui.frame({ direction: "row", gap: 2, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
+          const current = state.filter === part.tone;
+          return ui.frame({
+            key: `filter:${part.tone}`,
+            direction: "row",
+            gap: 6,
+            h: 24,
+            px: 8,
+            radius: 6,
+            align: "center",
+            fill: current ? "surface-selected" : undefined,
+            selected: current,
+            ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone))
+          }, [
+            ui.box({ w: 6, h: 6, radius: 3, fill: part.tone === "muted" ? "icon-weak" : fill(part.tone) }),
+            ui.text(part.label, { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-muted" }),
+            ui.text(String(part.count), { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-faint", tabular: true })
+          ]);
+        }))
+      ])
+    ]);
   };
   const roadmap = () => {
-    const all = buildRoadmap(snapshot.tasks);
-    const active = all.filter((row) => !row.archived);
-    const archived = all.filter((row) => row.archived);
-    if (all.length === 0)
+    if (snapshot.tasks.length === 0)
       return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work");
+    const filter = roadmapParts(snapshot.tasks).some((part) => part.tone === state.filter) ? state.filter : undefined;
+    const active = outline(snapshot.tasks, state.toggled, filter);
+    const archived = filter ? [] : buildRoadmap(snapshot.tasks).flatMap((row) => row.archived ? [{ kind: "task", key: row.task.id, task: row.task, depth: row.depth }] : []);
     const rows = [...active, ...state.showArchived ? archived : []];
     const divider = archived.length ? active.length : -1;
     return ui.virtualList({
@@ -616,14 +749,16 @@ function drawPanel(ui, view, props, feed, state, act) {
       grow: 1,
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 56,
-      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}`,
-      rowKey: (index) => index === divider ? "archived" : `task:${rows[index > divider && divider >= 0 ? index - 1 : index].task.id}`,
+      estimatedRowHeight: 44,
+      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      rowKey: (index) => index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index].key,
       renderRow: (index) => {
         if (index === divider)
           return listHeading("Archived", archived.length, { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) }, null, ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }));
-        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
-        return taskRow(row.task, row.depth, row.archived);
+        const at = index > divider && divider >= 0 ? index - 1 : index;
+        const row = rows[at];
+        const last = !rows[at + 1] || rows[at + 1].depth === 0;
+        return row.kind === "closed" ? closedRow(row, last) : taskRow(row, last);
       }
     });
   };
@@ -730,7 +865,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
     retry()
   ]);
-  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [roadmap()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
   return root([tabs, ui.divider(), banner, body]);
 }
 
@@ -772,6 +907,8 @@ function setup(ctx, ui) {
   let asking = false;
   let sending;
   let showArchived = false;
+  let toggled = new Set;
+  let filter;
   const drafts = new Map;
   const feeds = new Map;
   const lastLoad = new Map;
@@ -1050,6 +1187,17 @@ function setup(ctx, ui) {
       showArchived = !showArchived;
       changed.Fire();
     },
+    fold(key) {
+      const next = new Set(toggled);
+      if (!next.delete(key))
+        next.add(key);
+      toggled = next;
+      changed.Fire();
+    },
+    filter(tone) {
+      filter = tone;
+      changed.Fire();
+    },
     retry: () => void load(feed)
   });
   answer.KeyPressed.Connect((key) => {
@@ -1088,7 +1236,7 @@ function setup(ctx, ui) {
         });
       const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
       return view.Memo("board", version, () => {
-        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, answer, side };
+        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, answer, side };
         return drawPanel(ui, view, props, feed, state, actionsFor(feed));
       });
     }

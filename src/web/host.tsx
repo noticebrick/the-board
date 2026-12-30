@@ -3,7 +3,7 @@ import { RGBA, TextAttributes, type CliRenderer } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, type Accessor } from "solid-js"
 import { trackSize } from "../view/size.js"
 import { palettes, type Palette } from "./theme.js"
-import type { BoardApi, BoardCommand, BoardHost, BoardTheme, DialogOptions, ProjectChoice, SelectFooter, SelectOption, ToastVariant } from "../view/host.js"
+import type { BoardApi, BoardCommand, BoardHost, BoardNotifications, BoardTheme, DialogOptions, ProjectChoice, SelectFooter, SelectOption, ToastVariant } from "../view/host.js"
 import { Board } from "../view/Board.js"
 import { bindMatches, type KeyLike } from "../view/keys.js"
 import { matchesQuery } from "../view/search.js"
@@ -64,6 +64,8 @@ export interface WebHostOptions {
    */
   sessionUrl?: (sessionID: string) => string
   copy?: (text: string) => boolean
+  /** Notifications for new questions (see notify.ts). */
+  notifications?: BoardNotifications
 }
 
 type OpenDialog = { render: () => JSX.Element; onClose: () => void; options: DialogOptions }
@@ -383,6 +385,7 @@ export function createWebHost(options: WebHostOptions) {
       : undefined,
     visible: options.visible,
     insecure: () => options.insecure === true,
+    notifications: options.notifications,
     Markdown: (props) => (
       <text wrapMode="word" fg={theme.text.base}>
         {props.content}

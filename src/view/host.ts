@@ -196,6 +196,24 @@ export interface BoardProjects {
   select(directory: string): void
 }
 
+/** A question a notification was clicked for. `directory` is the project it belongs to. */
+export type OpenedQuestion = { id: string; directory?: string }
+
+/** `blocked`: the user or the browser refused. `insecure`: the page is on plain http. `unsupported`: the browser has no notifications. */
+export type NotificationState = "off" | "on" | "blocked" | "insecure" | "unsupported"
+
+/** Notifications for new questions, for a host that shows its own. The TUI has none. */
+export interface BoardNotifications {
+  /** Reactive. */
+  state(): NotificationState
+  /** Turns them on or off, and asks the browser for permission when it has to: call it from a click or a key. Resolves with the new state. */
+  toggle(): Promise<NotificationState>
+  /** The view says which tab is on screen: a question the user is looking at is not told about. */
+  showing(tab: string): void
+  /** Calls `listener` with the question of a notification that was clicked. Returns the unsubscribe function. */
+  onOpened(listener: (question: OpenedQuestion) => void): () => void
+}
+
 export interface BoardHost {
   api: BoardApi
   theme: BoardTheme
@@ -226,6 +244,8 @@ export interface BoardHost {
    * on this machine). The accounts screen warns before it asks for a token. Leave it out when the connection is private, as the TUI's is.
    */
   insecure?(): boolean
+  /** Present when the host can tell the user about new questions. */
+  notifications?: BoardNotifications
   /** Renders markdown. A host without syntax highlighting shows the text as it is. */
   Markdown(props: { content: string; streaming?: boolean }): JSX.Element
 }

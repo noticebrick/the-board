@@ -185,6 +185,10 @@ offers **Cancel** and **Restart now**. Watchers and paused commands are taken up
 The board is also served at `/api/board` (alias `/board`) on the port the OpenCode server already listens on, behind
 OpenCode's own authentication. Turn it off with the `web: false` option.
 
+The Questions tab can turn on browser notifications for new questions (click the line at the top, or press `b`). A
+notification shows once, however many tabs are open, and clicking it opens the question. It covers the project on screen
+while a tab with the board is open, on `https` or `localhost`.
+
 ### Agents
 
 The plugin adds its rules to the system prompt (see [`AGENTS.md`](AGENTS.md)), so agents know to ask with

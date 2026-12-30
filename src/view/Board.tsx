@@ -3,7 +3,7 @@ import { formatAnswer } from "./answer.js"
 import { Activity } from "./Activity.js"
 import type { ActivityItem } from "../activity.js"
 import { RGBA, TextAttributes } from "@opentui/core"
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
@@ -21,7 +21,7 @@ import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task } from ".
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
 import { createTemplates } from "./Templates.js"
-import type { BoardHost } from "./host.js"
+import type { BoardHost, NotificationState } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "accent" | "neutral"
 type Tab = "prs" | "questions" | "roadmap" | "agents" | "activity"
@@ -45,6 +45,15 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 
 /** What the project dialog resolves with when its Accounts action is picked. Not a path, so it cannot be a project. */
 const ACCOUNTS = "\0accounts"
+
+/** What the Questions tab says about notifications, in each state. */
+const NOTIFICATIONS: Record<NotificationState, string> = {
+  off: "Notify me about new questions",
+  on: "Notifications are on",
+  blocked: "Notifications are blocked. Allow them for this site in your browser's settings.",
+  insecure: "Notifications need https or localhost.",
+  unsupported: "This browser cannot show notifications from this page.",
+}
 
 /** The board: PRs, questions, roadmap and the queue. It only talks to the program around it through `host`. */
 export function Board(props: { host: BoardHost }) {
@@ -371,6 +380,7 @@ export function Board(props: { host: BoardHost }) {
   const Markdown = host.Markdown
 
   const [busy, setBusy] = createSignal(false)
+  const [selectedId, setSelectedId] = createSignal<string | undefined>()
   type DialogKeys = { up?: () => void; down?: () => void; enter?: () => void }
   const [dialogKeys, setDialogKeys] = createSignal<DialogKeys | undefined>()
   host.commands(() => [
@@ -773,6 +783,34 @@ export function Board(props: { host: BoardHost }) {
     }
   }
 
+  const notifications = host.notifications
+  const canNotify = () => notifications?.state() === "on" || notifications?.state() === "off"
+  const toggleNotifications = async () => {
+    if (!notifications || !canNotify()) return
+    const before = notifications.state()
+    const state = await notifications.toggle()
+    if (state !== before) host.toast(state === "off" ? "Notifications are off" : NOTIFICATIONS[state], state === "on" ? "success" : state === "off" ? "info" : "warning")
+  }
+  createEffect(() => notifications?.showing(tab()))
+  // The question of a notification that was clicked opens as soon as it is loaded and no other question is open.
+  const [opening, setOpening] = createSignal<string | undefined>()
+  if (notifications)
+    onCleanup(
+      notifications.onOpened((question) => {
+        if (question.directory && question.directory !== host.directory()) host.projects?.select(question.directory)
+        setTab("questions")
+        setSelectedId(question.id)
+        setOpening(question.id)
+        load()
+      }),
+    )
+  createEffect(() => {
+    const id = opening()
+    if (!id || busy() || !snapQuestions().some((q) => q.id === id && q.status === "pending")) return
+    setOpening(undefined)
+    void untrack(() => answerQuestion(id))
+  })
+
   const cycle = (delta: number) => {
     const order: Tab[] = TABS.map((t) => t.id)
     setTab((t) => order[(order.indexOf(t) + delta + order.length) % order.length])
@@ -781,7 +819,6 @@ export function Board(props: { host: BoardHost }) {
   const close = () => host.navigation.close()
 
   const pending = createMemo(() => snapQuestions().filter((q) => q.status === "pending"))
-  const [selectedId, setSelectedId] = createSignal<string | undefined>()
   const selectedIndex = createMemo(() => {
     const index = pending().findIndex((q) => q.id === selectedId())
     return index === -1 ? 0 : index
@@ -906,6 +943,9 @@ export function Board(props: { host: BoardHost }) {
         if (target) void answerQuestion(target.id)
       },
     },
+    ...(notifications
+      ? [{ id: "the-board.notifications", title: "Turn notifications on or off", bind: "b", palette: true, enabled: () => tab() === "questions" && !busy() && canNotify(), run: () => void toggleNotifications() }]
+      : []),
     { id: "the-board.close", title: "Close board", bind: "escape", run: close },
   ])
   const groups = createMemo(() =>
@@ -1443,6 +1483,18 @@ export function Board(props: { host: BoardHost }) {
 
   const Questions = () => (
     <box flexDirection="column" gap={1}>
+      <Show when={notifications}>
+        <box flexDirection="row" gap={2} paddingLeft={1} paddingRight={1} onMouseUp={() => void toggleNotifications()}>
+          <text flexShrink={1} wrapMode="word" fg={notifications!.state() === "off" ? theme.action : color("muted")}>
+            {NOTIFICATIONS[notifications!.state()]}
+          </text>
+          <Show when={canNotify() && (!narrow() || notifications!.state() === "on")}>
+            <text flexShrink={0} wrapMode="none" fg={color("muted")}>
+              {[narrow() ? "" : "b", notifications!.state() === "on" ? "turn off" : ""].filter(Boolean).join(" ")}
+            </text>
+          </Show>
+        </box>
+      </Show>
       <Show when={pending().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No agent is waiting for you.</text>

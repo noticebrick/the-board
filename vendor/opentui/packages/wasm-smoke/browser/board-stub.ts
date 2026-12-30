@@ -208,5 +208,10 @@ export function createStubApi() {
       return () => void listeners.delete(listener)
     },
   }
-  return { api, calls }
+  /** Makes an agent ask a new question. */
+  const ask = (id: string, question: string, askedAt = Date.now()) => {
+    snapshot = { ...snapshot, questions: [...snapshot.questions, { ...snapshot.questions[0]!, id, agent: "birch", question, status: "pending", answer: null, askedAt, thread: [] }] }
+    notify()
+  }
+  return { api, calls, ask }
 }

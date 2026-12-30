@@ -55,6 +55,8 @@ const FILES: Record<string, { type: string; compress: boolean; open: boolean }> 
   "bundle.js": { type: "text/javascript; charset=utf-8", compress: true, open: true },
   "bundle.js.map": { type: "application/json; charset=utf-8", compress: true, open: false },
   "opentui.wasm": { type: "application/wasm", compress: true, open: true },
+  // Shows notifications on Android. Its scope is this route: OpenCode's own service worker keeps the rest of the origin.
+  "sw.js": { type: "text/javascript; charset=utf-8", compress: false, open: true },
   // The page's monospace font (see web/fonts/LICENSE-OFL.txt), so it looks the same on every system. WOFF2 is already
   // compressed. Fonts are part of the page, like the script: no data, and a font file cannot carry a sign-in.
   "fonts/commit-mono-400.woff2": { type: "font/woff2", compress: false, open: true },
