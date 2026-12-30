@@ -1,7 +1,7 @@
 import type { PublicAccount } from "../forge/accounts.js"
 import type { SettingsInUse } from "../settings.js"
 import type { Template } from "../templates.js"
-import { hostOf, PLATFORMS, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
+import { hostOf, isPlainHttp, PLAIN_HTTP, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
 import type { Feed } from "./feed.js"
 
 export const SETTINGS = "board"
@@ -72,13 +72,13 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
 
   const signedIn = (result: { login: string }) => `Signed in as ${result.login}`
 
-  const signIn = async (feed: Feed, kind: Kind, host: string) => {
+  const signIn = async (feed: Feed, kind: Kind, host: string, http = false) => {
     const { name: platform, tool } = PLATFORMS[kind]
-    const importable = await feed.run<{ available: boolean }>("importable", { kind, host }).then(
+    const importable = !!tool && await feed.run<{ available: boolean }>("importable", { kind, host }).then(
       (result) => result.available,
       () => false,
     )
-    const help = tokenHelp(kind, host)
+    const help = tokenHelp(kind, host, http)
     const way = await Dialog.SelectAsync({
       title: `Sign in to ${host}`,
       options: [
@@ -91,22 +91,27 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     if (way === "import") return void (await act(feed, "importAccount", { kind, host }, signedIn, "Could not import the login"))
     if (way === "open") System.OpenExternal(help.url)
     const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join("\n"), placeholder: "Token", confirmLabel: "Add account", secret: true }))?.trim()
-    if (token) await act(feed, "addAccount", { kind, host, token }, signedIn, "Could not add the account")
+    if (token) await act(feed, "addAccount", { kind, host, token, ...(http ? { http } : {}) }, signedIn, "Could not add the account")
   }
 
   const addAccount = async (feed: Feed) => {
     const kinds = Object.keys(PLATFORMS) as Kind[]
-    const picked = await Dialog.SelectAsync({
+    const kind = (await Dialog.SelectAsync({
       title: "Add account",
-      options: kinds.flatMap((kind) => [
-        ...(PLATFORMS[kind].host ? [{ value: `${kind} ${PLATFORMS[kind].host}`, label: PLATFORMS[kind].name, description: PLATFORMS[kind].host }] : []),
-        { value: `${kind} `, label: `${PLATFORMS[kind].name} on another server`, description: "Self-hosted" },
-      ]),
-    })
-    if (!picked) return
-    const [kind, known] = picked.split(" ") as [Kind, string]
-    const host = known || hostOf((await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, placeholder: "git.example.com", confirmLabel: "Continue" })) ?? "")
-    if (host) await signIn(feed, kind, host)
+      options: kinds.map((kind) => ({ value: kind, label: PLATFORMS[kind].name, description: `${PLATFORMS[kind].host} or your own server` })),
+    })) as Kind | null
+    if (!kind) return
+    const typed = (await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, initial: PLATFORMS[kind].host, placeholder: "git.example.com", confirmLabel: "Continue" })) ?? ""
+    const host = hostOf(typed, kind)
+    if (!host) return
+    const http = isPlainHttp(typed)
+    if (http && !(await Dialog.ConfirmAsync({ title: `Use plain http for ${host}?`, body: PLAIN_HTTP, confirmLabel: "Use plain http" }))) return
+    await signIn(feed, kind, host, http)
+  }
+
+  const editSshHost = async (feed: Feed, account: PublicAccount) => {
+    const next = await Dialog.PromptAsync({ title: `SSH address of ${account.host}`, body: SSH_HOST_HINT, initial: account.sshHost ?? "", placeholder: "Same as the web address", confirmLabel: "Save" })
+    if (typeof next === "string" && next.trim() !== (account.sshHost ?? "")) await act(feed, "setSshHost", { id: account.id, sshHost: next.trim() }, "SSH address saved", "Could not save the SSH address")
   }
 
   const accountMenu = async (feed: Feed, account: PublicAccount) => {
@@ -119,6 +124,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
         account.pinned ? { id: "unpin", title: "Use default in this project" } : { id: "use", title: "Use in this project" },
         { id: "default", title: `Make default for ${account.host}`, enabled: saved && !account.default },
         { id: "token", title: "Replace token", enabled: saved },
+        // The public sites use one name for both.
+        ...(account.host === PLATFORMS[account.kind]?.host ? [] : [{ id: "ssh", title: "Change SSH address", enabled: saved }]),
         { kind: "separator" as const },
         { id: "remove", title: "Remove account", icon: "trash", danger: true, enabled: saved },
       ],
@@ -126,7 +133,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     if (choice === "use") await act(feed, "pinAccount", { id: account.id }, `This project uses ${account.login}`, "Could not switch the account")
     else if (choice === "unpin") await act(feed, "pinAccount", { id: "", host: account.host }, `This project uses the default for ${account.host}`, "Could not switch the account")
     else if (choice === "default") await act(feed, "setDefaultAccount", { id: account.id }, `${account.login} is the default for ${account.host}`, "Could not change the default")
-    else if (choice === "token") await signIn(feed, account.kind, account.host)
+    else if (choice === "token") await signIn(feed, account.kind, account.host, account.http)
+    else if (choice === "ssh") await editSshHost(feed, account)
     else if (choice === "remove") {
       const sure = await Dialog.ConfirmAsync({ title: `Remove ${account.login}?`, body: `This deletes the saved token for ${account.host}.`, confirmLabel: "Remove account", destructive: true })
       if (sure) await act(feed, "removeAccount", { id: account.id }, `Removed ${account.login}`, "Could not remove the account")
@@ -216,7 +224,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     description: "Git accounts, notifications, agents and task templates",
     icon: "checklist",
     entries: [
-      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
+      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
@@ -245,6 +253,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                 title: account.login || "Token from the environment",
                 description: [
                   account.host,
+                  account.http ? "Plain http" : "",
+                  account.sshHost ? `SSH ${account.sshHost}` : "",
                   account.refused ? "Token refused" : "",
                   used.has(account.id) ? "Used in this project" : "",
                   account.default ? "Default" : "",

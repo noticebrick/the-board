@@ -858,20 +858,38 @@ function createReview(ctx, ui, act) {
 // src/view/platforms.ts
 var PLATFORMS = {
   github: { name: "GitHub", host: "github.com", tool: "gh" },
-  gitlab: { name: "GitLab", host: "gitlab.com", tool: "glab" }
+  gitlab: { name: "GitLab", host: "gitlab.com", tool: "glab" },
+  gitea: { name: "Gitea", host: "gitea.com", tool: "" },
+  forgejo: { name: "Forgejo", host: "codeberg.org", tool: "" }
 };
-function tokenHelp(kind, host) {
+var PLAIN_HTTP = "Plain http sends the token unencrypted. Use it only on a network you trust.";
+var SSH_HOST_HINT = "The host name in its SSH remotes, such as ssh.example.com:2222";
+function tokenHelp(kind, host, http = false) {
+  const base = `${http ? "http" : "https"}://${host}`;
+  if (kind === "gitea" || kind === "forgejo")
+    return {
+      url: `${base}/user/settings/applications`,
+      lines: ["A token with read:user, write:repository and write:issue."]
+    };
   if (kind === "gitlab")
     return {
-      url: `https://${host}/-/user_settings/personal_access_tokens?name=the-board&scopes=api`,
+      url: `${base}/-/user_settings/personal_access_tokens?name=the-board&scopes=api`,
       lines: ["A token with the api scope (read_api cannot comment)."]
     };
   return {
-    url: `https://${host}/settings/personal-access-tokens/new`,
+    url: `${base}/settings/personal-access-tokens/new`,
     lines: ["A fine-grained token with Pull requests (read/write), and Contents, Commit statuses, Checks, Metadata (read)."]
   };
 }
-var hostOf = (typed) => typed.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+function hostOf(typed, kind) {
+  const rest = typed.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const slash = rest.indexOf("/");
+  if (slash < 0)
+    return rest.toLowerCase();
+  const host = rest.slice(0, slash).toLowerCase();
+  return kind === "gitea" || kind === "forgejo" ? `${host}${rest.slice(slash)}` : host;
+}
+var isPlainHttp = (typed) => /^\s*http:\/\//i.test(typed);
 function usedHere(accounts) {
   const used = new Set;
   for (const host of new Set(accounts.map((a) => a.host))) {
@@ -939,10 +957,10 @@ function addSettings(ctx, ui, input) {
     }
   };
   const signedIn = (result) => `Signed in as ${result.login}`;
-  const signIn = async (feed, kind, host) => {
+  const signIn = async (feed, kind, host, http = false) => {
     const { name: platform, tool } = PLATFORMS[kind];
-    const importable = await feed.run("importable", { kind, host }).then((result) => result.available, () => false);
-    const help = tokenHelp(kind, host);
+    const importable = !!tool && await feed.run("importable", { kind, host }).then((result) => result.available, () => false);
+    const help = tokenHelp(kind, host, http);
     const way = await Dialog.SelectAsync({
       title: `Sign in to ${host}`,
       options: [
@@ -960,23 +978,29 @@ function addSettings(ctx, ui, input) {
     const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join(`
 `), placeholder: "Token", confirmLabel: "Add account", secret: true }))?.trim();
     if (token)
-      await act(feed, "addAccount", { kind, host, token }, signedIn, "Could not add the account");
+      await act(feed, "addAccount", { kind, host, token, ...http ? { http } : {} }, signedIn, "Could not add the account");
   };
   const addAccount = async (feed) => {
     const kinds = Object.keys(PLATFORMS);
-    const picked = await Dialog.SelectAsync({
+    const kind = await Dialog.SelectAsync({
       title: "Add account",
-      options: kinds.flatMap((kind) => [
-        ...PLATFORMS[kind].host ? [{ value: `${kind} ${PLATFORMS[kind].host}`, label: PLATFORMS[kind].name, description: PLATFORMS[kind].host }] : [],
-        { value: `${kind} `, label: `${PLATFORMS[kind].name} on another server`, description: "Self-hosted" }
-      ])
+      options: kinds.map((kind) => ({ value: kind, label: PLATFORMS[kind].name, description: `${PLATFORMS[kind].host} or your own server` }))
     });
-    if (!picked)
+    if (!kind)
       return;
-    const [kind, known] = picked.split(" ");
-    const host = known || hostOf(await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, placeholder: "git.example.com", confirmLabel: "Continue" }) ?? "");
-    if (host)
-      await signIn(feed, kind, host);
+    const typed = await Dialog.PromptAsync({ title: `${PLATFORMS[kind].name} server`, initial: PLATFORMS[kind].host, placeholder: "git.example.com", confirmLabel: "Continue" }) ?? "";
+    const host = hostOf(typed, kind);
+    if (!host)
+      return;
+    const http = isPlainHttp(typed);
+    if (http && !await Dialog.ConfirmAsync({ title: `Use plain http for ${host}?`, body: PLAIN_HTTP, confirmLabel: "Use plain http" }))
+      return;
+    await signIn(feed, kind, host, http);
+  };
+  const editSshHost = async (feed, account) => {
+    const next = await Dialog.PromptAsync({ title: `SSH address of ${account.host}`, body: SSH_HOST_HINT, initial: account.sshHost ?? "", placeholder: "Same as the web address", confirmLabel: "Save" });
+    if (typeof next === "string" && next.trim() !== (account.sshHost ?? ""))
+      await act(feed, "setSshHost", { id: account.id, sshHost: next.trim() }, "SSH address saved", "Could not save the SSH address");
   };
   const accountMenu = async (feed, account) => {
     const saved = account.source !== "env";
@@ -988,6 +1012,7 @@ function addSettings(ctx, ui, input) {
         account.pinned ? { id: "unpin", title: "Use default in this project" } : { id: "use", title: "Use in this project" },
         { id: "default", title: `Make default for ${account.host}`, enabled: saved && !account.default },
         { id: "token", title: "Replace token", enabled: saved },
+        ...account.host === PLATFORMS[account.kind]?.host ? [] : [{ id: "ssh", title: "Change SSH address", enabled: saved }],
         { kind: "separator" },
         { id: "remove", title: "Remove account", icon: "trash", danger: true, enabled: saved }
       ]
@@ -999,7 +1024,9 @@ function addSettings(ctx, ui, input) {
     else if (choice === "default")
       await act(feed, "setDefaultAccount", { id: account.id }, `${account.login} is the default for ${account.host}`, "Could not change the default");
     else if (choice === "token")
-      await signIn(feed, account.kind, account.host);
+      await signIn(feed, account.kind, account.host, account.http);
+    else if (choice === "ssh")
+      await editSshHost(feed, account);
     else if (choice === "remove") {
       const sure = await Dialog.ConfirmAsync({ title: `Remove ${account.login}?`, body: `This deletes the saved token for ${account.host}.`, confirmLabel: "Remove account", destructive: true });
       if (sure)
@@ -1077,7 +1104,7 @@ function addSettings(ctx, ui, input) {
     description: "Git accounts, notifications, agents and task templates",
     icon: "checklist",
     entries: [
-      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab token login git" },
+      { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
@@ -1105,6 +1132,8 @@ function addSettings(ctx, ui, input) {
             title: account.login || "Token from the environment",
             description: [
               account.host,
+              account.http ? "Plain http" : "",
+              account.sshHost ? `SSH ${account.sshHost}` : "",
               account.refused ? "Token refused" : "",
               used.has(account.id) ? "Used in this project" : "",
               account.default ? "Default" : ""
@@ -2290,7 +2319,7 @@ function setup(ctx, ui) {
     id: "settings",
     title: "Board settings",
     description: "Git accounts, notifications and task templates",
-    keywords: "account token github gitlab notifications templates",
+    keywords: "account token github gitlab gitea forgejo notifications templates",
     group: "Board",
     run: () => Layout.OpenSettings(SETTINGS)
   });

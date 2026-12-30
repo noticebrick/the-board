@@ -31,7 +31,7 @@ describe("board settings", () => {
 
   test("signs in with a pasted token, which is asked for hidden", async () => {
     const { host, draw, called } = await open()
-    const answers = ["gitlab ", "paste"]
+    const answers = ["gitlab", "paste"]
     const typed = ["https://Git.Example.com/group", "glpat-1"]
     host.ctx.GetService("Dialog").SelectAsync = async () => answers.shift()
     host.ctx.GetService("Dialog").PromptAsync = async (spec: any) => (host.done.prompts.push(spec), typed.shift())
@@ -43,9 +43,44 @@ describe("board settings", () => {
     expect(called("accounts").length).toBe(2)
   })
 
+  test("asks before it uses plain http, and keeps a sub-path", async () => {
+    const { host, draw, called } = await open()
+    const dialog = host.ctx.GetService("Dialog")
+    const answers = ["gitea", "gitea", "paste"]
+    const typed = ["http://10.0.0.5:3000/Git/", "http://10.0.0.5:3000/Git/", "abc"]
+    dialog.SelectAsync = async () => answers.shift()
+    dialog.PromptAsync = async () => typed.shift()
+    host.reply.confirm = false
+    byKey(draw(), "add-account")!.props.onPress()
+    await host.pass(100)
+    expect(host.done.confirms.at(-1).body).toContain("unencrypted")
+    expect(called("addAccount")).toEqual([])
+    host.reply.confirm = true
+    byKey(draw(), "add-account")!.props.onPress()
+    await host.pass(100)
+    expect(called("addAccount")).toEqual([{ kind: "gitea", host: "10.0.0.5:3000/Git", token: "abc", http: true }])
+  })
+
+  test("replaces the token of a plain http account over http, and changes its SSH address", async () => {
+    const { host, draw, called } = await open({ accounts: [account({ kind: "forgejo", host: "git.lan:3000", http: true, sshHost: "ssh.lan:2222" })] })
+    expect(words(draw())).toContain("git.lan:3000 \u00b7 Plain http \u00b7 SSH ssh.lan:2222")
+    host.reply.menu = "token"
+    host.reply.select = "paste"
+    host.reply.prompt = "abc"
+    byKey(draw(), "account:a1")!.props.onPress()
+    await host.pass(100)
+    expect(called("addAccount")).toEqual([{ kind: "forgejo", host: "git.lan:3000", token: "abc", http: true }])
+    host.reply.menu = "ssh"
+    host.reply.prompt = ""
+    byKey(draw(), "account:a1")!.props.onPress()
+    await host.pass(100)
+    expect(called("setSshHost")).toEqual([{ id: "a1", sshHost: "" }])
+  })
+
   test("signs in with the login of gh", async () => {
     const { host, draw, called } = await open()
-    const answers = ["github github.com", "import"]
+    const answers = ["github", "import"]
+    host.reply.prompt = "github.com"
     host.ctx.GetService("Dialog").SelectAsync = async () => answers.shift()
     byKey(draw(), "add-account")!.props.onPress()
     await host.pass(100)

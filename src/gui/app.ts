@@ -564,7 +564,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     id: "settings",
     title: "Board settings",
     description: "Git accounts, notifications and task templates",
-    keywords: "account token github gitlab notifications templates",
+    keywords: "account token github gitlab gitea forgejo notifications templates",
     group: "Board",
     run: () => Layout.OpenSettings(SETTINGS),
   })
