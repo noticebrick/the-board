@@ -155,6 +155,17 @@ export class TaskStore extends JsonStore<Task[]> {
     return { task, created }
   }
 
+  /** Gives a task to the agent that works on it now, whoever had it before. */
+  assign(id: string, sessionID: string) {
+    return this.exclusive(async () => {
+      await this.refresh()
+      const task = this.tasks.find((t) => t.id === normalizeTaskId(id))
+      if (!task || task.sessionID === sessionID) return
+      task.sessionID = sessionID
+      await this.save()
+    })
+  }
+
   private below(id: string) {
     const found: Task[] = []
     const walk = (parent: string) => {

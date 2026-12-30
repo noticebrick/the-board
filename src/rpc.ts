@@ -4,6 +4,7 @@ import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
 import { ACCESS } from "./roles.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
+import { GOAL_STATUSES, STEP_STATES } from "./goals.js"
 import { withRefusal } from "./refusal.js"
 
 const none = { type: "object", additionalProperties: false } as const
@@ -506,6 +507,64 @@ const role = {
   additionalProperties: false,
 } as const
 
+const goalStep = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    title: { type: "string" },
+    brief: { type: "string" },
+    role: { type: "string" },
+    after: { type: "array", items: { type: "string" } },
+    review: { type: "boolean" },
+    state: { enum: [...STEP_STATES] },
+    attempts: { type: "number" },
+    rounds: { type: "number" },
+    taskID: { type: "string" },
+    worker: { type: "string" },
+    reviewer: { type: "string" },
+    directory: { type: "string" },
+    branch: { type: "string" },
+    result: { type: "string" },
+    reason: { type: "string" },
+    ask: { type: "string" },
+  },
+  required: ["id", "title", "brief", "role", "after", "review", "state", "attempts", "rounds"],
+  additionalProperties: false,
+} as const
+
+// A goal as the board shows it (see goals.ts).
+const goal = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    title: { type: "string" },
+    text: { type: "string" },
+    status: { enum: [...GOAL_STATUSES] },
+    coordinator: { type: "string" },
+    taskID: { type: "string" },
+    branch: { type: "string" },
+    budget: { type: "number" },
+    steps: { type: "array", items: goalStep },
+    notes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { id: { type: "string" }, at: { type: "number" }, agent: { type: "string" }, text: { type: "string" } },
+        required: ["id", "at", "text"],
+        additionalProperties: false,
+      },
+    },
+    reason: { type: "string" },
+    createdAt: { type: "number" },
+    updatedAt: { type: "number" },
+    spent: { type: "number" },
+    unpriced: { type: "boolean" },
+    names: { type: "object", additionalProperties: { type: "string" } },
+  },
+  required: ["id", "title", "text", "status", "steps", "notes", "createdAt", "updatedAt", "spent", "unpriced", "names"],
+  additionalProperties: false,
+} as const
+
 export const TheBoard = Rpc.define({
   id: "the-board",
   methods: withRefusal({
@@ -662,6 +721,33 @@ export const TheBoard = Rpc.define({
     },
     archive: { input: idOnly, output: none },
     deleteTask: { input: idOnly, output: none },
+    // Goals. All but `goals` are a person's: no agent has a tool for them, and the guard keeps the shell from calling them.
+    goals: {
+      input: none,
+      output: { type: "object", properties: { goals: { type: "array", items: goal } }, required: ["goals"], additionalProperties: false },
+    },
+    startGoal: {
+      input: { type: "object", properties: { text: { type: "string" }, title: { type: "string" }, budget: { type: "number" } }, required: ["text"], additionalProperties: false },
+      output: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"], additionalProperties: false },
+    },
+    approveGoal: { input: idOnly, output: none },
+    changeGoal: {
+      input: { type: "object", properties: { id: { type: "string" }, text: { type: "string" } }, required: ["id", "text"], additionalProperties: false },
+      output: none,
+    },
+    pauseGoal: {
+      input: { type: "object", properties: { id: { type: "string" }, paused: { type: "boolean" } }, required: ["id", "paused"], additionalProperties: false },
+      output: none,
+    },
+    limitGoal: {
+      input: { type: "object", properties: { id: { type: "string" }, budget: { type: "number" } }, required: ["id"], additionalProperties: false },
+      output: none,
+    },
+    cancelGoal: { input: idOnly, output: none },
+    decideStep: {
+      input: { type: "object", properties: { id: { type: "string" }, step: { type: "string" }, decision: { enum: ["accept", "again", "stop"] } }, required: ["id", "step", "decision"], additionalProperties: false },
+      output: none,
+    },
     clear: {
       input: none,
       output: {

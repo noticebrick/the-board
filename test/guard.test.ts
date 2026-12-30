@@ -1,5 +1,35 @@
 import { describe, expect, test } from "bun:test"
-import { asksOffBoard, QUESTION_MESSAGE, rawPrCommand, readsToken } from "../src/guard.ts"
+import { asksOffBoard, callsGoal, GOAL_MESSAGE, personsCall, QUESTION_MESSAGE, rawPrCommand, readsToken, refusalFor } from "../src/guard.ts"
+
+describe("the board's calls that are a person's", () => {
+  const methods = ["startGoal", "approveGoal", "changeGoal", "pauseGoal", "limitGoal", "cancelGoal", "decideStep", "answer"]
+
+  test("are refused to an agent's shell and scripts", () => {
+    for (const method of methods)
+      for (const command of [
+        `curl -u opencode:x -X POST http://127.0.0.1:4096/api/rpc/the-board/${method} -d '{"input":{}}'`,
+        `M=${method}; curl $BASE/api/rpc/the-board/$M`,
+        `curl "$BASE/api/rpc%2Fthe-board%2F${method}"`,
+        `bun -e "await client.rpc(TheBoard).${method}({ id })"`,
+      ]) {
+        expect([command, personsCall(command)]).toEqual([command, GOAL_MESSAGE])
+        expect(refusalFor("execute", { code: command })).toBe(GOAL_MESSAGE)
+        expect(refusalFor("shell", { command })).toBe(GOAL_MESSAGE)
+      }
+  })
+
+  test("may be read about, and their reading neighbours may be called", () => {
+    for (const command of [
+      "git grep approveGoal",
+      "rg decideStep src/rpc.ts",
+      "grep -rn answer src/",
+      "rg startGoal C:/Users/me/the-board/src",
+      "curl $BASE/api/rpc/the-board/goals",
+      "cat the-board/src/view/answer.ts",
+    ])
+      expect([command, callsGoal(command)]).toEqual([command, false])
+  })
+})
 
 test("OpenCode's question tool is refused with a pointer to board_ask, and board_ask is not", () => {
   expect(asksOffBoard("question")).toBe(true)

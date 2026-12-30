@@ -21,6 +21,8 @@ export type RecorderDeps = {
   sessionTimes: (sessionID: string) => Promise<SessionTimes | null | undefined>
   /** The feed or the flags changed. */
   changed: () => void
+  /** An agent was flagged as stuck, or a flag went. */
+  flagsMoved?: () => void
   /** How long an agent may be silent. Asked each time, because a person can change it. */
   quietMs?: () => number | undefined
   settleMs?: number
@@ -70,6 +72,7 @@ export function createRecorder(deps: RecorderDeps) {
       return { ...board, stuck }
     })
     if (added || moved) deps.changed()
+    if (moved) deps.flagsMoved?.()
   }
 
   /** Reads the board soon. Changes come in bursts, so those within a second are read together. */
