@@ -7,6 +7,15 @@ import { splitSnapshot, type Part } from "../src/sync.js"
 export type Node = { type: string; props: Record<string, any>; children: Node[]; text?: string }
 
 const NO_CHILDREN = new Set(["text", "icon", "rich", "shimmer"])
+/** The app stops drawing a panel that gives these to anything but a frame, an option or a listbox. */
+const FRAME_ONLY = ["borderSides", "focusGroup", "direction", "stickyTop"]
+const FRAMES = new Set(["frame", "option", "listbox"])
+
+const checked = (type: string, props: any) => {
+  const wrong = FRAMES.has(type) ? undefined : FRAME_ONLY.find((name) => props?.[name] !== undefined)
+  if (wrong) throw new Error(`unknown prop \`${wrong}\` on ui.${type}`)
+  return props ?? {}
+}
 
 export const fakeUi: any = new Proxy(
   {},
@@ -17,7 +26,7 @@ export const fakeUi: any = new Proxy(
         : (first: any, second?: any) =>
             NO_CHILDREN.has(type)
               ? { type, props: second ?? {}, children: [], text: String(first) }
-              : { type, props: first ?? {}, children: (Array.isArray(second) ? second : second ? [second] : []).filter(Boolean) },
+              : { type, props: checked(type, first), children: (Array.isArray(second) ? second : second ? [second] : []).filter(Boolean) },
   },
 )
 
@@ -47,7 +56,7 @@ function signal() {
 function editor() {
   let text = ""
   let version = 0
-  return { Text: () => text, SetText: (next: string) => ((text = next), version++), Version: () => version, Focus() {}, Blur() {} }
+  return { Text: () => text, SetText: (next: string) => ((text = next), version++), Version: () => version, Insert: (more: string) => ((text += more), version++), Focus() {}, Blur() {}, KeyPressed: signal() }
 }
 
 export const question = (over: Partial<Question> = {}): Question => ({

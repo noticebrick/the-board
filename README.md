@@ -153,7 +153,7 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 
 | Tab       | What you can do                                                                                          |
 | --------- | -------------------------------------------------------------------------------------------------------- |
-| Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. |
+| Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
 | PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
 | Agents    | See who is working on what, and go to an agent's session.                                                |

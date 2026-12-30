@@ -344,6 +344,14 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     retry: () => void load(feed),
   })
 
+  // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
+  // so a second Enter must not send that one's recommended answer: only what the human typed or picked goes.
+  answer.KeyPressed.Connect((key) => {
+    if (key === "Shift+Enter") return answer.Insert("\n")
+    const question = shown && currentQuestion(shown.feed.snapshot(), openQuestion)
+    if (key === "Enter" && question && (picked || answer.Text().trim())) actionsFor(shown!.feed).answer(question)
+  })
+
   // What the plugin adds to the app
 
   ctx.AddPanel({
@@ -354,7 +362,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId)
       const open = session ? openQuestions(feedFor(session.serverId, session.directory).snapshot()).length : 0
-      return open ? `Board (${open})` : "Board"
+      return open ? `Board ${open}` : "Board"
     },
     mobile: { title: "Board", order: 50, kind: "menu", icon: "checklist" },
     render: (view, props) => {

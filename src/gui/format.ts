@@ -1,6 +1,6 @@
 import type { RecentRow } from "../sync.js"
 
-type Variant = "neutral" | "accent" | "subtle" | "warning" | "danger" | "success"
+type Tone = "accent" | "warning" | "danger" | "success"
 
 /** "now", "4m", "3h", "2d": how long ago, short enough for the end of a row. */
 export function age(at: number, now: number): string {
@@ -18,19 +18,13 @@ export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n ===
 /** The parts of a line that have something to say, with a dot between them. */
 export const dots = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ")
 
-/** A PR state's color. Low urgency numbers need a human or a fix (see STATES), high ones are left alone. */
-export const stateVariant = (urgency: number): Variant => (urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : "neutral")
+/** The dot of a PR state. Low urgency numbers need a human or a fix (see STATES), high ones are left alone and have none. */
+export const stateTone = (urgency: number): Tone | undefined => (urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : undefined)
 
-const TASK_VARIANT: Record<string, Variant> = {
-  blocked: "danger",
-  in_review: "accent",
-  working: "success",
-  pending: "neutral",
-  completed: "subtle",
-}
+const TASK_TONE: Record<string, Tone> = { waiting_human: "warning", blocked: "danger", in_review: "accent", ready: "accent", verifying: "success", working: "success" }
 
-/** A task status's color, neutral for one this panel does not know. */
-export const taskVariant = (status: string): Variant => TASK_VARIANT[status] ?? "neutral"
+/** The dot of a task status. One that asks for nothing has none, and neither has one this panel does not know. */
+export const taskTone = (status: string): Tone | undefined => TASK_TONE[status]
 
 /** What became of a finished command. */
 export function outcome(row: Pick<RecentRow, "exitCode" | "timedOut" | "cancelled" | "overBudget">): { ok: boolean; text: string } {
