@@ -1,0 +1,9 @@
+{
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2023",
+    "skipLibCheck": true,
+    "noUnusedLocals": true,
+    "types": ["node"]
+  }
+}

@@ -7,6 +7,7 @@ import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
 import { fitStart } from "./fit.js"
 import { readableLog } from "./log.js"
+import { errorText as message } from "../refusal.js"
 import type { ProjectChoice } from "./host.js"
 import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
@@ -39,8 +40,6 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 
 /** What the project dialog resolves with when its Accounts action is picked. Not a path, so it cannot be a project. */
 const ACCOUNTS = "\0accounts"
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** The board: PRs, questions, roadmap and the queue. It only talks to the program around it through `host`. */
 export function Board(props: { host: BoardHost }) {

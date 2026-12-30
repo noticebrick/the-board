@@ -15,6 +15,8 @@ import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
+import { refusing } from "./refusal.js"
+import { rememberSubagent } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
 import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
@@ -111,7 +113,7 @@ export default Plugin.define({
     const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
     const templates = templateStore()
 
-    const registration = await ctx.rpc.register(TheBoard, {
+    const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
       templates: async () => ({ templates: templates.list() }),
       saveTemplate: async (input) => ({ id: templates.save(input as { id?: string; name: string; task: string }) }),
@@ -285,7 +287,7 @@ export default Plugin.define({
         }
         return {}
       },
-    })
+    }))
     const notify = () => void registration.events.emit("updated", {})
     queue.listeners.add(notify)
     // An account added, removed or refused refreshes every open board of this project.
@@ -468,7 +470,12 @@ export default Plugin.define({
         named.add(event.sessionID)
         void (async () => {
           const info = (await sessionInfo(event.sessionID)) as { title?: string; parentID?: string } | undefined
-          if (!info || info.parentID) return
+          if (!info) return
+          if (info.parentID) {
+            const { sessionID: main, subagent } = await ownerOf(sessionInfo, event.sessionID)
+            if (subagent) rememberSubagent({ ...subagent, main })
+            return
+          }
           const name = await names.assign(event.sessionID, sessionExists)
           if (info.title !== name) await ctx.session.update({ sessionID: event.sessionID, title: name })
         })().catch(() => named.delete(event.sessionID))

@@ -2,6 +2,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
+import { withRefusal } from "./refusal.js"
 
 const none = { type: "object", additionalProperties: false } as const
 const idOnly = {
@@ -433,7 +434,7 @@ const template = {
 
 export const TheBoard = Rpc.define({
   id: "the-board",
-  methods: {
+  methods: withRefusal({
     // `data` is left out when the caller already holds the version `have` names.
     spend: {
       input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
@@ -556,7 +557,7 @@ export const TheBoard = Rpc.define({
       },
       output: none,
     },
-  },
+  }),
   events: {
     updated: { schema: none },
   },
