@@ -29,6 +29,8 @@ export type BoardOptions = Partial<QueueOptions> & {
   reviewRequest?: string | false
   /** How many minutes an agent with unfinished work may be silent before the board flags it. Default 15. */
   stuckMinutes?: number
+  /** How many agents started by other agents may be at work at once. Default 3. */
+  maxAgents?: number
   /** How often goals are moved on with nothing to prompt it, and how long after a turn ends. For tests. */
   goalTickMs?: number
   goalSettleMs?: number

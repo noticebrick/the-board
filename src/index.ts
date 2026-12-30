@@ -69,7 +69,7 @@ export default Plugin.define({
     const settings = settingsStore()
     const queue = queueSingleton({ ...options, ...(settings.get().capacity === undefined ? {} : { capacity: settings.get().capacity }) })
     const stuckMinutes = () => settings.get().stuckMinutes ?? options.stuckMinutes ?? QUIET_MS / 60_000
-    const maxAgents = () => settings.get().maxAgents ?? MAX_AGENTS
+    const maxAgents = () => settings.get().maxAgents ?? options.maxAgents ?? MAX_AGENTS
     const reviewRequest = () => (settings.get().reviewRequest ?? (options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest || "")).trim()
     const restart = restartControl()
     const accounts = accountStoreSingleton()
