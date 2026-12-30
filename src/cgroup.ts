@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { readProc } from "./proc.js"
 
 /**
  * A memory limit the kernel enforces. The queue polls a job's memory once a second, which a program that allocates fast
@@ -57,6 +58,18 @@ export function jailBase(totalMb?: number, roots: string[] = [ROOT, own() ?? ""]
   }
   bases.set(key, null)
   return undefined
+}
+
+/**
+ * The folder name of a job's jail. Every server on the host has a "q1", and in one jail each job would pay for the other's
+ * memory, so the name says whose it is.
+ */
+export const jailName = (id: string, pid = process.pid) => `${id}-${pid}-${Date.now()}`
+
+/** The jail belongs to another server that is still running, which reads it and removes it by itself. */
+const othersJail = (name: string) => {
+  const pid = Number(name.split("-")[1])
+  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && readProc(pid) !== undefined
 }
 
 /** Makes the jail of one job. Returns its folder, or undefined when this host cannot (the job then runs without one). */
@@ -124,7 +137,7 @@ export function sweepJails(keep: Set<string>, roots?: string[]) {
   try {
     for (const name of readdirSync(base)) {
       const dir = join(base, name)
-      if (!keep.has(dir) && removeJail(dir)) removed++
+      if (!keep.has(dir) && !othersJail(name) && removeJail(dir)) removed++
     }
   } catch {}
   return removed

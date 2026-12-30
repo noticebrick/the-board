@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createJail, jailBase, parseEvents, readJail, removeJail, sweepJails } from "../src/cgroup.ts"
+import { createJail, jailBase, jailName, parseEvents, readJail, removeJail, sweepJails } from "../src/cgroup.ts"
 import { CommandQueue } from "../src/queue.ts"
 
 // A folder that looks like a cgroup v2 root to the code: the files the kernel would make are plain files here.
@@ -76,6 +76,16 @@ describe("jails in a fake cgroup root", () => {
   })
 })
 
+test.skipIf(process.platform === "win32")("a sweep leaves the jails of another running server alone, and removes those of one that is gone", () => {
+  const root = fakeRoot()
+  const base = jailBase(undefined, [root])!
+  const [running, gone] = [jailName("q1", process.ppid), jailName("q1", 2 ** 30)]
+  for (const name of [running, gone]) mkdirSync(join(base, name))
+  sweepJails(new Set(), [root])
+  expect(existsSync(join(base, running))).toBe(true)
+  expect(existsSync(join(base, gone))).toBe(false)
+})
+
 // The real thing, where this host lets the test write to cgroups. Elsewhere there is nothing to test, and the queue falls back to polling.
 const real = jailBase() !== undefined
 const realTest = real ? test : test.skip
@@ -111,7 +121,7 @@ describe("a job in a real jail", () => {
     expect(text).toContain("OK after")
     expect(text.split("## Command Output")[1]).toContain("survived")
     const base = jailBase()!
-    expect(existsSync(join(base, id))).toBe(false)
+    expect(readdirSync(base).filter((name) => name.startsWith(`${id}-${process.pid}-`))).toEqual([])
   }, 60_000)
 
   realTest("with the hard limit off the job is not jailed", async () => {

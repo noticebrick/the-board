@@ -1,0 +1,475 @@
+import type { Question } from "../questions.js"
+import type { Entry } from "../store.js"
+import { tabParts, type Part } from "../sync.js"
+import { canArchive, deletionScope, type Task } from "../tasks.js"
+import { createFeed, type Feed } from "./feed.js"
+import { count } from "./format.js"
+import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
+
+const PANEL = "board"
+const EVENT = "rpc.the-board.updated"
+/** What is loaded of a board that is not on screen: enough for the count in the titlebar and for notifications. */
+const WATCHED: Part[] = ["questions", "counts"]
+const TICK_MS = 5000
+/** How often a board on screen is read again when no event says it changed: the load figures and who is at work. */
+const POLL_BUSY_MS = 5000
+const POLL_QUIET_MS = 14_000
+/** How often the session's board is tried again while it cannot be read: a server's plugins start after the server does. */
+const RETRY_MS = 15_000
+/** Events that come in a burst are one load. */
+const SHOWN_WAIT_SEC = 0.3
+const WATCHED_WAIT_SEC = 2
+/** A side question waits for the agent's model, so it gets the longest time the app allows. */
+const SIDE_QUESTION_SEC = 300
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The window half of the plugin: the Board panel, its command and titlebar button, and the notifications for new questions. */
+export function setup(ctx: WindowContext, ui: UiLibrary) {
+  const Server = ctx.GetService("Server")
+  const Servers = ctx.GetService("Servers")
+  const Sessions = ctx.GetService("Sessions")
+  const Tabs = ctx.GetService("Tabs")
+  const Layout = ctx.GetService("Layout")
+  const Dialog = ctx.GetService("Dialog")
+  const Menu = ctx.GetService("Menu")
+  const Toast = ctx.GetService("Toast")
+  const Notifications = ctx.GetService("Notifications")
+  const System = ctx.GetService("System")
+  const Store = ctx.GetService("Store")
+
+  const changed = ctx.CreateSignal()
+  const answer = ctx.CreateEditor()
+  const side = ctx.CreateEditor()
+  const savedTab = Store.Value<string>("tab", "questions")
+  // The questions a window has told the human about, shared by all windows so that only one does.
+  const told = Store.Value<string[]>("told", [])
+  const watch = createQuestionWatch(System.Now())
+
+  const tab = (): Tab => (TABS.some((item) => item.id === savedTab.Get()) ? (savedTab.Get() as Tab) : "questions")
+  let focused = true
+  let openQuestion: string | undefined
+  /** The question the fields, the picks and `asking` belong to. */
+  let held: string | undefined
+  let picked: number[] | undefined
+  let asking = false
+  let sending: string | undefined
+  let showArchived = false
+  /** What was typed for a question that is not open now. */
+  const drafts = new Map<string, { answer: string; side: string; picked?: number[] }>()
+
+  // The boards
+
+  const feeds = new Map<string, Feed>()
+  const lastLoad = new Map<Feed, number>()
+  const waiting = new Set<Feed>()
+  /** The board on screen, and when it was last drawn. A panel that is hidden is not drawn, so its time grows old. */
+  let shown: { feed: Feed; at: number } | undefined
+  let asked = ""
+
+  const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
+  const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED)
+
+  const feedFor = (server: string, directory: string): Feed => {
+    const key = `${server}\0${directory}`
+    const known = feeds.get(key)
+    if (known) return known
+    const feed = createFeed({
+      server,
+      directory,
+      now: () => System.Now(),
+      call: (method, input, timeout) => Server.RpcAsync("the-board", method, input, { server, directory, ...(timeout ? { timeout } : {}) }),
+      onChange: () => {
+        if (feed.status() === "ready" && feed.has("questions"))
+          for (const question of watch.take(server, directory, feed.snapshot().questions)) tell(feed, question)
+        if (shown?.feed === feed) hold()
+        changed.Fire()
+      },
+    })
+    feeds.set(key, feed)
+    return feed
+  }
+
+  const load = (feed: Feed) => {
+    lastLoad.set(feed, System.Now())
+    return feed.refresh(partsFor(feed))
+  }
+
+  /** Loads a board soon, once for all the events of the meantime. */
+  const loadSoon = (feed: Feed) => {
+    if (waiting.has(feed)) return
+    waiting.add(feed)
+    task.delay(isShown(feed) ? SHOWN_WAIT_SEC : WATCHED_WAIT_SEC, () => {
+      waiting.delete(feed)
+      void load(feed)
+    })
+  }
+
+  const routedFeed = () => {
+    const session = Sessions.Routed()
+    return session ? feedFor(session.serverId, session.directory) : undefined
+  }
+
+  /** Follows the projects of the open tabs. Any other project is followed from its first event on. */
+  const follow = () => {
+    const sessions = [Sessions.Routed(), ...Sessions.Open()]
+    for (const session of sessions) {
+      if (!session?.directory) continue
+      const feed = feedFor(session.serverId, session.directory)
+      if (feed.loadedAt() === 0 && !lastLoad.has(feed)) void load(feed)
+    }
+    titlebar.Refresh()
+  }
+
+  // Notifications
+
+  const looking = (id: string) => focused && tab() === "questions" && !!shown && isShown(shown.feed) && openQuestions(shown.feed.snapshot()).some((question) => question.id === id)
+
+  const reveal = (feed: Feed, question: Question) => {
+    choose(question.id)
+    savedTab.Set("questions")
+    Tabs.Open({ server: feed.server, sessionId: question.sessionID })
+    Layout.OpenPanel(PANEL, { sessionId: question.sessionID })
+    changed.Fire()
+  }
+
+  // The window in front goes first. The others wait a little longer and find the question claimed, also when the human is looking at it.
+  const tell = (feed: Feed, question: Question) => {
+    task.delay(focused ? 1 : 2.5, () => {
+      if (!openQuestions(feed.snapshot()).some((open) => open.id === question.id)) return
+      const key = `${feed.server}:${question.id}`
+      const claims = claim(told.Get(), key)
+      if (!claims) return
+      told.Set(claims)
+      const how = howToTell({ focused, showingQuestions: looking(question.id) })
+      if (how === "nothing") return
+      if (how === "toast")
+        Toast.Show({
+          title: questionTitle(question),
+          description: question.question,
+          icon: "speech-bubble",
+          duration: 10,
+          actions: [{ label: "Open question", run: () => reveal(feed, question) }],
+        })
+      // The app shows it only while none of its windows is in front.
+      Notifications.Notify({
+        id: `question:${key}`,
+        title: questionTitle(question),
+        body: question.question,
+        server: feed.server,
+        sessionId: question.sessionID,
+        sound: true,
+        onClick: () => reveal(feed, question),
+      })
+    })
+  }
+
+  // Actions
+
+  const heldBy = (feed: Feed) => {
+    const current = currentQuestion(feed.snapshot(), openQuestion)
+    return current && `${feed.server}:${current.id}`
+  }
+
+  /** Puts away what was typed and picked when another question is open now, also when its turn came because the last one was settled. */
+  const hold = () => {
+    const next = shown && heldBy(shown.feed)
+    if (next === held) return
+    if (held) drafts.set(held, { answer: answer.Text(), side: side.Text(), picked })
+    held = next
+    const draft = next === undefined ? undefined : drafts.get(next)
+    picked = draft?.picked
+    asking = !!draft?.side
+    answer.SetText(draft?.answer ?? "")
+    side.SetText(draft?.side ?? "")
+  }
+
+  const choose = (id: string) => {
+    openQuestion = id
+    hold()
+  }
+
+  /** The question is settled: what was typed for it goes. The next one may be open already, with a draft of its own. */
+  const settle = (feed: Feed, id: string) => {
+    const key = `${feed.server}:${id}`
+    drafts.delete(key)
+    if (openQuestion === id) openQuestion = undefined
+    if (held !== key) return
+    picked = undefined
+    asking = false
+    answer.SetText("")
+    side.SetText("")
+  }
+
+  const send = async (feed: Feed, question: Question, method: "answer" | "dismiss", input: object, done: string) => {
+    if (sending) return
+    sending = question.id
+    changed.Fire()
+    try {
+      await feed.run(method, input)
+      settle(feed, question.id)
+      Toast.Success(done)
+    } catch (error) {
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason(error))
+    } finally {
+      await load(feed)
+      sending = undefined
+      changed.Fire()
+    }
+  }
+
+  const act = async (feed: Feed, method: string, input: object, done: string, failed: string) => {
+    try {
+      await feed.run(method, input)
+      Toast.Success(done)
+    } catch (error) {
+      Toast.Error(failed, reason(error))
+    }
+    await load(feed)
+  }
+
+  const openSession = (feed: Feed, sessionID: string | null | undefined, what: string) => {
+    if (!sessionID) return void Toast.Info(`${what} has no session`)
+    if (!Tabs.Open({ server: feed.server, sessionId: sessionID })) Toast.Error("Could not open the session")
+  }
+
+  const openUrl = (url: string) => {
+    if (/^https?:\/\//.test(url)) System.OpenExternal(url)
+  }
+
+  const deleteTask = async (feed: Feed, item: Task) => {
+    const { subtasks, prs } = deletionScope(feed.snapshot().tasks, feed.snapshot().entries, item.id)
+    const also = [subtasks.length ? count(subtasks.length, "subtask") : "", prs.length ? `${count(prs.length, "PR")} on the board` : ""].filter(Boolean).join(" and ")
+    const sure = await Dialog.ConfirmAsync({
+      title: `Delete "${item.title}"?`,
+      body: also ? `This also removes ${also}.${prs.length ? " The PRs stay open on their host." : ""}` : "This removes the task from the roadmap.",
+      confirmLabel: "Delete task",
+      destructive: true,
+    })
+    if (sure) await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task")
+  }
+
+  const taskMenu = async (feed: Feed, item: Task, anchorKey: string) => {
+    const { tasks, entries } = feed.snapshot()
+    const prs = entries.filter((entry) => entry.task === item.id)
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
+        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Open PR #${entry.pr}` : "Open PR", icon: "arrow-up-right" as const })),
+        { id: "copy", title: "Copy title", icon: "copy" },
+        { kind: "separator" as const },
+        ...(canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" as const }] : []),
+        { id: "delete", title: "Delete task", icon: "trash", danger: true },
+      ],
+    })
+    if (choice === "session") openSession(feed, item.sessionID, "This task")
+    else if (choice === "copy") System.CopyText(item.title)
+    else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
+    else if (choice === "delete") await deleteTask(feed, item)
+    else if (choice?.startsWith("pr:")) openUrl(prs[Number(choice.slice(3))]?.url ?? "")
+  }
+
+  const prMenu = async (feed: Feed, entry: Entry, anchorKey: string) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "browser", title: "Open PR in browser", icon: "arrow-up-right" },
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!entry.sessionID },
+        { id: "copy", title: "Copy link", icon: "copy" },
+      ],
+    })
+    if (choice === "browser") openUrl(entry.url)
+    else if (choice === "session") openSession(feed, entry.sessionID, "This PR")
+    else if (choice === "copy") System.CopyText(entry.url)
+  }
+
+  const actionsFor = (feed: Feed): Actions => ({
+    tab(next) {
+      savedTab.Set(next)
+      changed.Fire()
+      void load(feed)
+    },
+    open(question) {
+      choose(question.id)
+      changed.Fire()
+    },
+    pick(question, index) {
+      picked = togglePick(question, picked, answer.Text(), index)
+      changed.Fire()
+    },
+    toggleAsking() {
+      asking = true
+      changed.Fire()
+      side.Focus()
+    },
+    answer(question) {
+      const text = answerOf(question, picked, answer.Text())
+      if (text !== undefined) void send(feed, question, "answer", { id: question.id, answer: text }, "Answer sent")
+    },
+    async ask(question) {
+      const text = side.Text().trim()
+      if (!text || question.thinking) return
+      side.SetText("")
+      try {
+        await feed.run("btw", { id: question.id, text }, SIDE_QUESTION_SEC)
+      } catch (error) {
+        await load(feed)
+        // The agent may still be writing: its reply then arrives with an event.
+        if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking) Toast.Error("Could not ask the agent", reason(error))
+      }
+      await load(feed)
+    },
+    async dismiss(question) {
+      const sure = await Dialog.ConfirmAsync({
+        title: "Dismiss this question?",
+        body: `${question.agent ?? "The agent"} is told to decide without you.`,
+        confirmLabel: "Dismiss",
+      })
+      if (sure) await send(feed, question, "dismiss", { id: question.id }, "Question dismissed")
+    },
+    session: (sessionID, what) => openSession(feed, sessionID, what),
+    browser: openUrl,
+    taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
+    prMenu: (entry, anchorKey) => void prMenu(feed, entry, anchorKey),
+    toggleArchived() {
+      showArchived = !showArchived
+      changed.Fire()
+    },
+    retry: () => void load(feed),
+  })
+
+  // What the plugin adds to the app
+
+  ctx.AddPanel({
+    id: PANEL,
+    title: "Board",
+    description: "Questions, roadmap, PRs, agents and queue",
+    icon: "checklist",
+    tabTitle: (sessionId) => {
+      const session = Sessions.Get(sessionId)
+      const open = session ? openQuestions(feedFor(session.serverId, session.directory).snapshot()).length : 0
+      return open ? `Board (${open})` : "Board"
+    },
+    mobile: { title: "Board", order: 50, kind: "menu", icon: "checklist" },
+    render: (view, props) => {
+      const session = Sessions.Get(props.sessionId)
+      const feed = feedFor(session?.serverId ?? Servers.Current() ?? "local", session?.directory ?? props.directory)
+      shown = { feed, at: System.Now() }
+      const want = `${feed.server}\0${feed.directory}\0${tab()}`
+      if (asked !== want) {
+        asked = want
+        task.defer(() => void load(feed))
+      }
+      const mine = heldBy(feed) === held
+      if (!mine)
+        task.defer(() => {
+          hold()
+          changed.Fire()
+        })
+      const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
+      return view.Memo("board", version, () => {
+        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, answer, side }
+        return drawPanel(ui, view, props, feed, state, actionsFor(feed))
+      })
+    },
+  })
+
+  ctx.AddCommand({
+    id: "open",
+    title: "Toggle board",
+    description: "Questions, roadmap, PRs, agents and queue",
+    keywords: "questions roadmap tasks pull requests agents queue",
+    group: "Board",
+    slash: { name: "board" },
+    requiresSession: true,
+    run: () => Layout.TogglePanel(PANEL),
+  })
+
+  ctx.AddCommand({
+    id: "questions",
+    title: "Answer oldest question",
+    group: "Board",
+    requiresSession: true,
+    run: () => {
+      const feed = routedFeed()
+      const oldest = feed && openQuestions(feed.snapshot())[0]
+      if (!oldest) return void Toast.Info("No open questions")
+      choose(oldest.id)
+      savedTab.Set("questions")
+      Layout.OpenPanel(PANEL)
+      changed.Fire()
+    },
+  })
+
+  const titlebar = ctx.AddTitlebarItem({
+    id: "board",
+    alwaysInTitlebar: true,
+    show: () => {
+      const feed = routedFeed()
+      if (!feed || feed.status() === "missing") return null
+      const open = openQuestions(feed.snapshot()).length
+      return {
+        icon: "checklist",
+        label: open ? `Board ${open}` : "Board",
+        title: open ? `Board, ${count(open, "open question")}` : "Board",
+        pressed: Layout.PanelState(PANEL) === "visible",
+      }
+    },
+    run: () => {
+      const feed = routedFeed()
+      if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible") savedTab.Set("questions")
+      Layout.TogglePanel(PANEL)
+    },
+  })
+
+  // What keeps the boards current
+
+  Server.OnEvent(EVENT, { server: "*" }).Connect((event) => {
+    const server = event.server ?? event.serverId
+    if (event.directory) loadSoon(feedFor(server, event.directory))
+    // The folders of one project (its worktrees) share a board, but an event names only one of them.
+    const routed = routedFeed()
+    if (routed?.server === server) loadSoon(routed)
+    if (shown && isShown(shown.feed) && shown.feed.server === server) loadSoon(shown.feed)
+  })
+
+  // Events are not repeated, so a server that comes back is asked what was missed.
+  const ready = new Map<string, boolean>()
+  const reconnect = () => {
+    for (const info of Servers.List()) {
+      const up = info.state === "ready"
+      if (up && ready.get(info.key) === false) for (const feed of feeds.values()) if (feed.server === info.key) loadSoon(feed)
+      ready.set(info.key, up)
+    }
+  }
+  Servers.Changed.Connect(reconnect)
+  Server.Connected.Connect((up) => {
+    const current = Servers.Current()
+    if (up) for (const feed of feeds.values()) if (feed.server === current) loadSoon(feed)
+  })
+  Sessions.RoutedChanged.Connect(follow)
+  Tabs.Changed.Connect(follow)
+  ctx.FocusChanged.Connect((now) => {
+    focused = now
+  })
+
+  setInterval(() => {
+    const routed = routedFeed()
+    if (routed && routed.status() !== "ready" && !isShown(routed) && System.Now() - (lastLoad.get(routed) ?? 0) >= RETRY_MS) void load(routed)
+    if (!shown || !isShown(shown.feed)) return
+    const { feed } = shown
+    const busy = tab() === "agents" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0
+    if (System.Now() - (lastLoad.get(feed) ?? 0) >= (busy ? POLL_BUSY_MS : POLL_QUIET_MS) - 500) void load(feed)
+    // The times on screen move on. This also draws the panel again, which is how a hidden one is noticed.
+    changed.Fire()
+  }, TICK_MS)
+
+  reconnect()
+  task.defer(follow)
+}

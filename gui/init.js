@@ -1,0 +1,1194 @@
+var __create = Object.create;
+var __getProtoOf = Object.getPrototypeOf;
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+function __accessProp(key) {
+  return this[key];
+}
+var __toESMCache_node;
+var __toESMCache_esm;
+var __toESM = (mod, isNodeMode, target) => {
+  var canCache = mod != null && typeof mod === "object";
+  if (canCache) {
+    var cache = isNodeMode ? __toESMCache_node ??= new WeakMap : __toESMCache_esm ??= new WeakMap;
+    var cached = cache.get(mod);
+    if (cached)
+      return cached;
+  }
+  target = mod != null ? __create(__getProtoOf(mod)) : {};
+  const to = isNodeMode || !mod || !mod.__esModule || !__hasOwnProp.call(mod, "default") ? __defProp(target, "default", { value: mod, enumerable: true }) : target;
+  if (mod && typeof mod === "object" || typeof mod === "function") {
+    for (let key of __getOwnPropNames(mod))
+      if (!__hasOwnProp.call(to, key))
+        __defProp(to, key, {
+          get: __accessProp.bind(mod, key),
+          enumerable: true
+        });
+  }
+  if (canCache)
+    cache.set(mod, to);
+  return to;
+};
+var __toCommonJS = (from) => {
+  var entry = (__moduleCache ??= new WeakMap).get(from), desc;
+  if (entry)
+    return entry;
+  entry = __defProp({}, "__esModule", { value: true });
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (var key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(entry, key))
+        __defProp(entry, key, {
+          get: __accessProp.bind(from, key),
+          enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
+        });
+  }
+  __moduleCache.set(from, entry);
+  return entry;
+};
+var __moduleCache;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, {
+      get: all[name],
+      enumerable: true,
+      configurable: true
+    });
+};
+
+// src/gui/init.ts
+var exports_init = {};
+__export(exports_init, {
+  default: () => init_default
+});
+module.exports = __toCommonJS(exports_init);
+var import_plugin = __toESM(require("@opencode/plugin"), 1);
+var import_ui = __toESM(require("@opencode/ui"), 1);
+
+// src/tasks.ts
+var TASK_STATUSES = [
+  { id: "waiting_human", label: "Needs you", description: "Waiting for the human: an answer, an approval or something only they can do.", urgency: 0 },
+  { id: "blocked", label: "Blocked", description: "Cannot continue until something other than the human changes.", urgency: 0.1 },
+  { id: "in_review", label: "In review", description: "Work is done and a PR is waiting for review or merge.", urgency: 0.5 },
+  { id: "ready", label: "Ready", description: "Done and tested, but not merged, released or live yet.", urgency: 0.6 },
+  { id: "verifying", label: "Testing", description: "Written, and being tested or tried out.", urgency: 0.75 },
+  { id: "working", label: "Working", description: "An agent is working on it now.", urgency: 0.85 },
+  { id: "pending", label: "Pending", description: "Planned, but nobody has started it.", urgency: 0.95 },
+  { id: "paused", label: "On hold", description: "Put aside on purpose, to be picked up later.", urgency: 0.97 },
+  { id: "completed", label: "Completed", description: "Finished: the work is done and its PRs are merged. The task stays on the roadmap as a record.", urgency: 1 },
+  { id: "cancelled", label: "Cancelled", description: "Dropped or replaced: it will not be done. The task stays on the roadmap as a record; say why in the note.", urgency: 1 }
+];
+var TASK_STATUS_IDS = TASK_STATUSES.map((s) => s.id);
+var isClosed = (task2) => task2.status === "completed" || task2.status === "cancelled";
+var canArchive = (all, task2) => {
+  if (task2.archived || !isClosed(task2))
+    return false;
+  if (task2.parent && all.some((t) => t.id === task2.parent))
+    return false;
+  const open = (id) => all.some((t) => t.parent === id && (!isClosed(t) || open(t.id)));
+  return !open(task2.id);
+};
+var deletionScope = (all, entries, id) => {
+  const subtasks = [];
+  const walk = (parent) => {
+    for (const child of all.filter((t) => t.parent === parent)) {
+      subtasks.push(child);
+      walk(child.id);
+    }
+  };
+  walk(id);
+  const family = new Set([id, ...subtasks.map((t) => t.id)]);
+  return { subtasks, prs: entries.filter((e) => family.has(e.task)) };
+};
+
+// src/agents.ts
+var STUCK_MS = 10 * 60000;
+var RECENT_MS = 24 * 60 * 60000;
+var isActive = (agent) => agent.busy || agent.running > 0;
+function lastSeen(agent, now) {
+  if (agent.busy)
+    return "working now";
+  if (agent.running > 0)
+    return agent.running === 1 ? "running a command" : `running ${agent.running} commands`;
+  if (agent.lastActive === null)
+    return "activity unknown";
+  const s = Math.max(0, Math.round((now - agent.lastActive) / 1000));
+  const span = s < 5 ? "just now" : s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 172800 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
+  return span === "just now" ? span : `active ${span}`;
+}
+
+// src/sync.ts
+var countsOf = (snapshot) => ({
+  prs: snapshot.entries.length,
+  questions: snapshot.questions.filter((q) => q.status === "pending").length,
+  roadmap: snapshot.tasks.filter((t) => !t.archived).length,
+  agents: snapshot.agents.filter(isActive).length
+});
+var usageOf = (queue) => ({
+  capacity: queue.capacity,
+  used: queue.used,
+  freeMemoryMb: queue.freeMemoryMb,
+  memPercent: queue.memPercent,
+  cpuPercent: queue.cpuPercent
+});
+function mergeParts(base, parts) {
+  return {
+    states: parts.states ?? base.states,
+    entries: parts.entries ?? base.entries,
+    tasks: parts.tasks ?? base.tasks,
+    questions: parts.questions ?? base.questions,
+    agents: parts.agents ?? base.agents,
+    queue: {
+      ...parts.usage ?? usageOf(base.queue),
+      jobs: parts.jobs ?? base.queue.jobs,
+      recent: parts.recent ?? base.queue.recent
+    },
+    counts: parts.counts ?? base.counts,
+    account: parts.account ?? base.account
+  };
+}
+var ALWAYS = ["states", "questions", "jobs", "recent", "usage", "counts", "account"];
+var BY_TAB = {
+  prs: ["entries", "tasks"],
+  roadmap: ["tasks", "entries"],
+  agents: ["agents", "entries", "tasks"],
+  questions: []
+};
+var tabParts = (tab) => [...ALWAYS, ...BY_TAB[tab ?? "prs"] ?? BY_TAB.prs];
+
+// src/board.ts
+var emptySnapshot = {
+  states: [],
+  entries: [],
+  tasks: [],
+  questions: [],
+  agents: [],
+  queue: { capacity: 0, used: 0, freeMemoryMb: 0, memPercent: 0, cpuPercent: 0, jobs: [], recent: [] }
+};
+var keyOf = (item, index) => {
+  const value = item;
+  return String(value?.id ?? value?.url ?? value?.sessionID ?? index);
+};
+var same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+function shareStructure(previous, next) {
+  const out = { ...next };
+  for (const key of Object.keys(next)) {
+    const before = previous[key];
+    const after = next[key];
+    if (same(before, after)) {
+      out[key] = before;
+      continue;
+    }
+    if (!Array.isArray(before) || !Array.isArray(after))
+      continue;
+    const old = new Map(before.map((item, index) => [keyOf(item, index), item]));
+    const items = after.map((item, index) => {
+      const match = old.get(keyOf(item, index));
+      return match !== undefined && same(match, item) ? match : item;
+    });
+    out[key] = items.length === before.length && items.every((item, index) => item === before[index]) ? before : items;
+  }
+  return out;
+}
+
+// src/gui/feed.ts
+var outputOf = (reply) => reply.json && typeof reply.json === "object" && "output" in reply.json ? reply.json.output : reply.json;
+var errorOf = (reply) => {
+  const body = reply.json;
+  const said = body?.message ?? body?.error?.message ?? body?.data?.message;
+  return String(said || reply.error || reply.text || `The server answered ${reply.status}`).slice(0, 200);
+};
+function failureOf(reply) {
+  if (reply.status === 0)
+    return "offline";
+  const text = `${reply.text ?? ""} ${reply.error ?? ""}`;
+  if (/method_not_found|Unknown RPC method/i.test(text))
+    return "no-method";
+  if (reply.status === 404 || /rpc\.unavailable|RPC is unavailable/i.test(text))
+    return "missing";
+  return "error";
+}
+function createFeed(input) {
+  const now = input.now ?? Date.now;
+  let snapshot = emptySnapshot;
+  let status = "loading";
+  let error = "";
+  let loadedAt = 0;
+  const hashes = {};
+  let running;
+  let queued;
+  let whole = false;
+  const fail = (reply) => {
+    const kind = failureOf(reply);
+    const next = kind === "no-method" ? "error" : kind;
+    const text = errorOf(reply);
+    if (next === status && text === error)
+      return;
+    status = next;
+    error = text;
+    input.onChange();
+  };
+  const accept = (next) => {
+    const shared = shareStructure(snapshot, next);
+    const same = status === "ready" && Object.keys(shared).every((key) => shared[key] === snapshot[key]);
+    loadedAt = now();
+    status = "ready";
+    error = "";
+    snapshot = shared;
+    if (!same)
+      input.onChange();
+  };
+  const load = async (want) => {
+    if (!whole) {
+      const have = {};
+      for (const part of want)
+        if (hashes[part])
+          have[part] = hashes[part];
+      const reply = await input.call("sync", { have, want });
+      if (reply.ok) {
+        const changed = outputOf(reply)?.changed ?? {};
+        const parts = {};
+        for (const name of Object.keys(changed)) {
+          const piece = changed[name];
+          if (!piece)
+            continue;
+          parts[name] = piece.data;
+          hashes[name] = piece.hash;
+        }
+        return accept(mergeParts(snapshot, parts));
+      }
+      if (failureOf(reply) !== "no-method")
+        return fail(reply);
+      whole = true;
+    }
+    const reply = await input.call("list", {});
+    if (!reply.ok)
+      return fail(reply);
+    accept(outputOf(reply));
+  };
+  const refresh = (parts) => {
+    if (running) {
+      queued = new Set([...queued ?? [], ...parts]);
+      return running;
+    }
+    running = (async () => {
+      let want = parts;
+      while (want) {
+        try {
+          await load(want);
+        } catch (reason) {
+          fail({ ok: false, status: -1, text: reason instanceof Error ? reason.message : String(reason) });
+        }
+        want = queued ? [...queued] : undefined;
+        queued = undefined;
+      }
+    })().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+  return {
+    server: input.server,
+    directory: input.directory,
+    status: () => status,
+    error: () => error,
+    snapshot: () => snapshot,
+    has: (part) => whole ? loadedAt > 0 : hashes[part] !== undefined,
+    loadedAt: () => loadedAt,
+    refresh,
+    async run(method, args, timeoutSec) {
+      const reply = await input.call(method, args, timeoutSec);
+      if (!reply.ok)
+        throw new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply));
+    }
+  };
+}
+
+// src/gui/format.ts
+function age(at, now) {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return s < 60 ? "now" : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var ago = (at, now) => {
+  const text = age(at, now);
+  return text === "now" ? "just now" : `${text} ago`;
+};
+var count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+var dots = (...parts) => parts.filter(Boolean).join(" · ");
+var stateVariant = (urgency) => urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : "neutral";
+var TASK_VARIANT = {
+  blocked: "danger",
+  in_review: "accent",
+  working: "success",
+  pending: "neutral",
+  completed: "subtle"
+};
+var taskVariant = (status) => TASK_VARIANT[status] ?? "neutral";
+function outcome(row) {
+  if (row.overBudget)
+    return { ok: false, text: "Over memory budget" };
+  if (row.timedOut)
+    return { ok: false, text: "Timed out" };
+  if (row.cancelled)
+    return { ok: false, text: "Cancelled" };
+  if (row.exitCode === 0)
+    return { ok: true, text: "Done" };
+  return { ok: false, text: row.exitCode === null ? "Failed" : `Failed (exit ${row.exitCode})` };
+}
+
+// src/gui/notify.ts
+function createQuestionWatch(startedAt) {
+  const seen = new Set;
+  const loaded = new Set;
+  return {
+    take(server, directory, questions) {
+      const project = `${server}\x00${directory}`;
+      const known = loaded.has(project);
+      loaded.add(project);
+      const fresh = [];
+      for (const question of questions) {
+        const key = `${server}\x00${question.id}`;
+        if (seen.has(key))
+          continue;
+        seen.add(key);
+        if (question.status === "pending" && (known || question.askedAt >= startedAt))
+          fresh.push(question);
+      }
+      return fresh.sort((a, b) => a.askedAt - b.askedAt);
+    }
+  };
+}
+function howToTell(window) {
+  if (!window.focused)
+    return "system";
+  return window.showingQuestions ? "nothing" : "toast";
+}
+var KEEP = 100;
+var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
+var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
+
+// src/roadmap.ts
+var taskUrgency = (task2) => TASK_STATUSES.find((s) => s.id === task2.status)?.urgency ?? 1;
+var ROOT_ORDER = ["waiting_human", "working", "verifying", "blocked", "ready", "pending", "in_review", "paused", "completed", "cancelled"];
+var rootRank = (task2) => ROOT_ORDER.indexOf(task2.status);
+var buildRoadmap = (everything) => [
+  ...buildSection(everything.filter((t) => !t.archived), false),
+  ...buildSection(everything.filter((t) => t.archived), true)
+];
+var buildSection = (all, archived) => {
+  const known = new Set(all.map((t) => t.id));
+  const order = (a, b) => taskUrgency(a) - taskUrgency(b) || a.createdAt - b.createdAt;
+  const rootOrder = (a, b) => rootRank(a) - rootRank(b) || a.createdAt - b.createdAt;
+  const rows = [];
+  const walk = (parent, trail) => {
+    const kids = all.filter((t) => parent === null ? !t.parent || !known.has(t.parent) : t.parent === parent).toSorted(parent === null ? rootOrder : order);
+    kids.forEach((task2, index) => {
+      const last = index === kids.length - 1;
+      const prefix = trail.length === 0 ? "" : trail.slice(1).map((more) => more ? "│  " : "   ").join("") + (last ? "└─ " : "├─ ");
+      rows.push({ task: task2, depth: trail.length, prefix, archived });
+      walk(task2.id, [...trail, !last]);
+    });
+  };
+  walk(null, []);
+  return rows;
+};
+
+// src/view/answer.ts
+function formatAnswer(labels, text = "") {
+  const own = text.trim();
+  const picked = labels.length > 1 ? labels.map((label) => `- ${label}`).join(`
+`) : labels[0] ?? "";
+  return [picked, own].filter(Boolean).join(`
+
+`);
+}
+
+// src/gui/view.ts
+var TABS = [
+  { id: "questions", label: "Questions" },
+  { id: "roadmap", label: "Roadmap" },
+  { id: "prs", label: "PRs" },
+  { id: "agents", label: "Agents" },
+  { id: "queue", label: "Queue" }
+];
+var NEEDS = {
+  questions: ["questions"],
+  roadmap: ["tasks"],
+  prs: ["entries", "states"],
+  agents: ["agents", "states"],
+  queue: ["jobs", "recent", "usage"]
+};
+var openQuestions = (snapshot) => snapshot.questions.filter((q) => q.status === "pending").sort((a, b) => a.askedAt - b.askedAt);
+var currentQuestion = (snapshot, chosen) => {
+  const open = openQuestions(snapshot);
+  return open.find((q) => q.id === chosen) ?? open[0];
+};
+function pickedOptions(question, picked, typed) {
+  if (picked)
+    return picked.filter((index) => question.options[index]);
+  if (typed.trim())
+    return [];
+  const recommended = question.options.flatMap((option, index) => option.recommended ? [index] : []);
+  return question.multiple ? recommended : recommended.slice(0, 1);
+}
+function togglePick(question, picked, typed, index) {
+  const now = pickedOptions(question, picked, typed);
+  if (now.includes(index))
+    return question.multiple || typed.trim() ? now.filter((item) => item !== index) : now;
+  return question.multiple ? [...now, index].sort((a, b) => a - b) : [index];
+}
+var answerOf = (question, picked, typed) => formatAnswer(pickedOptions(question, picked, typed).map((index) => question.options[index].label), typed) || undefined;
+function drawPanel(ui, view, props, feed, state, act) {
+  const { now } = state;
+  const snapshot = feed.snapshot();
+  const narrow = props.width < 420;
+  const on = (run) => view.Handler(() => run());
+  const text = (content, more) => ui.text(content, more.noWrap ? more : { wrap: true, ...more });
+  const muted = (content, more = {}) => text(content, { size: 12, lineHeight: 17, color: "text-muted", ...more });
+  const title = (content, more = {}) => text(content, { size: 13, lineHeight: 18, weight: "medium", color: "text-strong", ...more });
+  const heading = (text) => ui.text(text, { size: 12, weight: "medium", color: "text-muted", role: "heading" });
+  const grown = { grow: 1, shrink: true, minW: 0 };
+  const line = { ...grown, truncate: true, noWrap: true };
+  const card = (key, children, more = {}) => ui.frame({ key, direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8, ...more }, children);
+  const pressable = (label, run, menu = false) => ({
+    role: "button",
+    label,
+    focusable: true,
+    hover: "surface-hover",
+    press: "surface-press",
+    menuTrigger: menu || undefined,
+    onPress: on(run)
+  });
+  const message = (icon, head, body, action) => ui.col({ w: "full", grow: 1, center: true, gap: 8, px: 24, py: 48 }, [
+    ui.icon(icon, { size: 24, color: "icon-weak" }),
+    text(head, { size: 14, weight: "medium", color: "text-strong", textAlign: "center" }),
+    body ? muted(body, { textAlign: "center", maxW: 320 }) : null,
+    action
+  ]);
+  const retry = () => ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.retry) });
+  const mark = (square, on) => ui.box({ w: 16, h: 16, mt: 1, center: true, radius: square ? 4 : 8, border: on ? "accent" : "border-strong", fill: on ? "accent" : undefined }, [
+    on ? square ? ui.icon("check-small", { size: 14, color: "icon-on-accent" }) : ui.box({ w: 6, h: 6, radius: 3, fill: "icon-on-accent" }) : null
+  ]);
+  const option = (question, index, chosen, disabled) => {
+    const item = question.options[index];
+    return ui.row({
+      key: `option:${question.id}:${index}`,
+      w: "full",
+      gap: 10,
+      px: 10,
+      py: 8,
+      radius: 6,
+      align: "start",
+      border: chosen ? "accent" : "border-weak",
+      disabled,
+      ...pressable(item.label, () => act.pick(question, index)),
+      role: question.multiple ? "checkbox" : "radio",
+      selected: chosen
+    }, [
+      mark(!!question.multiple, chosen),
+      ui.col({ ...grown, gap: 2 }, [
+        ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+          title(item.label, { shrink: true, minW: 0 }),
+          item.recommended ? ui.badge({ text: "Recommended", variant: "accent" }) : null
+        ]),
+        item.description ? muted(item.description) : null
+      ])
+    ]);
+  };
+  const thread = (question) => ui.col({ key: `thread:${question.id}`, w: "full", gap: 8 }, [
+    ...question.thread.map((entry, index) => ui.col({ key: `message:${index}`, w: "full", gap: 2 }, [
+      heading(entry.role === "user" ? "You" : question.agent ?? "The agent"),
+      entry.role === "user" ? text(entry.text, { size: 13, lineHeight: 20, selectable: true }) : ui.markdown({ source: entry.text, size: "normal" })
+    ])),
+    question.thinking ? ui.row({ gap: 8, align: "center" }, [ui.loader({ size: 14 }), muted(`${question.agent ?? "The agent"} is writing a reply`)]) : null
+  ]);
+  const openCard = (question) => {
+    const sending = state.sending === question.id;
+    const chosen = pickedOptions(question, state.picked, state.answer.Text());
+    const asking = state.asking || question.thread.length > 0 || question.thinking;
+    return card(`question:${question.id}`, [
+      ui.row({ w: "full", gap: 8, align: "center" }, [
+        ui.row({
+          key: `asker:${question.id}`,
+          gap: 6,
+          px: 6,
+          py: 3,
+          ml: -6,
+          radius: 6,
+          align: "center",
+          shrink: true,
+          minW: 0,
+          ...pressable(`Go to ${question.agent ?? "the agent"}'s session`, () => act.session(question.sessionID, "This question")),
+          help: "Go to session"
+        }, [ui.icon("speech-bubble", { size: 14, color: "icon-weak" }), ui.text(question.agent ?? "Agent", { size: 13, weight: "medium", truncate: true, noWrap: true })]),
+        ui.spacer({ grow: 1 }),
+        muted(ago(question.askedAt, now), { color: "text-faint" })
+      ]),
+      text(question.question, { w: "full", size: 15, lineHeight: 21, weight: "semibold", color: "text-strong", selectable: true, role: "heading" }),
+      question.context.trim() ? ui.markdown({ source: question.context, size: "normal" }) : null,
+      question.options.length ? ui.col({ w: "full", gap: 6, role: "group", label: question.multiple ? "Pick any number" : "Pick one" }, [
+        question.multiple ? muted("Pick any number") : null,
+        ...question.options.map((_, index) => option(question, index, chosen.includes(index), sending))
+      ]) : null,
+      ui.field({
+        key: `answer:${question.id}`,
+        w: "full",
+        editor: state.answer,
+        multiline: true,
+        maxH: 160,
+        placeholder: question.options.length ? "Add your own words" : "Write an answer",
+        label: "Your own words",
+        readOnly: sending,
+        onSubmit: on(() => act.answer(question))
+      }),
+      ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+        ui.button({
+          key: `send:${question.id}`,
+          text: "Send answer",
+          variant: "primary",
+          size: "normal",
+          loading: sending,
+          disabled: answerOf(question, state.picked, state.answer.Text()) === undefined,
+          onPress: on(() => act.answer(question))
+        }),
+        asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost", disabled: sending, onPress: on(act.toggleAsking) }),
+        ui.spacer({ grow: 1 }),
+        ui.button({ key: `dismiss:${question.id}`, text: "Dismiss", variant: "ghost-muted", disabled: sending, onPress: on(() => act.dismiss(question)) })
+      ]),
+      asking ? ui.col({ key: `side:${question.id}`, w: "full", gap: 10 }, [
+        ui.divider(),
+        thread(question),
+        ui.row({ w: "full", gap: 8, align: "end" }, [
+          ui.field({
+            key: `side-field:${question.id}`,
+            ...grown,
+            editor: state.side,
+            placeholder: "Ask about this question",
+            label: "Side question",
+            readOnly: question.thinking,
+            onSubmit: on(() => act.ask(question))
+          }),
+          ui.button({
+            key: `ask:${question.id}`,
+            text: "Ask",
+            variant: "neutral",
+            size: "normal",
+            disabled: question.thinking || !state.side.Text().trim(),
+            onPress: on(() => act.ask(question))
+          })
+        ])
+      ]) : null
+    ], { pad: narrow ? 12 : 16, gap: 12 });
+  };
+  const questions = () => {
+    const open = openQuestions(snapshot);
+    if (open.length === 0)
+      return [message("circle-check", "No open questions", "Questions from your agents appear here.")];
+    const current = currentQuestion(snapshot, state.openQuestion);
+    return open.map((question) => question === current ? openCard(question) : card(`question:${question.id}`, [
+      ui.row({ w: "full", gap: 8, px: 12, py: 10, radius: 8, align: "center", ...pressable(question.question, () => act.open(question)) }, [
+        ui.col({ ...grown, gap: 2 }, [title(question.question, { maxLines: 2 }), muted(dots(question.agent, ago(question.askedAt, now)))]),
+        ui.icon("chevron-down", { size: 16, color: "icon-weak" })
+      ])
+    ]));
+  };
+  const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
+  const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
+  const taskRow = (task2, depth, archived) => {
+    const key = `task:${task2.id}`;
+    const prs = prsOf(task2.id).map((entry) => entry.pr ? `#${entry.pr}` : "PR");
+    return ui.row({ key, w: "full", gap: 8, py: 7, pr: 8, pl: 8 + Math.min(depth, narrow ? 4 : 8) * 14, radius: 6, align: "start", ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, [
+      ui.col({ ...grown, gap: 2 }, [
+        title(task2.title, { maxLines: 2, weight: depth === 0 ? "medium" : "regular", color: archived || task2.status === "completed" ? "text-muted" : "text-strong" }),
+        archived ? null : muted(dots(task2.agent, prs.join(" "), task2.note) || "No note", { maxLines: 2, color: "text-faint" })
+      ]),
+      ui.badge({ text: statusOf(task2), variant: taskVariant(task2.status) })
+    ]);
+  };
+  const roadmap = () => {
+    const all = buildRoadmap(snapshot.tasks);
+    const active = all.filter((row) => !row.archived);
+    const archived = all.filter((row) => row.archived);
+    if (all.length === 0)
+      return message("checklist", "No tasks", "Tasks appear here when your agents plan their work.");
+    const rows = [...active, ...state.showArchived ? archived : []];
+    const divider = archived.length ? active.length : -1;
+    return ui.virtualList({
+      key: "roadmap",
+      w: "full",
+      h: "full",
+      grow: 1,
+      minH: 0,
+      px: 8,
+      py: 8,
+      count: rows.length + (divider < 0 ? 0 : 1),
+      estimatedRowHeight: 48,
+      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}`,
+      rowKey: (index) => index === divider ? "archived" : `task:${rows[index > divider && divider >= 0 ? index - 1 : index].task.id}`,
+      renderRow: (index) => {
+        if (index === divider)
+          return ui.row({ key: "archived", w: "full", gap: 6, px: 8, py: 8, mt: 8, radius: 6, align: "center", ...pressable("Archived tasks", act.toggleArchived) }, [
+            ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 16, color: "icon-weak" }),
+            heading(`Archived (${archived.length})`)
+          ]);
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
+        return taskRow(row.task, row.depth, row.archived);
+      }
+    });
+  };
+  const stateOf = (id) => snapshot.states.find((item) => item.id === id);
+  const prRow = (entry) => {
+    const key = `pr:${entry.url}`;
+    return ui.row({ key, w: "full", gap: 8, px: 12, py: 8, radius: 6, align: "start", ...pressable(entry.title, () => act.prMenu(entry, key), true) }, [
+      ui.col({ ...grown, gap: 2 }, [
+        title(entry.title, { maxLines: 2 }),
+        muted(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now)), { color: "text-faint" }),
+        entry.note ? muted(entry.note, { maxLines: 3 }) : null
+      ]),
+      ui.iconButton({ key: `browser:${entry.url}`, icon: "arrow-up-right", size: "small", label: "Open PR in browser", help: "Open PR in browser", onPress: on(() => act.browser(entry.url)) })
+    ]);
+  };
+  const prs = () => {
+    if (snapshot.entries.length === 0)
+      return [message("branch", "No open PRs", "Pull requests your agents open appear here.")];
+    return snapshot.states.slice().sort((a, b) => a.urgency - b.urgency).map((group) => ({ group, entries: snapshot.entries.filter((entry) => entry.state === group.id) })).filter(({ entries }) => entries.length > 0).map(({ group, entries }) => ui.col({ key: `state:${group.id}`, w: "full", gap: 6 }, [
+      ui.row({ gap: 8, align: "center", px: 4 }, [ui.badge({ text: group.label, variant: stateVariant(group.urgency) }), muted(String(entries.length), { color: "text-faint" })]),
+      card(`prs:${group.id}`, entries.map(prRow), { py: 4 })
+    ]));
+  };
+  const agents = () => {
+    if (snapshot.agents.length === 0)
+      return [message("brain", "No agents", "Agents that worked in the last day or have open work appear here.")];
+    return snapshot.agents.map((agent) => card(`agent:${agent.sessionID}`, [
+      ui.row({ w: "full", gap: 8, px: 12, py: 8, radius: 6, align: "center", ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) }, [
+        title(agent.name, { weight: "semibold" }),
+        muted(lastSeen(agent, now), { ...line, color: isActive(agent) ? "status-success" : "text-faint" }),
+        ui.icon("chevron-right", { size: 16, color: "icon-weak" })
+      ]),
+      ...agent.tasks.map((item) => {
+        const key = `agent:${agent.sessionID}:task:${item.id}`;
+        const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
+        return ui.row({ key, w: "full", gap: 8, px: 12, py: 6, radius: 6, align: "center", ...pressable(item.title, () => task2 ? act.taskMenu(task2, key) : act.session(agent.sessionID, agent.name), !!task2) }, [ui.icon("checklist", { size: 14, color: "icon-weak" }), ui.text(item.title, { size: 13, ...line }), ui.badge({ text: statusOf(item), variant: taskVariant(item.status) })]);
+      }),
+      ...agent.prs.map((item) => {
+        const key = `agent:${agent.sessionID}:pr:${item.url}`;
+        const entry = snapshot.entries.find((candidate) => candidate.url === item.url);
+        const group = stateOf(item.state);
+        return ui.row({ key, w: "full", gap: 8, px: 12, py: 6, radius: 6, align: "center", ...pressable(item.title, () => entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name), !!entry) }, [
+          ui.icon("branch", { size: 14, color: "icon-weak" }),
+          ui.text(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { size: 13, ...line }),
+          ui.badge({ text: group?.label ?? item.state, variant: stateVariant(group?.urgency ?? 1) })
+        ]);
+      })
+    ], { py: 4 }));
+  };
+  const queue = () => {
+    const { jobs, recent, cpuPercent, memPercent, used, capacity } = snapshot.queue;
+    const running = jobs.filter((job) => job.state === "running");
+    const waiting = jobs.filter((job) => job.state !== "running");
+    const row = (key, icon, label, meta, sessionID) => ui.row({ key, w: "full", gap: 10, px: 12, py: 7, radius: 6, align: "center", ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, [
+      icon,
+      ui.col({ ...grown, gap: 1 }, [title(label, { weight: "regular", maxLines: 2 }), muted(meta, { color: "text-faint", maxLines: 2 })])
+    ]);
+    const section = (name, rows) => rows.length ? ui.col({ key: `queue:${name}`, w: "full", gap: 6 }, [ui.row({ px: 4 }, [heading(name)]), card(`queue-card:${name}`, rows, { py: 4 })]) : null;
+    const meter = (name, percent) => ui.col({ ...grown, gap: 4 }, [
+      ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { tabular: true })]),
+      ui.progressBar({ value: percent, max: 100, height: 4, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "accent", label: name })
+    ]);
+    return [
+      card("load", [ui.row({ w: "full", gap: 16 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]), muted(`${used} of ${capacity} slots in use`)], { pad: 12, gap: 8 }),
+      jobs.length || recent.length ? null : message("console", "No commands", "Commands your agents queue appear here."),
+      section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
+      section("Waiting", waiting.map((job) => row(`job:${job.id}`, ui.icon("clock", { size: 16, color: "icon-weak" }), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
+      section("Finished", recent.map((job) => {
+        const result = outcome(job);
+        return row(`job:${job.id}`, ui.icon(result.ok ? "circle-check" : "circle-x", { size: 16, tone: result.ok ? "success" : "danger" }), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID);
+      }))
+    ];
+  };
+  const counts = snapshot.counts ?? countsOf(snapshot);
+  const numbers = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length };
+  const tabs = ui.box({ w: "full", scrollX: true, px: narrow ? 4 : 8 }, [
+    ui.tabs({
+      key: "tabs",
+      value: state.tab,
+      variant: "underline",
+      size: narrow ? "small" : "normal",
+      items: TABS.map((item) => ({ id: item.id, label: item.label, badge: numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : undefined })),
+      onChange: view.Handler((event) => act.tab(event.value ?? "questions"))
+    })
+  ]);
+  const root = (children) => ui.col({ key: "the-board", w: "full", h: "full", minH: 0, fill: "bg-base" }, children);
+  const status = feed.status();
+  if (feed.loadedAt() === 0) {
+    if (status === "missing")
+      return root([message("extensions", "The board is not on this server", "Add opencode-the-board to the plugins of this server's opencode.jsonc to see its board here.", retry())]);
+    if (status === "offline")
+      return root([message("circle-exclamation", "Disconnected", "The server does not answer. The board loads when it is back.", retry())]);
+    if (status === "error")
+      return root([message("circle-exclamation", "The board did not load", feed.error(), retry())]);
+    return root([ui.col({ w: "full", grow: 1, center: true, gap: 10 }, [ui.loader({ size: 20 }), muted("Loading the board")])]);
+  }
+  const banner = status === "ready" ? null : ui.row({ key: "stale", w: "full", gap: 8, px: 12, py: 8, align: "center", fill: "status-warning-bg", role: "status" }, [
+    ui.icon("warning", { size: 16, tone: "warning" }),
+    text(`${status === "offline" ? "Disconnected." : status === "missing" ? "The board plugin stopped." : "The board did not load."} This is the board from ${ago(feed.loadedAt(), now)}.`, { size: 12, ...grown }),
+    retry()
+  ]);
+  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 20 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [roadmap()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, pad: narrow ? 8 : 12, gap: 12 }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  return root([tabs, ui.divider(), banner, body]);
+}
+
+// src/gui/app.ts
+var PANEL = "board";
+var EVENT = "rpc.the-board.updated";
+var WATCHED = ["questions", "counts"];
+var TICK_MS = 5000;
+var POLL_BUSY_MS = 5000;
+var POLL_QUIET_MS = 14000;
+var RETRY_MS = 15000;
+var SHOWN_WAIT_SEC = 0.3;
+var WATCHED_WAIT_SEC = 2;
+var SIDE_QUESTION_SEC = 300;
+var reason = (error) => error instanceof Error ? error.message : String(error);
+function setup(ctx, ui) {
+  const Server = ctx.GetService("Server");
+  const Servers = ctx.GetService("Servers");
+  const Sessions = ctx.GetService("Sessions");
+  const Tabs = ctx.GetService("Tabs");
+  const Layout = ctx.GetService("Layout");
+  const Dialog = ctx.GetService("Dialog");
+  const Menu = ctx.GetService("Menu");
+  const Toast = ctx.GetService("Toast");
+  const Notifications = ctx.GetService("Notifications");
+  const System = ctx.GetService("System");
+  const Store = ctx.GetService("Store");
+  const changed = ctx.CreateSignal();
+  const answer = ctx.CreateEditor();
+  const side = ctx.CreateEditor();
+  const savedTab = Store.Value("tab", "questions");
+  const told = Store.Value("told", []);
+  const watch = createQuestionWatch(System.Now());
+  const tab = () => TABS.some((item) => item.id === savedTab.Get()) ? savedTab.Get() : "questions";
+  let focused = true;
+  let openQuestion;
+  let held;
+  let picked;
+  let asking = false;
+  let sending;
+  let showArchived = false;
+  const drafts = new Map;
+  const feeds = new Map;
+  const lastLoad = new Map;
+  const waiting = new Set;
+  let shown;
+  let asked = "";
+  const isShown = (feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5;
+  const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED;
+  const feedFor = (server, directory) => {
+    const key = `${server}\x00${directory}`;
+    const known = feeds.get(key);
+    if (known)
+      return known;
+    const feed = createFeed({
+      server,
+      directory,
+      now: () => System.Now(),
+      call: (method, input, timeout) => Server.RpcAsync("the-board", method, input, { server, directory, ...timeout ? { timeout } : {} }),
+      onChange: () => {
+        if (feed.status() === "ready" && feed.has("questions"))
+          for (const question of watch.take(server, directory, feed.snapshot().questions))
+            tell(feed, question);
+        if (shown?.feed === feed)
+          hold();
+        changed.Fire();
+      }
+    });
+    feeds.set(key, feed);
+    return feed;
+  };
+  const load = (feed) => {
+    lastLoad.set(feed, System.Now());
+    return feed.refresh(partsFor(feed));
+  };
+  const loadSoon = (feed) => {
+    if (waiting.has(feed))
+      return;
+    waiting.add(feed);
+    task.delay(isShown(feed) ? SHOWN_WAIT_SEC : WATCHED_WAIT_SEC, () => {
+      waiting.delete(feed);
+      load(feed);
+    });
+  };
+  const routedFeed = () => {
+    const session = Sessions.Routed();
+    return session ? feedFor(session.serverId, session.directory) : undefined;
+  };
+  const follow = () => {
+    const sessions = [Sessions.Routed(), ...Sessions.Open()];
+    for (const session of sessions) {
+      if (!session?.directory)
+        continue;
+      const feed = feedFor(session.serverId, session.directory);
+      if (feed.loadedAt() === 0 && !lastLoad.has(feed))
+        load(feed);
+    }
+    titlebar.Refresh();
+  };
+  const looking = (id) => focused && tab() === "questions" && !!shown && isShown(shown.feed) && openQuestions(shown.feed.snapshot()).some((question) => question.id === id);
+  const reveal = (feed, question) => {
+    choose(question.id);
+    savedTab.Set("questions");
+    Tabs.Open({ server: feed.server, sessionId: question.sessionID });
+    Layout.OpenPanel(PANEL, { sessionId: question.sessionID });
+    changed.Fire();
+  };
+  const tell = (feed, question) => {
+    task.delay(focused ? 1 : 2.5, () => {
+      if (!openQuestions(feed.snapshot()).some((open) => open.id === question.id))
+        return;
+      const key = `${feed.server}:${question.id}`;
+      const claims = claim(told.Get(), key);
+      if (!claims)
+        return;
+      told.Set(claims);
+      const how = howToTell({ focused, showingQuestions: looking(question.id) });
+      if (how === "nothing")
+        return;
+      if (how === "toast")
+        Toast.Show({
+          title: questionTitle(question),
+          description: question.question,
+          icon: "speech-bubble",
+          duration: 10,
+          actions: [{ label: "Open question", run: () => reveal(feed, question) }]
+        });
+      Notifications.Notify({
+        id: `question:${key}`,
+        title: questionTitle(question),
+        body: question.question,
+        server: feed.server,
+        sessionId: question.sessionID,
+        sound: true,
+        onClick: () => reveal(feed, question)
+      });
+    });
+  };
+  const heldBy = (feed) => {
+    const current = currentQuestion(feed.snapshot(), openQuestion);
+    return current && `${feed.server}:${current.id}`;
+  };
+  const hold = () => {
+    const next = shown && heldBy(shown.feed);
+    if (next === held)
+      return;
+    if (held)
+      drafts.set(held, { answer: answer.Text(), side: side.Text(), picked });
+    held = next;
+    const draft = next === undefined ? undefined : drafts.get(next);
+    picked = draft?.picked;
+    asking = !!draft?.side;
+    answer.SetText(draft?.answer ?? "");
+    side.SetText(draft?.side ?? "");
+  };
+  const choose = (id) => {
+    openQuestion = id;
+    hold();
+  };
+  const settle = (feed, id) => {
+    const key = `${feed.server}:${id}`;
+    drafts.delete(key);
+    if (openQuestion === id)
+      openQuestion = undefined;
+    if (held !== key)
+      return;
+    picked = undefined;
+    asking = false;
+    answer.SetText("");
+    side.SetText("");
+  };
+  const send = async (feed, question, method, input, done) => {
+    if (sending)
+      return;
+    sending = question.id;
+    changed.Fire();
+    try {
+      await feed.run(method, input);
+      settle(feed, question.id);
+      Toast.Success(done);
+    } catch (error) {
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason(error));
+    } finally {
+      await load(feed);
+      sending = undefined;
+      changed.Fire();
+    }
+  };
+  const act = async (feed, method, input, done, failed) => {
+    try {
+      await feed.run(method, input);
+      Toast.Success(done);
+    } catch (error) {
+      Toast.Error(failed, reason(error));
+    }
+    await load(feed);
+  };
+  const openSession = (feed, sessionID, what) => {
+    if (!sessionID)
+      return void Toast.Info(`${what} has no session`);
+    if (!Tabs.Open({ server: feed.server, sessionId: sessionID }))
+      Toast.Error("Could not open the session");
+  };
+  const openUrl = (url) => {
+    if (/^https?:\/\//.test(url))
+      System.OpenExternal(url);
+  };
+  const deleteTask = async (feed, item) => {
+    const { subtasks, prs } = deletionScope(feed.snapshot().tasks, feed.snapshot().entries, item.id);
+    const also = [subtasks.length ? count(subtasks.length, "subtask") : "", prs.length ? `${count(prs.length, "PR")} on the board` : ""].filter(Boolean).join(" and ");
+    const sure = await Dialog.ConfirmAsync({
+      title: `Delete "${item.title}"?`,
+      body: also ? `This also removes ${also}.${prs.length ? " The PRs stay open on their host." : ""}` : "This removes the task from the roadmap.",
+      confirmLabel: "Delete task",
+      destructive: true
+    });
+    if (sure)
+      await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
+  };
+  const taskMenu = async (feed, item, anchorKey) => {
+    const { tasks, entries } = feed.snapshot();
+    const prs = entries.filter((entry) => entry.task === item.id);
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
+        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Open PR #${entry.pr}` : "Open PR", icon: "arrow-up-right" })),
+        { id: "copy", title: "Copy title", icon: "copy" },
+        { kind: "separator" },
+        ...canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" }] : [],
+        { id: "delete", title: "Delete task", icon: "trash", danger: true }
+      ]
+    });
+    if (choice === "session")
+      openSession(feed, item.sessionID, "This task");
+    else if (choice === "copy")
+      System.CopyText(item.title);
+    else if (choice === "archive")
+      await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task");
+    else if (choice === "delete")
+      await deleteTask(feed, item);
+    else if (choice?.startsWith("pr:"))
+      openUrl(prs[Number(choice.slice(3))]?.url ?? "");
+  };
+  const prMenu = async (feed, entry, anchorKey) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey,
+      align: "end",
+      minWidth: 200,
+      items: [
+        { id: "browser", title: "Open PR in browser", icon: "arrow-up-right" },
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!entry.sessionID },
+        { id: "copy", title: "Copy link", icon: "copy" }
+      ]
+    });
+    if (choice === "browser")
+      openUrl(entry.url);
+    else if (choice === "session")
+      openSession(feed, entry.sessionID, "This PR");
+    else if (choice === "copy")
+      System.CopyText(entry.url);
+  };
+  const actionsFor = (feed) => ({
+    tab(next) {
+      savedTab.Set(next);
+      changed.Fire();
+      load(feed);
+    },
+    open(question) {
+      choose(question.id);
+      changed.Fire();
+    },
+    pick(question, index) {
+      picked = togglePick(question, picked, answer.Text(), index);
+      changed.Fire();
+    },
+    toggleAsking() {
+      asking = true;
+      changed.Fire();
+      side.Focus();
+    },
+    answer(question) {
+      const text = answerOf(question, picked, answer.Text());
+      if (text !== undefined)
+        send(feed, question, "answer", { id: question.id, answer: text }, "Answer sent");
+    },
+    async ask(question) {
+      const text = side.Text().trim();
+      if (!text || question.thinking)
+        return;
+      side.SetText("");
+      try {
+        await feed.run("btw", { id: question.id, text }, SIDE_QUESTION_SEC);
+      } catch (error) {
+        await load(feed);
+        if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
+          Toast.Error("Could not ask the agent", reason(error));
+      }
+      await load(feed);
+    },
+    async dismiss(question) {
+      const sure = await Dialog.ConfirmAsync({
+        title: "Dismiss this question?",
+        body: `${question.agent ?? "The agent"} is told to decide without you.`,
+        confirmLabel: "Dismiss"
+      });
+      if (sure)
+        await send(feed, question, "dismiss", { id: question.id }, "Question dismissed");
+    },
+    session: (sessionID, what) => openSession(feed, sessionID, what),
+    browser: openUrl,
+    taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
+    prMenu: (entry, anchorKey) => void prMenu(feed, entry, anchorKey),
+    toggleArchived() {
+      showArchived = !showArchived;
+      changed.Fire();
+    },
+    retry: () => void load(feed)
+  });
+  ctx.AddPanel({
+    id: PANEL,
+    title: "Board",
+    description: "Questions, roadmap, PRs, agents and queue",
+    icon: "checklist",
+    tabTitle: (sessionId) => {
+      const session = Sessions.Get(sessionId);
+      const open = session ? openQuestions(feedFor(session.serverId, session.directory).snapshot()).length : 0;
+      return open ? `Board (${open})` : "Board";
+    },
+    mobile: { title: "Board", order: 50, kind: "menu", icon: "checklist" },
+    render: (view, props) => {
+      const session = Sessions.Get(props.sessionId);
+      const feed = feedFor(session?.serverId ?? Servers.Current() ?? "local", session?.directory ?? props.directory);
+      shown = { feed, at: System.Now() };
+      const want = `${feed.server}\x00${feed.directory}\x00${tab()}`;
+      if (asked !== want) {
+        asked = want;
+        task.defer(() => void load(feed));
+      }
+      const mine = heldBy(feed) === held;
+      if (!mine)
+        task.defer(() => {
+          hold();
+          changed.Fire();
+        });
+      const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
+      return view.Memo("board", version, () => {
+        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, answer, side };
+        return drawPanel(ui, view, props, feed, state, actionsFor(feed));
+      });
+    }
+  });
+  ctx.AddCommand({
+    id: "open",
+    title: "Toggle board",
+    description: "Questions, roadmap, PRs, agents and queue",
+    keywords: "questions roadmap tasks pull requests agents queue",
+    group: "Board",
+    slash: { name: "board" },
+    requiresSession: true,
+    run: () => Layout.TogglePanel(PANEL)
+  });
+  ctx.AddCommand({
+    id: "questions",
+    title: "Answer oldest question",
+    group: "Board",
+    requiresSession: true,
+    run: () => {
+      const feed = routedFeed();
+      const oldest = feed && openQuestions(feed.snapshot())[0];
+      if (!oldest)
+        return void Toast.Info("No open questions");
+      choose(oldest.id);
+      savedTab.Set("questions");
+      Layout.OpenPanel(PANEL);
+      changed.Fire();
+    }
+  });
+  const titlebar = ctx.AddTitlebarItem({
+    id: "board",
+    alwaysInTitlebar: true,
+    show: () => {
+      const feed = routedFeed();
+      if (!feed || feed.status() === "missing")
+        return null;
+      const open = openQuestions(feed.snapshot()).length;
+      return {
+        icon: "checklist",
+        label: open ? `Board ${open}` : "Board",
+        title: open ? `Board, ${count(open, "open question")}` : "Board",
+        pressed: Layout.PanelState(PANEL) === "visible"
+      };
+    },
+    run: () => {
+      const feed = routedFeed();
+      if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible")
+        savedTab.Set("questions");
+      Layout.TogglePanel(PANEL);
+    }
+  });
+  Server.OnEvent(EVENT, { server: "*" }).Connect((event) => {
+    const server = event.server ?? event.serverId;
+    if (event.directory)
+      loadSoon(feedFor(server, event.directory));
+    const routed = routedFeed();
+    if (routed?.server === server)
+      loadSoon(routed);
+    if (shown && isShown(shown.feed) && shown.feed.server === server)
+      loadSoon(shown.feed);
+  });
+  const ready = new Map;
+  const reconnect = () => {
+    for (const info of Servers.List()) {
+      const up = info.state === "ready";
+      if (up && ready.get(info.key) === false) {
+        for (const feed of feeds.values())
+          if (feed.server === info.key)
+            loadSoon(feed);
+      }
+      ready.set(info.key, up);
+    }
+  };
+  Servers.Changed.Connect(reconnect);
+  Server.Connected.Connect((up) => {
+    const current = Servers.Current();
+    if (up) {
+      for (const feed of feeds.values())
+        if (feed.server === current)
+          loadSoon(feed);
+    }
+  });
+  Sessions.RoutedChanged.Connect(follow);
+  Tabs.Changed.Connect(follow);
+  ctx.FocusChanged.Connect((now) => {
+    focused = now;
+  });
+  setInterval(() => {
+    const routed = routedFeed();
+    if (routed && routed.status() !== "ready" && !isShown(routed) && System.Now() - (lastLoad.get(routed) ?? 0) >= RETRY_MS)
+      load(routed);
+    if (!shown || !isShown(shown.feed))
+      return;
+    const { feed } = shown;
+    const busy = tab() === "agents" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0;
+    if (System.Now() - (lastLoad.get(feed) ?? 0) >= (busy ? POLL_BUSY_MS : POLL_QUIET_MS) - 500)
+      load(feed);
+    changed.Fire();
+  }, TICK_MS);
+  reconnect();
+  task.defer(follow);
+}
+
+// src/gui/init.ts
+var init_default = import_plugin.default.defineWindow((ctx) => setup(ctx, import_ui.default));

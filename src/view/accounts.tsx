@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { errorText } from "../refusal.js"
 import { TextAttributes } from "@opentui/core"
 import { createSignal, For } from "solid-js"
 import type { PublicAccount } from "../forge/accounts.js"
@@ -48,7 +49,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
   const { host } = input
   const theme = host.theme
   const api = host.api
-  const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+  const message = errorText
 
   const close = () => host.dialogs.clear()
 
