@@ -173,16 +173,19 @@ function substituted(body: string): string {
   return (body.match(/\$\([^\n]*\)|`[^`\n]*`/g) ?? []).map((found) => `${found}\n`).join("")
 }
 
-// The board's merge call is a person's. A script can name the method and the address on different lines, so the whole text counts.
-const MERGE_PATH = /the-board(?:[\\/]|%2f)+mergePr\b|\bTheBoard\b[\s\S]*\.mergePr\b/i
+// Some of the board's calls are a person's. A script can name the method and the address on different lines, so the whole text counts.
 const BOARD_RPC = /rpc(?:[\\/]|%2f)+the-board/i
-const MERGE_NAME = /(?:\b|%2f)mergePr\b/i
-
-export function callsMerge(command: string) {
-  return MERGE_PATH.test(command) || (BOARD_RPC.test(command) && MERGE_NAME.test(command))
+const callOf = (method: string) => {
+  const path = new RegExp(String.raw`the-board(?:[\\/]|%2f)+${method}\b|\bTheBoard\b[\s\S]*\.${method}\b`, "i")
+  const name = new RegExp(String.raw`(?:\b|%2f)${method}\b`, "i")
+  return (command: string) => path.test(command) || (BOARD_RPC.test(command) && name.test(command))
 }
 
+export const callsMerge = callOf("mergePr")
+export const callsComment = callOf("commentAgent")
+
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use agent_send."
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command
@@ -202,6 +205,7 @@ export function refusalFor(tool: string, input: unknown): string | undefined {
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
   if (typeof command === "string" && readsToken(command)) return TOKEN_MESSAGE
   if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) return MERGE_MESSAGE
+  if ([command, code].some((text) => typeof text === "string" && callsComment(text))) return COMMENT_MESSAGE
   return undefined
 }
 

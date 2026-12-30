@@ -5,7 +5,7 @@ import { activity } from "../agents.js"
 import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
-import { findRole, permissionsFor, type AgentRole, type Role } from "../roles.js"
+import { findRole, permissionsFor, requireCopy, type AgentRole, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
@@ -160,8 +160,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
       const recipient = await sessionInfo(target).catch(() => undefined)
       if (!recipient) throw new Error(`${all[target]}'s session no longer exists.`)
       if (recipient.time?.archived) throw new Error(`${all[target]} is archived, and a message would wake it. It can be reached again once the human unarchives it.`)
-      const copy = (await services.agentRoles.all())[target]?.copy
-      if (copy && !existsSync(copy.directory)) throw new Error(`${all[target]}'s copy of the repository has been removed, so it cannot go on. Start a new agent for what is left.`)
+      requireCopy(all[target]!, (await services.agentRoles.all())[target]?.copy)
       const wait = limiter.take(context.sessionID, target)
       if (wait > 0) throw new Error(`You have sent ${all[target]} several messages already. Wait for its answer; you can send again in ${wait}s.`)
       queue.deliver({ id: `agent:${context.sessionID}:${target}:${Date.now()}:${++counter}`, projectID, sessionID: target, text: formatMessage(from, message) })

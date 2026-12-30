@@ -100,6 +100,11 @@ export type AgentRole = Pick<Role, "name" | "instructions" | "access" | "starts"
   goal?: string
 }
 
+/** Refuses a message to an agent whose copy is gone: woken, it would have no folder to work in. */
+export function requireCopy(name: string, copy: AgentRole["copy"]) {
+  if (copy && !existsSync(copy.directory)) throw new Error(`${name}'s copy of the repository has been removed, so it cannot go on. Start a new agent for what is left.`)
+}
+
 const copyText = ({ access, copy }: AgentRole) => {
   if (!copy) return []
   const at = copy.base.slice(0, 12)

@@ -6,16 +6,20 @@ import { promisify } from "node:util"
 
 const run = promisify(execFile)
 
-export const git = async (directory: string, ...args: string[]) => {
+/** What git prints, untouched. `input` goes to its standard input. */
+export const gitOutput = async (directory: string, args: string[], { env, input }: { env?: Record<string, string>; input?: string } = {}) => {
   try {
     // In English, so that what git says can be told apart.
-    const env = { ...process.env, LC_ALL: "C" }
-    return (await run("git", ["-C", directory, ...args], { env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).stdout.trim()
+    const running = run("git", ["-C", directory, ...args], { env: { ...process.env, LC_ALL: "C", ...env }, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+    if (input !== undefined) running.child.stdin?.end(input)
+    return (await running).stdout
   } catch (error) {
     const said = (error as { stderr?: string }).stderr?.trim()
-    throw new Error(`git ${args[0]} failed: ${said || (error instanceof Error ? error.message : String(error))}`)
+    throw new Error(`git ${args.find((arg) => !arg.startsWith("-") && !arg.includes("="))} failed: ${said || (error instanceof Error ? error.message : String(error))}`)
   }
 }
+
+export const git = async (directory: string, ...args: string[]) => (await gitOutput(directory, args)).trim()
 
 export type Copy = { directory: string; branch?: string; base: string }
 
