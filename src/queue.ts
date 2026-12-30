@@ -900,6 +900,12 @@ export class CommandQueue {
     this.scheduleFlush()
   }
 
+  /** True while something will still wake the session: a command of its own, or a message on its way. */
+  willWake(sessionID: string) {
+    if (!this.owner) this.refresh()
+    return this.jobs.some((j) => j.sessionID === sessionID) || this.undelivered.some((u) => u.sessionID === sessionID)
+  }
+
   /**
    * Queues a message for a session that is not the result of a job, such as the answer to a question. It is merged
    * with whatever else waits for that session. It is not saved: whoever owns it sends it again after a restart.

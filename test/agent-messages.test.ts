@@ -68,6 +68,7 @@ describe("formatDispatch", () => {
   })
 
   test("says how to report back, and not to start agents of its own", () => {
+    expect(text).toContain("the board sends your last reply to Alma by itself")
     expect(text).toContain('agent_send (to: "Alma")')
     expect(text).toContain("task_update")
     expect(text).toContain("Do not start other agents with agent_dispatch")

@@ -39,7 +39,8 @@ export function formatDispatch(from: string, name: string, task: string) {
     [
       "## How to work",
       "- Add a task for this work to the roadmap with task_update before you start, and keep its status current.",
-      `- When you are done, or blocked, tell ${from} with agent_send (to: "${from}"): what you did, where, and what is left. ${from} is waiting for that message.`,
+      `- When you stop, the board sends your last reply to ${from} by itself. End your turn, done or blocked, with a reply that says what you did, where, and what is left.`,
+      `- Use agent_send (to: "${from}") only for something ${from} must know while you are still working.`,
       "- Ask the human with board_ask only for a decision that is theirs.",
       "- Do not start other agents with agent_dispatch unless the task above says to.",
     ].join("\n"),

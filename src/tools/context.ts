@@ -1,4 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
+import type { AgentInfo } from "../agents.js"
+import type { DispatchStore } from "../dispatches.js"
 import type { Context as ForgeContext } from "../forge.js"
 import type { NameStore } from "../names.js"
 import type { CommandQueue, QueueOptions } from "../queue.js"
@@ -36,6 +38,12 @@ export type Services = {
   questions: QuestionStore
   tasks: TaskStore
   names: NameStore
+  /** Which agent started which. */
+  dispatches: DispatchStore
+  /** What every agent is doing, as the board shows it. */
+  agents: () => Promise<AgentInfo[]>
+  /** The text of the session's last reply, or undefined when it wrote none since `since`. */
+  reply: (sessionID: string, since?: number) => Promise<string | undefined>
   envFile: string | undefined
   notify: () => void
   sessionInfo: (sessionID: string) => Promise<{ title?: string; directory?: string; model?: { id: string; providerID: string; variant?: string } } | undefined>

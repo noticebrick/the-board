@@ -119,7 +119,8 @@ a watcher's message instead of polling. Set `context: false` to leave them out a
 | `board_ask`                                                       | Ask the human a question with options; the answer arrives as a message. |
 | `run_queued`, `queue_status`, `queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
 | `agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
-| `agent_dispatch`                                                  | Start a new agent with a task, on the dispatcher's own model. Agents are told not to use it unless asked. |
+| `agent_dispatch`                                                  | Start a new agent with a task, on the dispatcher's own model. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked. |
+| `agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
 
 ## How it works
 

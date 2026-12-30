@@ -4,6 +4,10 @@
 
 First public release.
 
+- An agent can coordinate others. When an agent started with `agent_dispatch` stops, the board sends its last reply to the agent that
+  started it, with what it still has open (questions for the human, tasks, PRs), and says whether it finished, failed or was interrupted.
+  An agent that waits for its own queued command has not stopped, so it reports once the work is over. The new `agent_status` tool
+  shows what each agent is doing in between, and for one agent also its last reply.
 - Fixed: the web board's colors did not match the TUI. They were OpenCode's default theme of an older version (white-grey text, orange
   selection, #0a0a0a page). They now are the ones OpenCode v2.4 draws with, read off a truecolor capture of the TUI: white text, blue
   selection and headings, the panel's #141414, and a dialog one step lighter. The light palette follows the theme's light values.

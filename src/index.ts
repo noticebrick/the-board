@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
-import { projectEnvFile, queueSingleton } from "./queue.js"
+import { projectEnvFile, queueSingleton, type JobInfo } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { RAW_PR_MESSAGE, TOKEN_MESSAGE, rawPrCommand, readsToken } from "./guard.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
-import { registerAgentTools, registerDispatchTool } from "./tools/agents.js"
+import { registerAgentTools, registerDispatchTool, registerStatusTool } from "./tools/agents.js"
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
@@ -16,11 +16,12 @@ import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
 import { STATES } from "./states.js"
-import { BoardStore } from "./store.js"
+import { BoardStore, type Entry } from "./store.js"
 import { buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
+import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
 import { diffParts } from "./sync-server.js"
 import { splitSnapshot } from "./sync.js"
-import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks } from "./tasks.js"
+import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
 import { gitOrigin, verifyToken } from "./forge.js"
@@ -47,6 +48,7 @@ export default Plugin.define({
     const questions = new QuestionStore(ctx.storage, `questions/${projectID}`)
     const tasks = new TaskStore(ctx.storage, `tasks/${projectID}`)
     const names = new NameStore(ctx.storage, `names/${projectID}`)
+    const dispatches = new DispatchStore(ctx.storage, `dispatches/${projectID}`)
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
 
     const sessionInfo = async (sessionID: string) =>
@@ -71,18 +73,24 @@ export default Plugin.define({
     // Each folder's git remote is read at most once a minute: the project switcher asks about every project each time it opens.
     const originOf = cachedOrigins(gitOrigin)
 
+    const agentsOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], jobs: JobInfo[]) => {
+      const times: Record<string, SessionTimes | null | undefined> = {}
+      await Promise.all(Object.keys(named).map(async (id) => void (times[id] = await sessionTimes(id))))
+      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), now: Date.now() })
+    }
+    const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
+    const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
+
     const board = async () => {
       const named = await names.all()
       const [allTasks, entries] = await Promise.all([tasks.list(), store.list()])
       const queueSnapshot = queue.snapshot(projectID)
-      const times: Record<string, SessionTimes | null | undefined> = {}
-      await Promise.all(Object.keys(named).map(async (id) => void (times[id] = await sessionTimes(id))))
       return {
         states: STATES.map((s) => ({ ...s })),
         entries: entries.map((e) => ({ ...e, agent: (e.sessionID && named[e.sessionID]) || null })),
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
         questions: await questions.list(),
-        agents: buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(queueSnapshot.jobs), now: Date.now() }),
+        agents: await agentsOf(named, allTasks, entries, queueSnapshot.jobs),
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts }),
         queue: {
           ...queueSnapshot,
@@ -301,6 +309,41 @@ export default Plugin.define({
       } catch {}
     })()
 
+    // An agent that another agent started reports to it by itself when it stops. The wait lets a message that is on its way start
+    // the next turn first, and an agent whose own command is still to finish has not stopped: its result wakes it.
+    const STOP_SETTLE_MS = 2_000
+    const reportStop = async (stop: Stop) => {
+      const by = (await dispatches.all())[stop.sessionID]
+      if (!by || !firstSight(stop.id)) return
+      await new Promise<void>((resolve) => void setTimeout(resolve, STOP_SETTLE_MS).unref?.())
+      const session = (await ctx.session.get({ sessionID: stop.sessionID }).catch(() => undefined)) as { time?: SessionTimes } | undefined
+      if (!turnEnded(session?.time)) return
+      if (stop.how === "finished" && queue.willWake(stop.sessionID)) return
+      const name = (await names.all())[stop.sessionID]
+      if (!name || !(await sessionInfo(by))) return
+      queue.deliver({
+        id: `stop:${stop.id}`,
+        projectID,
+        sessionID: by,
+        text: formatStop({
+          name,
+          stop,
+          reply: await reply(stop.sessionID, session?.time?.busy).catch(() => undefined),
+          agent: (await agents()).find((a) => a.sessionID === stop.sessionID),
+          questions: (await questions.list()).filter((q) => q.sessionID === stop.sessionID && q.status === "pending").map((q) => q.question),
+        }),
+      })
+    }
+    void (async () => {
+      try {
+        const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+        for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
+          const stop = readStop(event)
+          if (stop) void reportStop(stop).catch(() => undefined)
+        }
+      } catch {}
+    })()
+
     const syncPr = createSyncPr({ store, tasks, notify, forge })
     // Every PR on the board is watched until it is merged or closed (see pr-watchers.ts). What happens to it is delivered
     // through the queue, which merges everything for one session into one prompt.
@@ -381,7 +424,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, projectID, queue, store, questions, tasks, names, envFile, notify, sessionInfo }
+    const services: Services = { ctx, forge, options, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, sessionInfo }
     await ctx.tool.transform((editor) => {
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)
@@ -389,6 +432,7 @@ export default Plugin.define({
       registerQueueTools(editor, services)
       registerAgentTools(editor, services)
       registerDispatchTool(editor, services)
+      registerStatusTool(editor, services)
     })
 
     // The web board, on the port this server already listens on (see web/serve-hook.ts). `web: false` turns it off.

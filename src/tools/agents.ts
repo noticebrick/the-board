@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path"
 import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter } from "../agent-messages.js"
+import { formatStatus } from "../dispatches.js"
 import { agentName, text, type Editor, type Services } from "./context.js"
 
 export function registerAgentTools(editor: Editor, services: Services) {
@@ -52,7 +53,7 @@ export function registerAgentTools(editor: Editor, services: Services) {
 }
 
 export function registerDispatchTool(editor: Editor, services: Services) {
-  const { ctx, queue, projectID, names, sessionInfo } = services
+  const { ctx, queue, projectID, names, dispatches, sessionInfo } = services
   // A started agent can start more: this keeps a mistake from becoming a flood.
   const limiter = new MessageLimiter(3, 10 * 60 * 1000)
   let counter = 0
@@ -64,7 +65,7 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       "Start a new agent on this project with a task, and return its name at once. The new agent is a normal agent of its own: it gets a name,",
       "uses the same model as you,",
       "appears on the board, and works in its own session, in parallel with you. It starts from nothing, so write the task so it can be done with no other context.",
-      "It tells you when it is done with agent_send, and the message arrives as a new prompt: end your turn instead of waiting for it.",
+      "When it stops, the board sends you its last reply as a new prompt: end your turn instead of waiting for it. To look in on it before that, call agent_status.",
       "NEVER use this unless the human has explicitly asked you to start another agent, or your own task says to. Doing the work yourself, or with a subagent, is the default.",
       "Each new agent costs the human model quota and queue capacity. You may start a few agents in ten minutes, and no more.",
     ].join(" "),
@@ -96,8 +97,54 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       if (!sessionID) throw new Error("OpenCode did not return the new session.")
       const name = await names.assign(sessionID, async () => true)
       await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
+      await dispatches.add(sessionID, context.sessionID, await names.all())
       queue.deliver({ id: `dispatch:${context.sessionID}:${sessionID}:${++counter}`, projectID, sessionID, text: formatDispatch(from, name, task) })
-      return text(`Started ${name} in ${directory}. It begins at once and tells you when it is done with agent_send, as a new prompt: end your turn instead of waiting.`)
+      return text(`Started ${name} in ${directory}. It begins at once, and its last reply arrives as a new prompt when it stops: end your turn instead of waiting.`)
+    },
+  })
+}
+
+export function registerStatusTool(editor: Editor, services: Services) {
+  const { queue, projectID, names, questions, dispatches, agents, reply } = services
+
+  editor.add({
+    name: "agent_status",
+    options: { codemode: false },
+    description: [
+      "Show what the agents of this project are doing: whether each one is working or when it was last active, who started it, its queued and running commands,",
+      "its open tasks and pull requests, and the questions it is waiting for the human to answer.",
+      "Pass `agent` to see one agent, with its last reply.",
+      "Use it to look in on agents you started with agent_dispatch, or before you message one. Do not poll it: an agent you started reports to you by itself when it stops.",
+    ].join(" "),
+    input: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Name of one agent, as task_list shows it (for example Alma). Default: every agent that was active lately or has something open." },
+      },
+      additionalProperties: false,
+    },
+    execute: async (input, context) => {
+      const wanted = (input as { agent?: string }).agent?.trim()
+      const all = await names.all()
+      const target = wanted ? findAgent(all, wanted) : undefined
+      if (wanted && !target) throw new Error(`No agent named "${wanted}". Agents: ${Object.values(all).toSorted().join(", ") || "none yet"}.`)
+      const [infos, startedBy, asked] = await Promise.all([agents(), dispatches.all(), questions.list()])
+      const { jobs } = queue.snapshot(projectID)
+      const status = (sessionID: string) =>
+        formatStatus(
+          {
+            name: all[sessionID],
+            me: sessionID === context.sessionID,
+            startedBy: all[startedBy[sessionID]],
+            agent: infos.find((a) => a.sessionID === sessionID),
+            jobs: jobs.filter((j) => j.sessionID === sessionID),
+            questions: asked.filter((q) => q.sessionID === sessionID && q.status === "pending").map((q) => q.question),
+          },
+          Date.now(),
+        )
+      if (!target) return text(infos.map((a) => status(a.sessionID)).join("\n\n") || "No agent was active lately or has anything open.")
+      const said = await reply(target).catch(() => undefined)
+      return text(`${status(target)}\n\nLast reply:\n\n${said ?? "(none)"}`)
     },
   })
 }
