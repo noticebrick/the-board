@@ -38,6 +38,8 @@ anything it imports. The TUI part (`src/tui.tsx`, `src/tui-host.tsx` and the sha
 | `src/view/`             | The board's layout, written once: `Board.tsx` draws it for any host (`host.ts` is what a host provides). |
 | `src/tui.tsx`, `src/tui-host.tsx` | The OpenCode TUI: the side panel, and the host that maps OpenCode's dialogs, toasts, theme and keymap. |
 | `src/web/`              | The web host: it draws its own dialogs and toasts on the same view.                   |
+| `src/gui/`              | The OpenCode Desktop panel: loading (`feed.ts`), drawing (`view.ts`), what to notify about (`notify.ts`) and the parts it adds to the app (`app.ts`). |
+| `gui/`                  | What the desktop app loads: `plugin.toml` and `init.js`, built from `src/gui/`. |
 | `src/rpc.ts`            | Typed contract between the server part and the UIs.                                   |
 | `AGENTS.md`             | The rules given to agents. It is read at startup and added to the system prompt.      |
 | `vendor/opentui/`      | The OpenTUI wasm fork that builds the web board. See [VENDORED.md](VENDORED.md).      |
@@ -55,6 +57,20 @@ anything it imports. The TUI part (`src/tui.tsx`, `src/tui-host.tsx` and the sha
   and the call then hangs.
 - Task titles and queued-command descriptions are 2 to 5 words and start with a capital letter.
 - Add a test for logic that does not need a running OpenCode (`test/pure.test.ts` has examples).
+
+## The desktop panel
+
+`gui/init.js` is a built file, committed so the plugin works without a build step. The app reads only the `gui/` folder, and the
+panel shares its logic with the rest of `src/`, so changes to `src/gui/` or to what it imports change the bundle. Rebuild and
+commit it:
+
+```sh
+bun run build:gui
+```
+
+`opencode-desktop --plugin-dir gui` runs the app with the panel from your checkout. The
+[GUI plugin API](https://opencode.ai/docs/build/plugins/gui) is experimental: `contract` in `gui/plugin.toml` names the version the
+panel is written for.
 
 ## The web board
 
@@ -104,6 +120,7 @@ PR is squash-merged, its title becomes the commit message, so the title is the p
   | `tasks`   | The roadmap and the `task_*` tools.                                         |
   | `ask`     | `board_ask` and the question inbox.                                         |
   | `tui`     | The terminal panel (`src/tui.tsx`, `src/tui-host.tsx`).                     |
+  | `gui`     | The OpenCode Desktop panel (`src/gui/`, `gui/`).                            |
   | `web`     | The web board (`src/web/`, `src/view/`, `web/`).                            |
   | `agents`  | `AGENTS.md` and the descriptions of the tools: the words agents are given.  |
   | `names`   | Agent names.                                                                |
