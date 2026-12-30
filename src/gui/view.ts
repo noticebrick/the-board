@@ -282,6 +282,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             ui.spacer({ grow: 1 }),
             asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) }),
           ]),
+          // As plain text: the human says yes to exactly these words.
+          question.wish ? ui.col({ w: "full", gap: 2, px: 10, pt: 4, pb: 4 }, [muted("Standing wish"), text(question.wish, { size: 13, lineHeight: 18, color: "text-strong", selectable: true })]) : null,
           question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
           question.options.length
             ? ui.listbox(

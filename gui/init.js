@@ -143,14 +143,16 @@ var usageOf = (queue) => ({
   ...queue.restart ? { restart: queue.restart } : {}
 });
 function mergeParts(base, parts) {
+  const { work, ...usage } = parts.usage ?? { ...usageOf(base.queue), work: base.work };
   return {
     states: parts.states ?? base.states,
     entries: parts.entries ?? base.entries,
     tasks: parts.tasks ?? base.tasks,
     questions: parts.questions ?? base.questions,
     agents: parts.agents ?? base.agents,
+    ...work ? { work } : {},
     queue: {
-      ...parts.usage ?? usageOf(base.queue),
+      ...usage,
       jobs: parts.jobs ?? base.queue.jobs,
       recent: parts.recent ?? base.queue.recent
     },
@@ -1917,6 +1919,11 @@ function createReview(ctx, ui, act) {
   };
 }
 
+// src/wishes.ts
+var MAX_WISHES = 10;
+var MAX_PROJECT_WISHES = 5;
+var MAX_WISH_CHARS = 200;
+
 // src/view/platforms.ts
 var PLATFORMS = {
   github: { name: "GitHub", host: "github.com", tool: "gh" },
@@ -2204,6 +2211,7 @@ function createRuleSettings(ctx, ui, input) {
 var SETTINGS = "board";
 var TEMPLATE_DIALOG = "template";
 var ROLE_DIALOG = "role";
+var WISH_DIALOG = "wish";
 var SAME_MODEL = "Same as whoever starts it";
 var ACCESS_WORDS = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
 var AWAY_MS = 1e4;
@@ -2224,7 +2232,11 @@ function addSettings(ctx, ui, input) {
   const text = ctx.CreateEditor();
   const roleName = ctx.CreateEditor();
   const instructions = ctx.CreateEditor();
+  const wishText = ctx.CreateEditor();
   let accounts;
+  let wishes;
+  let wishesFailed = "";
+  let wishDraft = { project: false };
   let roles;
   let rolesFailed = "";
   let draft = { access: "full", starts: false };
@@ -2250,16 +2262,19 @@ function addSettings(ctx, ui, input) {
   const load = async (feed) => {
     rules.load(feed);
     try {
-      const [first, second, third, fourth] = await Promise.all([
+      const [first, second, third, fourth, fifth] = await Promise.all([
         feed.run("accounts", {}),
         feed.run("templates", {}),
         feed.run("settings", {}).catch(() => {
           return;
         }),
-        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason6(error))
+        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason6(error)),
+        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason6(error))
       ]);
       if (from !== feed)
         return;
+      wishes = Array.isArray(fifth) ? fifth : undefined;
+      wishesFailed = typeof fifth === "string" ? fifth : "";
       accounts = first.accounts;
       templates = second.templates;
       options = third;
@@ -2470,6 +2485,69 @@ function addSettings(ctx, ui, input) {
       ]);
     }
   });
+  const editWish = (wish) => {
+    wishDraft = wish ? { id: wish.id, project: wish.project } : { project: false };
+    wishText.SetText(wish?.text ?? "");
+    Dialog.Open(WISH_DIALOG);
+  };
+  const saveWish = async () => {
+    const feed = input.feed();
+    const told = wishText.Text().trim();
+    if (!feed || saving || !told || told.length > MAX_WISH_CHARS)
+      return;
+    saving = true;
+    changed.Fire();
+    const saved = await act(feed, "saveWish", { ...wishDraft, text: told }, "Wish saved", "Could not save the wish");
+    saving = false;
+    if (saved)
+      Dialog.Close();
+    changed.Fire();
+  };
+  const wishMenu = async (feed, wish) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `wish:${wish.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true }
+      ]
+    });
+    if (choice === "edit")
+      editWish(wish);
+    else if (choice === "delete" && await Dialog.ConfirmAsync({ title: "Delete this wish?", body: wish.text, confirmLabel: "Delete wish", destructive: true }))
+      await act(feed, "removeWish", { id: wish.id }, "Wish deleted", "Could not delete the wish");
+  };
+  wishText.KeyPressed.Connect((key) => {
+    if (key === "Enter")
+      saveWish();
+  });
+  ctx.AddDialog({
+    id: WISH_DIALOG,
+    title: "Standing wish",
+    render: (view) => {
+      changed.Version();
+      const length = wishText.Text().trim().length;
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(wishDraft.id ? "Edit wish" : "Add wish", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "wish-text", w: "full", minH: 72, maxH: 160, editor: wishText, multiline: true, placeholder: "Test it yourself", label: "Wish", keys: ["Enter"], onSubmit: view.Handler(() => void saveWish()) }),
+        ui.text(`${length} of ${MAX_WISH_CHARS} characters`, { size: 12, lineHeight: 16, color: length > MAX_WISH_CHARS ? "status-danger" : "text-muted" }),
+        ui.checkbox({
+          key: "wish-project",
+          text: "Only this project",
+          checked: wishDraft.project,
+          onChange: (event) => {
+            wishDraft.project = !!event.checked;
+            changed.Fire();
+          }
+        }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "wish-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "wish-save", text: "Save", variant: "primary", disabled: !length || length > MAX_WISH_CHARS, loading: saving, onPress: () => void saveWish() })
+        ])
+      ]);
+    }
+  });
   const edit = (template) => {
     editing = template;
     name.SetText(template?.name ?? "");
@@ -2525,16 +2603,18 @@ function addSettings(ctx, ui, input) {
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents, roles, task templates and rules",
+    description: "Git accounts, notifications, standing wishes, agents, roles, task templates and rules",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "wishes", title: "Standing wishes", description: "What every agent is told you want", keywords: "preferences instructions always parallel test" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
       { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
+      { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" }
     ],
@@ -2544,8 +2624,8 @@ function addSettings(ctx, ui, input) {
       const now = System.Now();
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
         if (feed !== from) {
-          accounts = templates = options = roles = undefined;
-          rolesFailed = "";
+          accounts = templates = options = roles = wishes = undefined;
+          rolesFailed = wishesFailed = "";
           rules.reset();
         }
         from = feed;
@@ -2577,11 +2657,16 @@ function addSettings(ctx, ui, input) {
             changed.Fire();
           } }))
         ]),
+        wishes || wishesFailed ? ui.settingsList({ key: "wishes", title: "Standing wishes" }, [
+          ...(wishes ?? []).map((wish) => ui.settingsRow({ key: `row:${wish.id}`, id: `wish:${wish.id}`, title: wish.text, description: wish.project ? "This project" : "Every project" }, more(`wish:${wish.id}`, `Options for ${shorten(wish.text, 60)}`, () => void wishMenu(feed, wish)))),
+          ui.settingsRow({ key: "row:wishes", id: "wishes", title: "Add wish", description: wishesFailed || `Every agent is told these. Up to ${MAX_WISHES} for every project and ${MAX_PROJECT_WISHES} for this one.` }, ui.button({ key: "add-wish", text: "Add wish", variant: "neutral", disabled: !wishes, onPress: () => editWish() }))
+        ]) : null,
         options ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
           ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
           options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
           ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
-          ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) }))
+          ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) })),
+          options.autoUpdate === undefined ? null : ui.settingsRow({ key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" }, ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed, { autoUpdate: !!event.checked }) }))
         ]) : null,
         roles || rolesFailed ? ui.settingsList({ key: "roles", title: "Roles" }, [
           ...(roles ?? []).map((role) => ui.settingsRow({ key: `row:${role.id}`, id: `role:${role.id}`, title: role.name, description: dots(ACCESS_WORDS[role.access], role.starts && "May start agents", role.model && modelName(role.model)) }, role.builtin ? ui.switch({
@@ -2688,6 +2773,62 @@ function outline(everything, toggled, filter) {
   };
   walk("", 0);
   return rows;
+}
+
+// src/work.ts
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
+function workLine(work, now) {
+  const [first] = work.waits;
+  if (first?.you)
+    return { text: timed(first.text, first.since, now), alert: true };
+  if (work.stuck)
+    return { text: `Looks stuck: ${work.stuck}`, alert: true };
+  const commands = work.now.filter((r) => r.kind === "command");
+  const helpers = work.now.filter((r) => r.kind === "subagent");
+  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
+  if (first && (work.held || work.now.length === 0))
+    return { text: timed(first.text, first.since, now) };
+  if (commands.length)
+    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
+  if (helpers.length)
+    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
+  if (work.now.length)
+    return { text: timed(work.now[0].text, work.now[0].since, now) };
+  if (work.idle !== undefined)
+    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
+  if (work.done.length)
+    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
+  return;
+}
+function workSections(work, now) {
+  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
+  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
+  if (work.stuck)
+    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
+  if (work.idle !== undefined)
+    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
+  const sections = [
+    { heading: "Now", lines: running },
+    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
+    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
+  ];
+  return sections.filter((section) => section.lines.length);
+}
+
+// src/update-words.ts
+function updateWords({ version, wanted, auto }) {
+  if (!version)
+    return;
+  if (version.checks === "failed")
+    return "Its checks failed";
+  if (version.checks === "pending")
+    return wanted ? "Updates once its checks pass and OpenCode is idle" : "Its checks are running";
+  const checks = version.checks === "passed" ? "Checks passed" : "Checks not read";
+  return auto ? `${checks} · updates when OpenCode is idle` : checks;
 }
 
 // src/view/answer.ts
@@ -2849,6 +2990,7 @@ function drawPanel(ui, view, props, feed, state, act) {
           ui.spacer({ grow: 1 }),
           asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) })
         ]),
+        question.wish ? ui.col({ w: "full", gap: 2, px: 10, pt: 4, pb: 4 }, [muted("Standing wish"), text(question.wish, { size: 13, lineHeight: 18, color: "text-strong", selectable: true })]) : null,
         question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
         question.options.length ? ui.listbox({ key: `options:${question.id}`, w: "full", gap: 1, focusGroup: true, label: question.multiple ? `${question.question} Pick any number.` : question.question }, question.options.map((_, index) => option(question, index, chosen.includes(index), sending))) : null
       ], { pad: 6 }),
@@ -2951,6 +3093,9 @@ function drawPanel(ui, view, props, feed, state, act) {
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task2.parent)?.agent : undefined;
     const about = closed ? "" : dots(row.under, task2.agent === above ? undefined : task2.agent, prs.join(" "), task2.note);
     const used = spend?.tasks[task2.id];
+    const work = snapshot.work?.find((item) => item.task === task2.id);
+    const line = work && workLine(work, now);
+    const opened = state.toggled.has(`work:${task2.id}`);
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
     return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
@@ -2958,6 +3103,13 @@ function drawPanel(ui, view, props, feed, state, act) {
       ui.col({ ...grown, gap: 3 }, [
         title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
         about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+        line ? ui.box({ key: `work:${task2.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task2.id}`)) }, [
+          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-muted" })
+        ]) : null,
+        work && opened ? ui.col({ key: `progress:${task2.id}`, w: "full", gap: 8, pt: 4, pb: 2 }, workSections(work, now).map((section) => ui.col({ key: section.heading, w: "full", gap: 2 }, [
+          small(section.heading, { weight: 500, color: "text-muted" }),
+          ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" }))
+        ]))) : null,
         used ? small(spent(used), { tabular: true, help: spendParts(used).join(`
 `) }) : null
       ]),
@@ -3122,17 +3274,40 @@ function drawPanel(ui, view, props, feed, state, act) {
           link("restart-idle", "Restart when idle", "idle")
         ]);
       const names = (label, list) => list.length ? muted(`${label}: ${list.join(", ")}`) : null;
+      const { target } = hold;
+      const heading = hold.phase === "ready" ? "Ready to restart" : target ? hold.phase === "restarting" ? "Updating the board" : "Waiting to update" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart";
       return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
-          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
-          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          title(heading, { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
           hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel")
         ]),
+        target ? muted(`${target.commit} · ${target.title}`) : null,
         names("Agents", hold.agents),
         names("Commands", hold.commands),
         hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
         small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held")
+      ]);
+    };
+    const newVersion = () => {
+      const update = hold?.update;
+      if (!update || hold.target)
+        return null;
+      const { version, last, blocked } = update;
+      const words = version && updateWords(update);
+      if (!words && !last && !blocked)
+        return null;
+      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+        ui.col({ ...grown, gap: 2 }, [
+          version ? title("New version of the board") : null,
+          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
+          words ? small(words, { maxLines: 2, color: version.checks === "failed" ? "status-danger" : "text-muted" }) : null,
+          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
+          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null
+        ]),
+        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
+        update.wanted ? link("update-cancel", "Cancel", "cancel") : null
       ]);
     };
     return [
@@ -3140,6 +3315,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" })
       ]),
+      newVersion(),
       restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
@@ -3560,12 +3736,21 @@ function setup(ctx, ui) {
     if (sure)
       await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
   };
+  const toggleFold = (key) => {
+    const next = new Set(toggled);
+    if (!next.delete(key))
+      next.add(key);
+    toggled = next;
+    changed.Fire();
+  };
   const taskMenu = async (feed, item, place) => {
     const { tasks, entries } = feed.snapshot();
     const prs = entries.filter((entry) => entry.task === item.id);
+    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id);
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
+        ...progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" }] : [],
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
         { id: "copy", title: "Copy title", icon: "copy" },
@@ -3574,7 +3759,9 @@ function setup(ctx, ui) {
         { id: "delete", title: "Delete task", icon: "trash", danger: true }
       ]
     });
-    if (choice === "session")
+    if (choice === "work")
+      toggleFold(`work:${item.id}`);
+    else if (choice === "session")
       openSession(feed, item.sessionID, "This task");
     else if (choice === "copy")
       System.CopyText(item.title);
@@ -3699,6 +3886,16 @@ function setup(ctx, ui) {
     }
     await load(feed);
   };
+  const update = async (feed) => {
+    try {
+      const { current } = await feed.run("update", {});
+      if (current)
+        Toast.Success("The board is up to date");
+    } catch (error) {
+      Toast.Error("Could not update the board", reason7(error));
+    }
+    await load(feed);
+  };
   const review = createReview(ctx, ui, {
     session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
     browser: openUrl,
@@ -3782,13 +3979,7 @@ function setup(ctx, ui) {
       showArchived = !showArchived;
       changed.Fire();
     },
-    fold(key) {
-      const next = new Set(toggled);
-      if (!next.delete(key))
-        next.add(key);
-      toggled = next;
-      changed.Fire();
-    },
+    fold: toggleFold,
     filter(tone) {
       filter = tone;
       changed.Fire();
@@ -3802,6 +3993,7 @@ function setup(ctx, ui) {
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
+    update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),
     goals: goals.actions(feed),
     projects: {

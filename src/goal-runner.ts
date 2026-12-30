@@ -53,7 +53,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
   let counter = 0
   let disposed = false
 
-  const send = (goal: StoredGoal, sessionID: string, text: string) => queue.deliver({ id: `goal:${goal.id}:${sessionID}:${Date.now()}:${++counter}`, projectID, sessionID, text })
+  const send = (goal: StoredGoal, sessionID: string, text: string, routine = false) => queue.deliver({ id: `goal:${goal.id}:${sessionID}:${Date.now()}:${++counter}`, projectID, sessionID, text, routine })
 
   /** Null when the session no longer exists, undefined when OpenCode could not be asked. */
   const times = async (sessionID: string) => {
@@ -344,7 +344,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
           told(g, action.to, action.counted || !!g.agents[action.to]?.nudged)
           return g
         })
-        send(fresh, action.to, nudgeText(fresh, part, step, !action.counted))
+        send(fresh, action.to, nudgeText(fresh, part, step, !action.counted), true)
         return true
       }
       case "fail": {
@@ -395,7 +395,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         })
         if (!fresh) return false
         const spent = (await used(fresh)).spent
-        if (fresh.coordinator && (fresh.budget === undefined || spent < fresh.budget) && (await times(fresh.coordinator))) send(fresh, fresh.coordinator, doneText(fresh))
+        if (fresh.coordinator && (fresh.budget === undefined || spent < fresh.budget) && (await times(fresh.coordinator))) send(fresh, fresh.coordinator, doneText(fresh), true)
         return true
       }
     }

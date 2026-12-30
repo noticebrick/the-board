@@ -121,6 +121,48 @@ describe("board settings", () => {
     expect(host.done.dialogs).toEqual(["template", null])
   })
 
+  test("lists the standing wishes, and adds, edits and deletes one", async () => {
+    const host = fakeHost()
+    Object.assign(host.server.outputs, {
+      accounts: { accounts: [] },
+      templates: { templates: [] },
+      settings: { capacity: 7, heavyCost: 3, stuckMinutes: 15, reviewRequest: "" },
+      wishes: { wishes: [{ id: "w1", text: "Test it yourself", project: false }, { id: "w2", text: "Work in parallel", project: true }] },
+      saveWish: { id: "w3" },
+      removeWish: {},
+    })
+    host.start(setup)
+    const draw = () => host.added.settings.render(fakeView, {})
+    const dialog = () => host.added.dialogs.get("wish").render(fakeView, {})
+    const called = (method: string) => host.server.calls.filter((call) => call.method === method).map((call) => call.input)
+    const press = async (node: any, key: string) => {
+      byKey(node, key)!.props.onPress()
+      await host.pass(100)
+    }
+    draw()
+    await host.pass(100)
+    for (const part of ["Standing wishes", "Test it yourself", "Every project", "Work in parallel", "This project"]) expect(words(draw())).toContain(part)
+
+    await press(draw(), "add-wish")
+    expect(byKey(dialog(), "wish-save")!.props.disabled).toBe(true)
+    byKey(dialog(), "wish-text")!.props.editor.SetText("x".repeat(201))
+    expect(byKey(dialog(), "wish-save")!.props.disabled).toBe(true)
+    byKey(dialog(), "wish-text")!.props.editor.SetText("Answer in short")
+    byKey(dialog(), "wish-project")!.props.onChange({ checked: true })
+    await press(dialog(), "wish-save")
+    expect(called("saveWish")).toEqual([{ project: true, text: "Answer in short" }])
+
+    host.reply.menu = "edit"
+    await press(draw(), "wish:w1")
+    await press(dialog(), "wish-save")
+    expect(called("saveWish").at(-1)).toEqual({ id: "w1", project: false, text: "Test it yourself" })
+
+    host.reply.menu = "delete"
+    host.reply.confirm = true
+    await press(draw(), "wish:w2")
+    expect(called("removeWish")).toEqual([{ id: "w2" }])
+  })
+
   test("changes the queue, the stuck warning and the comment on new PRs", async () => {
     const { host, draw, called } = await open()
     const capacity = byKey(draw(), "capacity")!
