@@ -139,21 +139,24 @@ export async function mergeStep(directory: string, goal: string, step: string, t
 }
 
 /**
- * Removes a step's worktree when everything in it is committed and on the goal's branch. With `abandoned` the work need
- * not be merged: it stays on the step's branch. False when the worktree stays.
+ * Removes a step's worktree when everything in it is committed and on the goal's branch, and then the step's branch too.
+ * With `abandoned` the work need not be merged: it stays on the step's branch. False when the worktree stays.
  */
 export async function removeStepWorktree(directory: string, goal: string, step: string, tree: string, { abandoned = false } = {}) {
-  if (!existsSync(tree)) {
-    await forget(directory, tree).catch(() => undefined)
+  const branch = stepBranch(goal, step)
+  const merged = await contains(directory, goalBranch(goal), branch)
+  const dropBranch = async () => {
+    if (merged) await git(directory, "branch", "-D", branch).catch(() => undefined)
     return true
   }
-  if (!abandoned && !(await contains(directory, goalBranch(goal), stepBranch(goal, step)))) return false
+  if (!existsSync(tree)) {
+    await forget(directory, tree).catch(() => undefined)
+    return dropBranch()
+  }
+  if (!abandoned && !merged) return false
   if ((await uncommitted(tree)).length) return false
   // git refuses a worktree with changes of its own accord, and one whose files are in use stays too.
-  return git(directory, "worktree", "remove", tree).then(
-    () => true,
-    () => false,
-  )
+  return git(directory, "worktree", "remove", tree).then(dropBranch, () => false)
 }
 
 export async function removeThrowaway(directory: string, tree: string) {

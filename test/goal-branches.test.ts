@@ -124,6 +124,8 @@ describe("goal branches", () => {
     rmSync(join(one.directory, "notes.txt"))
     expect(await removeStepWorktree(directory, "g", "one", one.directory)).toBe(true)
     expect(existsSync(one.directory)).toBe(false)
+    expect(git(directory, "branch", "--list", stepBranch("g", "one"))).toBe("")
+    expect(git(directory, "show", `${goalBranch("g")}:one.txt`)).toBe("1")
   })
 
   test("removes a clean worktree of abandoned work and keeps its branch", async () => {
