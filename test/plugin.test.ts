@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DispatchStore } from "../src/dispatches.ts"
 import plugin from "../src/index.ts"
+import { NameStore } from "../src/names.ts"
+import { commit, git } from "./repository.ts"
 
 // The real setup against a stand-in for OpenCode that keeps what matters of it: storage returns copies, a plugin instance
 // belongs to one folder and hears only the events of sessions there, a refused tool call gets no execute.after, and the
@@ -44,6 +47,8 @@ function world() {
   const prompts: { sessionID: string; text: string }[] = []
   const generated: string[] = []
   const projects = new Map<string, string>()
+  /** What each session.create was given. */
+  const created: { sessionID: string; location: { directory: string }; model?: unknown; permissions?: unknown }[] = []
   const listeners: { directory: string; types: string[]; push: (event: unknown) => void }[] = []
   let count = 0
 
@@ -114,8 +119,10 @@ function world() {
           return structuredClone(found)
         },
         list: async () => ({ data: [...sessions.values()] }),
-        create: async ({ location }: { location: { directory: string } }) => {
-          const id = session(`new${++count}`, { directory: location.directory, projectID: projects.get(location.directory) ?? projectID, time: { created: 1, updated: 1, busy: undefined } })
+        create: async (input: { location: { directory: string }; model?: unknown; permissions?: unknown }) => {
+          const { directory } = input.location
+          const id = session(`new${++count}`, { directory, projectID: projects.get(directory) ?? projects.get("*") ?? projectID, time: { created: 1, updated: 1, busy: undefined } })
+          created.push({ sessionID: id, ...input })
           return structuredClone(sessions.get(id)!)
         },
         remove: async ({ sessionID }: { sessionID: string }) => void sessions.delete(sessionID),
@@ -155,16 +162,18 @@ function world() {
       after: async (id: string, sessionID: string) => {
         for (const callback of hooks.get("execute.after") ?? []) await callback({ id, sessionID })
       },
-      /** A session's first model request, which is when the board learns about a subagent. */
+      /** A session's first model request, which is when the board learns about a subagent. Returns the system prompt. */
       request: async (sessionID: string) => {
-        for (const callback of hooks.get("session.context") ?? []) await callback({ sessionID, system: [] })
+        const system: { type: string; text: string }[] = []
+        for (const callback of hooks.get("session.context") ?? []) await callback({ sessionID, system })
         await sleep(50)
+        return system.map((part) => part.text).join("\n\n")
       },
     }
   }
 
   const to = (sessionID: string) => prompts.filter((p) => p.sessionID === sessionID).map((p) => p.text)
-  return { projectID, root, sessions, session, projects, prompts, generated, emit, boot, to }
+  return { projectID, root, storage, sessions, session, projects, created, prompts, generated, emit, boot, to }
 }
 
 describe("a side question", () => {
@@ -248,6 +257,9 @@ describe("agent_dispatch", () => {
     const boss = w.session("boss")
     const board = await w.boot()
     for (let i = 0; i < 3; i++) await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    // Delivered, and in the stand-in no turn follows: nothing is at work, so only the ten-minute limit holds.
+    await until(() => w.prompts.length === 3)
+    await sleep(50)
     board.replay()
     await expect(board.call("agent_dispatch", boss, { task: "One more" })).rejects.toThrow("several agents already")
   })
@@ -277,6 +289,196 @@ describe("agent_dispatch", () => {
     await expect(board.call("agent_dispatch", boss, { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
     await expect(board.rpc("startAgent", { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
     expect(w.sessions.size).toBe(1)
+  })
+})
+
+describe("how many started agents are at work", () => {
+  /** Puts a session's agent on the board as one that `by` started, the way the goal engine does: without reports. */
+  const quietly = async (w: ReturnType<typeof world>, board: Awaited<ReturnType<ReturnType<typeof world>["boot"]>>, child: string, by: string) => {
+    await board.request(child)
+    await board.request(by)
+    const names = await new NameStore(w.storage, `names/${w.projectID}`).all()
+    await new DispatchStore(w.storage, `dispatches/${w.projectID}`).add(child, by, names, { quiet: true })
+  }
+
+  test("is limited, also for starts made at the same moment", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const starts = await Promise.allSettled([1, 2, 3, 4, 5].map(() => board.call("agent_dispatch", boss, { task: "Do the thing" })))
+    expect(starts.filter((s) => s.status === "fulfilled")).toHaveLength(3)
+    expect(String((starts[4] as PromiseRejectedResult).reason)).toContain("the human allows 3 at once")
+    expect(w.sessions.size).toBe(4)
+  })
+
+  test("counts a quiet start, and one that only its subagent works for", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const busy = w.session("busy", { time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    const helped = w.session("helped", { ended: true })
+    const sub = w.session("sub", { parentID: helped, title: "Read", time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    for (const child of [busy, helped]) await quietly(w, board, child, boss)
+    await board.request(sub)
+    await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    await expect(board.call("agent_dispatch", boss, { task: "Do the thing" })).rejects.toThrow("3 started agents are at work")
+  })
+
+  test("a quiet start shows who started it and sends it no report", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const kid = w.session("kid", { ended: true })
+    await quietly(w, board, kid, boss)
+    w.emit("session.execution.succeeded", { sessionID: kid })
+    await sleep(SETTLED)
+    expect(w.to(boss)).toEqual([])
+    const [bossName, kidName] = [w.sessions.get(boss)!.title!, w.sessions.get(kid)!.title!]
+    expect(await board.call("agent_status", boss, { agent: kidName })).toContain(`started by ${bossName}`)
+  }, 10_000)
+})
+
+describe("an agent with a role", () => {
+  // Copies go to a folder of the test's own.
+  let before: string | undefined
+  beforeAll(() => {
+    before = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), "board-data-"))
+  })
+  afterAll(() => {
+    if (before === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = before
+  })
+
+  /** A project that is a repository, with an agent in it. */
+  const project = async () => {
+    const w = world()
+    git(w.root, "init", "-q", "-b", "main")
+    commit(w.root, "src/a.txt")
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const start = async (by: string, input: object) => {
+      const said = await board.call("agent_dispatch", by, { task: "Do the thing", ...input })
+      const { sessionID, location, permissions, model } = w.created.at(-1)!
+      return { said, sessionID, directory: location.directory, permissions, model, name: w.sessions.get(sessionID)!.title! }
+    }
+    return { w, board, boss, start }
+  }
+  const branches = (repo: string) => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n")
+
+  test("works in its own copy on a new branch, and is told so with every request", async () => {
+    const { w, board, boss, start } = await project()
+    const worker = await start(boss, { role: "worker", directory: join(w.root, "src") })
+    expect(worker.said).toContain("as Worker in ")
+    expect(worker.directory).not.toStartWith(w.root)
+    expect(worker.directory).toEndWith(join("", "src"))
+    expect(git(worker.directory, "branch", "--show-current")).toStartWith("board/")
+    expect(worker.permissions).toBeUndefined()
+    for (let i = 0; i < 2; i++) {
+      const system = await board.request(worker.sessionID)
+      expect(system).toContain("# Your role: Worker")
+      expect(system).toContain("on the branch `board/")
+    }
+    expect(await board.request(boss)).not.toContain("# Your role")
+    w.sessions.get(worker.sessionID)!.time = { created: 1, updated: Date.now(), busy: Date.now() }
+    const agent = (await board.rpc("list")).agents.find((a: { sessionID: string }) => a.sessionID === worker.sessionID)
+    expect(agent).toMatchObject({ role: "Worker", startedBy: w.sessions.get(boss)!.title })
+    expect(await board.call("agent_status", boss, { agent: worker.name })).toContain(`${worker.name}, Worker: `)
+  })
+
+  test("reports when it stops, from the folder of its copy", async () => {
+    const { w, boss, start } = await project()
+    const worker = await start(boss, { role: "Worker" })
+    // OpenCode loads the plugin for the copy's folder, and only that instance hears its events.
+    await w.boot(worker.directory)
+    w.sessions.get(worker.sessionID)!.time = { created: 1, updated: Date.now(), busy: 1000, idle: 2000 }
+    w.emit("session.execution.succeeded", { sessionID: worker.sessionID })
+    await sleep(SETTLED)
+    expect(w.to(boss).join("\n")).toContain(`# ${worker.name} Stopped`)
+  }, 10_000)
+
+  test("that only checks gets a throwaway copy of the work it reviews, and may not edit", async () => {
+    const { w, board, boss, start } = await project()
+    const worker = await start(boss, { role: "Worker" })
+    await expect(start(boss, { role: "Reviewer", review: worker.name })).rejects.toThrow("committed nothing")
+    const work = commit(worker.directory, "work.txt")
+    const reviewer = await start(boss, { role: "Reviewer", review: worker.name })
+    expect(reviewer.directory).not.toBe(worker.directory)
+    expect(git(reviewer.directory, "rev-parse", "HEAD")).toBe(work)
+    expect(git(reviewer.directory, "branch", "--show-current")).toBe("")
+    expect(reviewer.permissions).toEqual([{ action: "edit", resource: "*", effect: "deny" }])
+    await until(() => w.to(reviewer.sessionID).length > 0)
+    expect(w.to(reviewer.sessionID)[0]).toContain(`Its own commits: git log ${git(w.root, "rev-parse", "HEAD").slice(0, 12)}..${work.slice(0, 12)}`)
+    expect(await board.request(reviewer.sessionID)).toContain("throwaway copy")
+  })
+
+  test("is refused a review that would not check the named work", async () => {
+    const { board, boss, start } = await project()
+    const worker = await start(boss, { role: "Worker" })
+    commit(worker.directory, "work.txt")
+    await expect(start(boss, { review: worker.name })).rejects.toThrow("a role that checks")
+    await expect(start(boss, { role: "Reviewer", review: worker.name, directory: worker.directory })).rejects.toThrow("not both")
+    await expect(start(boss, { role: "Reviewer", review: "Nobody" })).rejects.toThrow("No agent named")
+    await expect(start(boss, { role: "Painter" })).rejects.toThrow("Roles: Coordinator, Worker, Reviewer.")
+    rmSync(worker.directory, { recursive: true, force: true })
+    await expect(start(boss, { role: "Reviewer", review: worker.name })).rejects.toThrow("has been removed")
+    await expect(board.call("agent_send", boss, { to: worker.name, message: "hello" })).rejects.toThrow("has been removed")
+  })
+
+  test("that leads starts agents without the rate limit, runs no commands, and others start none", async () => {
+    const { w, board, boss, start } = await project()
+    const lead = await start(boss, { role: "Coordinator" })
+    expect(lead.directory).toBe(w.root)
+    expect(lead.permissions).toContainEqual({ action: "shell", resource: "*", effect: "deny" })
+    await until(() => w.to(lead.sessionID).length > 0)
+    expect(w.to(lead.sessionID)[0]).not.toContain("Do not start other agents")
+    await sleep(50)
+    const run = { command: "true", description: "Test", weight: "light" }
+    await expect(board.call("run_queued", lead.sessionID, run)).rejects.toThrow("As Coordinator you do not run commands")
+    const sub = w.session("sub", { parentID: lead.sessionID, title: "Read" })
+    await expect(board.call("run_queued", sub, run)).rejects.toThrow("As Coordinator")
+    await expect(board.call("agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
+
+    for (let i = 0; i < 5; i++) {
+      const worker = await start(lead.sessionID, { role: "Worker" })
+      await until(() => w.to(worker.sessionID).length > 0)
+      await sleep(50)
+    }
+    const worker = w.created.at(-1)!.sessionID
+    await expect(board.call("agent_dispatch", worker, { task: "x" })).rejects.toThrow("As Worker you do not start agents")
+  })
+
+  test("leaves no copy and no branch behind when it cannot be started", async () => {
+    const { w, board, boss } = await project()
+    w.projects.set("*", "another")
+    await expect(board.call("agent_dispatch", boss, { task: "Do the thing", role: "Worker" })).rejects.toThrow(`"${w.root}" belongs to another project`)
+    expect(w.sessions.size).toBe(1)
+    expect(git(w.root, "worktree", "list").split("\n")).toHaveLength(1)
+    expect(branches(w.root)).toEqual(["main"])
+  })
+
+  test("works in the folder itself where there is no repository", async () => {
+    const w = world()
+    const boss = w.session("boss")
+    const board = await w.boot()
+    const said = await board.call("agent_dispatch", boss, { task: "Do the thing", role: "Worker" })
+    expect(w.created[0].location.directory).toBe(w.root)
+    expect(said).toContain("works in the folder itself")
+  })
+
+  test("can be started by the human, with the role's own model", async () => {
+    const { w, board } = await project()
+    const { id } = await board.rpc("saveRole", { name: `Scribe ${w.projectID}`, instructions: "Write.", access: "check", starts: false, model: { id: "m", providerID: "p" } })
+    try {
+      expect((await board.rpc("roles")).roles.map((r: { id: string }) => r.id)).toContain(id)
+      const { sessionID } = await board.rpc("startAgent", { task: "Do the thing", role: `Scribe ${w.projectID}` })
+      expect(w.created.at(-1)).toMatchObject({ sessionID, model: { id: "m", providerID: "p" }, permissions: [{ action: "edit", resource: "*", effect: "deny" }] })
+      await board.rpc("hideRole", { id: "builtin:worker", hidden: true })
+      await expect(board.rpc("startAgent", { task: "Do the thing", role: "Worker" })).rejects.toThrow("no role")
+    } finally {
+      await board.rpc("hideRole", { id: "builtin:worker", hidden: false })
+      await board.rpc("removeRole", { id })
+    }
   })
 })
 

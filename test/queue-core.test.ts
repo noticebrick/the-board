@@ -237,6 +237,7 @@ test("a relative workdir is taken from the session's directory", async () => {
     envFile: undefined,
     owner: async (sessionID: string) => ({ sessionID }),
     sessionInfo: async () => undefined,
+    agentRoles: { get: async () => undefined },
   } as any)
   const run = (workdir: string) => tools.get("run_queued")!.execute({ command: "true", description: "Test", weight: "light", workdir }, { sessionID: "ses_x" })
   await run("web")

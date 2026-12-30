@@ -43,6 +43,8 @@ import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/pr
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
+import { sweepCopies } from "./copy-sweep.js"
+import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 
 // The board's rules live in AGENTS.md, the same file an agent reads in the repository. OpenCode
@@ -484,16 +486,46 @@ export default Plugin.define({
     // An agent that waits for its subagents, or for an agent it started, has not stopped: what they report wakes it.
     const waitsForOthers = async (sessionID: string) => {
       if (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id))) return true
-      for (const [child, by] of Object.entries(await dispatches.all()))
+      for (const [child, by] of Object.entries(await dispatches.reporting()))
         if (by === sessionID && (queue.willWake(child) || activity((await sessionInfo(child))?.time, Date.now()).busy)) return true
       return false
     }
+
+    // The copies agents worked in are removed when they are over. One project's instances share the turn.
+    const sweeping = globalState(`copy-sweep:${projectID}`, () => new Serial(10 * 60_000))
+    const sweep = () =>
+      void sweeping
+        .run(() =>
+          sweepCopies({
+            agentRoles,
+            names: () => names.all(),
+            session: async (sessionID) => {
+              try {
+                const info = (await ctx.session.get({ sessionID })) as { time?: SessionTimes; location?: { directory: string } }
+                return { time: info.time, directory: info.location?.directory }
+              } catch (error) {
+                return notFound(error) ? null : undefined
+              }
+            },
+            waiting: async (sessionID) =>
+              queue.willWake(sessionID) ||
+              (await waitsForOthers(sessionID)) ||
+              (await questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending") ||
+              (await store.list()).some((entry) => entry.sessionID === sessionID),
+            jobFolders: () => queue.snapshot(projectID).jobs.map((job) => job.cwd),
+          }),
+        )
+        .catch(() => undefined)
+    const sweepSoon = setTimeout(sweep, 60_000)
+    const sweeper = setInterval(sweep, 10 * 60_000)
+    sweepSoon.unref?.()
+    sweeper.unref?.()
 
     // An agent that another agent started reports to it by itself when it stops. The wait lets a message that is on its way start
     // the next turn first, and an agent whose own command is still to finish has not stopped: its result wakes it.
     const STOP_SETTLE_MS = 2_000
     const reportStop = async (stop: Stop) => {
-      const by = (await dispatches.all())[stop.sessionID]
+      const by = (await dispatches.reporting())[stop.sessionID]
       if (!by || !firstSight(stop.id)) return
       await new Promise<void>((resolve) => void setTimeout(resolve, STOP_SETTLE_MS).unref?.())
       // null: the session was deleted, which interrupts it first. Nothing else will ever tell the one that started it.
@@ -638,6 +670,8 @@ export default Plugin.define({
     return () => {
       boardRoute?.dispose()
       clearInterval(retry)
+      clearTimeout(sweepSoon)
+      clearInterval(sweeper)
       prWatchers.stop()
       recorder.dispose()
       usage.stop()
