@@ -2,6 +2,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { reviewMethods } from "./review-rpc.js"
 import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
+import { ACCESS } from "./roles.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
 import { withRefusal } from "./refusal.js"
 
@@ -201,6 +202,8 @@ const agent = {
     busy: { type: "boolean" },
     running: { type: "number" },
     helpers: { type: "number" },
+    role: { type: "string" },
+    startedBy: { type: "string" },
     lastActive: { type: ["number", "null"] },
     tasks: {
       type: "array",
@@ -480,6 +483,29 @@ const template = {
   additionalProperties: false,
 } as const
 
+const model = {
+  type: "object",
+  properties: { id: { type: "string" }, providerID: { type: "string" }, variant: { type: "string" } },
+  required: ["id", "providerID"],
+  additionalProperties: false,
+} as const
+
+const role = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    instructions: { type: "string" },
+    access: { enum: [...ACCESS] },
+    starts: { type: "boolean" },
+    model,
+    builtin: { type: "boolean" },
+    hidden: { type: "boolean" },
+  },
+  required: ["id", "name", "instructions", "access", "starts", "builtin", "hidden"],
+  additionalProperties: false,
+} as const
+
 export const TheBoard = Rpc.define({
   id: "the-board",
   methods: withRefusal({
@@ -493,13 +519,13 @@ export const TheBoard = Rpc.define({
       input: none,
       output: {
         type: "object",
-        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, reviewRequest: { type: "string" } },
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } },
         required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
         additionalProperties: false,
       },
     },
     saveSettings: {
-      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, reviewRequest: { type: "string" } }, additionalProperties: false },
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" } }, additionalProperties: false },
       output: none,
     },
     // The saved tasks, one list for the whole installation.
@@ -513,6 +539,25 @@ export const TheBoard = Rpc.define({
     },
     removeTemplate: { input: idOnly, output: none },
     hideTemplate: {
+      input: { type: "object", properties: { id: { type: "string" }, hidden: { type: "boolean" } }, required: ["id", "hidden"], additionalProperties: false },
+      output: none,
+    },
+    // The roles an agent can be started with, one list for the whole installation.
+    roles: {
+      input: none,
+      output: { type: "object", properties: { roles: { type: "array", items: role } }, required: ["roles"], additionalProperties: false },
+    },
+    saveRole: {
+      input: {
+        type: "object",
+        properties: { id: { type: "string" }, name: { type: "string" }, instructions: { type: "string" }, access: { enum: [...ACCESS] }, starts: { type: "boolean" }, model },
+        required: ["name", "instructions", "access", "starts"],
+        additionalProperties: false,
+      },
+      output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    },
+    removeRole: { input: idOnly, output: none },
+    hideRole: {
       input: { type: "object", properties: { id: { type: "string" }, hidden: { type: "boolean" } }, required: ["id", "hidden"], additionalProperties: false },
       output: none,
     },
@@ -607,7 +652,7 @@ export const TheBoard = Rpc.define({
       output: none,
     },
     startAgent: {
-      input: { type: "object", properties: { task: { type: "string" }, directory: { type: "string" } }, required: ["task"], additionalProperties: false },
+      input: { type: "object", properties: { task: { type: "string" }, directory: { type: "string" }, role: { type: "string" } }, required: ["task"], additionalProperties: false },
       output: { type: "object", properties: { sessionID: { type: "string" }, name: { type: "string" } }, required: ["sessionID", "name"], additionalProperties: false },
     },
     // "Restart when idle", its cancel, and restarting at once. Only the board's view calls it.

@@ -8,6 +8,8 @@ import { replaceFile } from "./proc.js"
 export type Settings = {
   capacity?: number
   stuckMinutes?: number
+  /** How many agents started by other agents may be at work at once in one project. */
+  maxAgents?: number
   /** The comment on a new PR. An empty text posts none. */
   reviewRequest?: string
 }
@@ -15,7 +17,8 @@ export type Settings = {
 /** The settings as the board uses them now, with where they come from already worked out. */
 export type SettingsInUse = Required<Settings> & { heavyCost: number }
 
-const RANGES = { capacity: [1, 64], stuckMinutes: [1, 1440] } as const
+const RANGES = { capacity: [1, 64], stuckMinutes: [1, 1440], maxAgents: [1, 20] } as const
+export const MAX_AGENTS = 3
 
 export const defaultSettingsFile = () => join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "the-board", "settings.json")
 
@@ -48,12 +51,13 @@ export class SettingsStore {
     return {
       ...(valid("capacity", data.capacity) ? { capacity: data.capacity } : {}),
       ...(valid("stuckMinutes", data.stuckMinutes) ? { stuckMinutes: data.stuckMinutes } : {}),
+      ...(valid("maxAgents", data.maxAgents) ? { maxAgents: data.maxAgents } : {}),
       ...(typeof data.reviewRequest === "string" ? { reviewRequest: data.reviewRequest } : {}),
     }
   }
 
   save(change: Settings) {
-    for (const name of ["capacity", "stuckMinutes"] as const)
+    for (const name of ["capacity", "stuckMinutes", "maxAgents"] as const)
       if (change[name] !== undefined && !valid(name, change[name])) throw new Error(`${name} must be a whole number from ${RANGES[name][0]} to ${RANGES[name][1]}.`)
     const next = { ...this.read(), ...change, ...(change.reviewRequest === undefined ? {} : { reviewRequest: change.reviewRequest.trim() }) }
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })

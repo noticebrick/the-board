@@ -10,6 +10,10 @@ export type AgentInfo = {
   running: number
   /** How many subagents of the agent are in a turn right now. Left out when none is. */
   helpers?: number
+  /** The name of the role it was started with. */
+  role?: string
+  /** The name of the agent that started it. */
+  startedBy?: string
   /** When the agent last did something: now while it is busy, null when the session does not say. */
   lastActive: number | null
   /** Its tasks that are not closed or archived, the ones in progress first. */
@@ -82,6 +86,10 @@ export function buildAgents(input: {
   running?: Record<string, number>
   /** Subagents in a turn per main agent. */
   helpers?: Record<string, number>
+  /** Role names per session. */
+  roles?: Record<string, string>
+  /** Which session started which, by the started one. */
+  startedBy?: Record<string, string>
   now: number
 }): AgentInfo[] {
   const agents: AgentInfo[] = []
@@ -105,9 +113,11 @@ export function buildAgents(input: {
       .filter((e) => e.sessionID === sessionID)
       .toSorted((a, b) => b.updatedAt - a.updatedAt)
       .map((e) => ({ url: e.url, pr: e.pr, title: e.title, state: e.state as string }))
+    const role = input.roles?.[sessionID]
+    const startedBy = input.names[input.startedBy?.[sessionID] ?? ""]
     const recent = lastActive !== null && input.now - lastActive < RECENT_MS
     if (!atWork && !recent && tasks.length === 0 && prs.length === 0) continue
-    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), lastActive, tasks, prs })
+    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs })
   }
   return agents.toSorted(
     (a, b) => Number(isActive(b)) - Number(isActive(a)) || Number(b.busy) - Number(a.busy) || (b.lastActive ?? 0) - (a.lastActive ?? 0) || a.name.localeCompare(b.name),

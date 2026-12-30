@@ -115,6 +115,7 @@ export type AgentStatus = {
   name: string
   me: boolean
   startedBy?: string
+  role?: string
   /** Undefined for an agent that was not active lately and has nothing open. */
   agent?: AgentInfo
   jobs: StatusJob[]
@@ -124,10 +125,10 @@ export type AgentStatus = {
 }
 
 /** One agent as agent_status shows it. */
-export function formatStatus({ name, me, startedBy, agent, jobs, subagents, questions }: AgentStatus, now: number) {
+export function formatStatus({ name, me, startedBy, role, agent, jobs, subagents, questions }: AgentStatus, now: number) {
   const state = agent ? lastSeen(agent, now) : "nothing open, not active lately"
   return [
-    `${name}${me ? " (you)" : ""}: ${state}${startedBy ? `, started by ${startedBy}` : ""}`,
+    `${name}${me ? " (you)" : ""}${role ? `, ${role}` : ""}: ${state}${startedBy ? `, started by ${startedBy}` : ""}`,
     ...list("Commands", jobs.map((j) => `${j.description} (${j.id}) [${j.paused ? "paused" : j.state}]`)),
     ...list("Subagents at work", subagents ?? []),
     ...openWork(agent, questions),

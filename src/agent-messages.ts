@@ -30,12 +30,13 @@ export function formatMessage(from: string, message: string) {
 }
 
 /** The first prompt of an agent another agent started. It has no other context, so it says who started it, what for, and how to report. */
-export function formatDispatch(from: string, name: string, task: string) {
+export function formatDispatch(from: string, name: string, task: string, about: string[] = []) {
   return [
     `# You were started by ${from}`,
     `You are ${name}, a new agent on this project. ${from}, another agent, started you (not the human) to do the task below.`,
     "## Task",
     task.trim(),
+    ...about,
     [
       "## How to work",
       "- Add a task for this work to the roadmap with task_update before you start, and keep its status current.",

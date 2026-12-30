@@ -1,6 +1,8 @@
 import type { Plugin } from "@opencode/plugin"
 import type { AgentInfo, SessionTimes } from "../agents.js"
 import type { DispatchStore } from "../dispatches.js"
+import type { AgentRoleStore } from "../roles.js"
+import type { RoleStore } from "../role-store.js"
 import type { Context as ForgeContext } from "../forge.js"
 import type { NameStore } from "../names.js"
 import type { CommandQueue, QueueOptions } from "../queue.js"
@@ -44,6 +46,11 @@ export type Services = {
   names: NameStore
   /** Which agent started which. */
   dispatches: DispatchStore
+  /** The roles there are, and the one each agent was started with. */
+  roles: RoleStore
+  agentRoles: AgentRoleStore
+  /** How many agents started by other agents may be at work at once. */
+  maxAgents: () => number
   /** What every agent is doing, as the board shows it. */
   agents: () => Promise<AgentInfo[]>
   /** The text of the session's last reply, or undefined when it wrote none since `since`. */

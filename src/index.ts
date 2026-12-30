@@ -8,12 +8,14 @@ import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
-import { createSession, registerAgentTools, registerDispatchTool, registerStatusTool } from "./tools/agents.js"
+import { registerAgentTools, registerDispatchTool, registerStatusTool, startWithRole } from "./tools/agents.js"
 import { globalState } from "./json-store.js"
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
-import { settingsStore, type Settings } from "./settings.js"
+import { MAX_AGENTS, settingsStore, type Settings } from "./settings.js"
+import { AgentRoleStore, findRole, roleText } from "./roles.js"
+import { roleStore, type RoleInput } from "./role-store.js"
 import { QUIET_MS } from "./stuck.js"
 import { REVIEW_REQUEST } from "./tools/watcher.js"
 import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
@@ -60,6 +62,7 @@ export default Plugin.define({
     const settings = settingsStore()
     const queue = queueSingleton({ ...options, ...(settings.get().capacity === undefined ? {} : { capacity: settings.get().capacity }) })
     const stuckMinutes = () => settings.get().stuckMinutes ?? options.stuckMinutes ?? QUIET_MS / 60_000
+    const maxAgents = () => settings.get().maxAgents ?? MAX_AGENTS
     const reviewRequest = () => (settings.get().reviewRequest ?? (options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest || "")).trim()
     const restart = restartControl()
     const accounts = accountStoreSingleton()
@@ -70,6 +73,9 @@ export default Plugin.define({
     const tasks = new TaskStore(ctx.storage, `tasks/${projectID}`)
     const names = new NameStore(ctx.storage, `names/${projectID}`)
     const dispatches = new DispatchStore(ctx.storage, `dispatches/${projectID}`)
+    const agentRoles = new AgentRoleStore(ctx.storage, `agent-roles/${projectID}`)
+    await agentRoles.all()
+    const roles = roleStore()
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
 
     // OpenCode keeps a session's folder under `location`.
@@ -111,7 +117,8 @@ export default Plugin.define({
           helpers[id] = (await workingSubagents(id, cached)).length
         }),
       )
-      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, now: Date.now() })
+      const given = Object.fromEntries(Object.entries(await agentRoles.all()).map(([id, role]) => [id, role.name]))
+      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, roles: given, startedBy: await dispatches.all(), now: Date.now() })
     }
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
@@ -170,7 +177,7 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
-      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), reviewRequest: reviewRequest() }),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest() }),
       saveSettings: async (input) => {
         const change = input as Settings
         settings.save(change)
@@ -187,6 +194,17 @@ export default Plugin.define({
       hideTemplate: async (input) => {
         const { id, hidden } = input as { id: string; hidden: boolean }
         templates.hide(id, hidden)
+        return {}
+      },
+      roles: async () => ({ roles: roles.list() }),
+      saveRole: async (input) => ({ id: roles.save(input as RoleInput) }),
+      removeRole: async (input) => {
+        roles.remove((input as { id: string }).id)
+        return {}
+      },
+      hideRole: async (input) => {
+        const { id, hidden } = input as { id: string; hidden: boolean }
+        roles.hide(id, hidden)
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
@@ -254,11 +272,9 @@ export default Plugin.define({
         return {}
       },
       startAgent: async (input) => {
-        const { task, directory } = input as { task: string; directory?: string }
+        const { task, directory, role } = input as { task: string; directory?: string; role?: string }
         if (!task.trim()) throw new Error("The task is empty.")
-        const sessionID = await createSession(ctx, projectID, directory?.trim() || ctx.location.directory)
-        const name = await names.assign(sessionID, async () => true)
-        await ctx.session.update({ sessionID, title: name }).catch(() => undefined)
+        const { sessionID, name } = await startWithRole({ ctx, projectID, names, agentRoles }, { directory: directory?.trim() || ctx.location.directory, role: role ? findRole(roles.list(), role) : undefined })
         await prompt(sessionID, task.trim())
         notify()
         return { sessionID, name }
@@ -559,6 +575,12 @@ export default Plugin.define({
             event.system.push({ type: "text", text: AGENTS })
           })
 
+    // With every request, and not in the first prompt, so that a summary of a long session does not lose it.
+    const roleRules = await ctx.session.hook("context", async (event) => {
+      const role = await agentRoles.get(event.sessionID)
+      if (role) event.system.push({ type: "text", text: roleText(role) })
+    })
+
     const sessionExists = async (sessionID: string) => {
       try {
         await ctx.session.get({ sessionID })
@@ -599,7 +621,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
+    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
     await ctx.tool.transform((editor) => {
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)
@@ -622,6 +644,7 @@ export default Plugin.define({
       userActive.abort()
       for (const guard of rawGuards) void guard.dispose()
       void rules?.dispose()
+      void roleRules.dispose()
       for (const hook of toolTracking) void hook.dispose()
       void naming?.dispose()
       void keepName?.dispose()

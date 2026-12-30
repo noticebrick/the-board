@@ -4,7 +4,7 @@ import { loopScript, quote, type Weight } from "../queue.js"
 import { WINDOWS } from "../windows.js"
 import { requireCapital, text, type Editor, type Services } from "./context.js"
 
-export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envFile, owner, sessionInfo }: Services) {
+export function registerQueueTools(editor: Editor, { agentRoles, ctx, queue, projectID, envFile, owner, sessionInfo }: Services) {
   editor.add({
     name: "run_queued",
     options: { codemode: false },
@@ -69,6 +69,8 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
       requireCapital("description", args.description)
       const session = await sessionInfo(context.sessionID)
       const { sessionID, subagent } = await owner(context.sessionID)
+      const role = await agentRoles.get(sessionID)
+      if (role?.access === "plan") throw new Error(`As ${role.name} you do not run commands. Give it to an agent you start.`)
       const base = session?.directory ?? ctx.location.directory
       // A relative folder would otherwise be resolved against the server's own.
       const cwd = args.workdir === undefined ? base : isAbsolute(args.workdir) ? args.workdir : resolve(base, args.workdir)
