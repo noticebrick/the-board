@@ -1,4 +1,4 @@
-import { buttonsFor, goalFromIssue, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { buttonsFor, goalFromIssue, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -31,11 +31,11 @@ export const workFor = (acts: Acts | undefined, url: string): Work => workOn(url
 const BROKEN = ["resolving_conflicts", "fixing_ci"]
 export const rowButtons = (target: Target, work: Work) => buttonsFor(target.on, work, { head: target.head, broken: BROKEN.includes(target.entry?.state ?? "") })
 
-const TONES = { working: "accent", stopped: "status-warning", done: "status-success" } as const
+const TONES = { working: "accent", stopped: "status-warning", findings: "status-warning", done: "status-success" } as const
 
 const statusRow = (ui: UiLibrary, action: Action, findings: Finding[], size: number, end?: UiNode) =>
   ui.row({ w: "full", gap: 6, align: "start" }, [
-    ui.box({ w: 6, h: 6, radius: 3, mt: size === 11 ? 4 : 6, fill: TONES[action.state] }),
+    ui.box({ w: 6, h: 6, radius: 3, mt: size === 11 ? 4 : 6, fill: TONES[toneOf(action, findings)] }),
     ui.text(fitted(statusLine(action, findings), 40), { size, lineHeight: size === 11 ? 14 : 18, color: "text-muted", wrap: true, maxLines: 3, grow: 1, shrink: true, minW: 0 }),
     end ?? null,
   ])
@@ -72,10 +72,15 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
   )
 }
 
+const badges = (ui: UiLibrary, labels: string[]) =>
+  labels.length
+    ? ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, role: "group", label: "Labels" }, labels.map((text) => ui.badge({ key: `label:${text}`, text, variant: "subtle" })))
+    : null
+
 export const hostLines = (kit: Kit, item: Item) => [
   kit.title(item.title, { maxLines: 2 }),
   kit.small(dots(`#${item.number}`, item.author, ago(item.createdAt, kit.now), item.draft && "Draft")),
-  item.labels.length ? kit.small(fitted(item.labels.join(" · "), 40), { color: "text-muted", maxLines: 2 }) : null,
+  badges(kit.ui, item.labels),
 ]
 
 /** The Issues tab. */
@@ -369,11 +374,34 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     return actions.map((action) => {
       const result = action.result
       const open = !!result && (action.id === shown) !== toggled.has(action.id)
+      const fold = open ? "Hide result" : "Show result"
       const found = result ? findings.filter((item) => result.findings.includes(item.id)).sort((a, b) => a.priority.localeCompare(b.priority)) : []
       const pr = action.pr
       return card(`action:${action.id}`, [
         ui.col({ w: "full", gap: 8, px: 12, py: 10 }, [
-          statusRow(ui, action, findings, 13, muted(age(action.finishedAt ?? action.startedAt, System.Now()), { wrap: false })),
+          statusRow(
+            ui,
+            action,
+            findings,
+            13,
+            ui.row({ gap: 4, align: "center" }, [
+              muted(age(action.finishedAt ?? action.startedAt, System.Now()), { wrap: false }),
+              result
+                ? ui.iconButton({
+                    key: `result:${action.id}`,
+                    icon: open ? "chevron-down" : "chevron-right",
+                    variant: "ghost-muted",
+                    size: "small",
+                    label: fold,
+                    help: fold,
+                    onPress: on(() => {
+                      if (!toggled.delete(action.id)) toggled.add(action.id)
+                      changed.Fire()
+                    }),
+                  })
+                : null,
+            ]),
+          ),
           action.instruction ? muted(fitted(`Instruction: ${action.instruction}`, 36)) : null,
           action.problem ? note(action.problem, "danger") : null,
           ...(open
@@ -386,7 +414,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
               ]
             : []),
           ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
-            link(`session:${action.id}`, "Go to session", () => {
+            link(`session:${action.id}`, `Go to ${action.agent}`, () => {
               leave()
               host.session(feed, action.sessionID, action.agent)
             }),
@@ -400,12 +428,6 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
               ? link(`pr:${action.id}`, `Open PR #${numberIn(pr)}`, () => {
                   leave()
                   host.pull(feed, { on: "pr", number: numberIn(pr)!, url: pr, title: action.title })
-                })
-              : null,
-            result
-              ? link(`result:${action.id}`, open ? "Hide result" : "Show result", () => {
-                  if (!toggled.delete(action.id)) toggled.add(action.id)
-                  changed.Fire()
                 })
               : null,
             result && action.posted ? link(`posted:${action.id}`, "Open comment", () => host.browser(action.posted!.url)) : null,
@@ -489,7 +511,8 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ui.row({ w: "full", gap: 8, align: "start" }, [
           ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
             ui.text(fitted(`#${target.number} ${detail?.title ?? target.title}`, 36), { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true, maxLines: 3, selectable: true }),
-            detail ? muted(dots(detail.state === "open" ? "Open" : "Closed", detail.author, ago(detail.createdAt, System.Now()), detail.labels.join(", "))) : null,
+            detail ? muted(dots(detail.state === "open" ? "Open" : "Closed", detail.author, ago(detail.createdAt, System.Now()))) : null,
+            badges(ui, detail?.labels ?? target.item?.labels ?? []),
           ]),
           ui.iconButton({ key: "item-copy", icon: "copy", variant: "ghost-muted", label: "Copy link", help: "Copy link", onPress: view.Handler(() => System.CopyText(target.url)) }),
           ui.iconButton({ key: "item-reload", icon: "refresh", variant: "ghost-muted", label: "Reload", help: "Reload", onPress: view.Handler(() => void Promise.all([read(feed, target), host.reload(feed, true)])) }),

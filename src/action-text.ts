@@ -106,6 +106,10 @@ export function buttonsFor(on: "issue" | "pr", work: Work, state: { head?: strin
 
 export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined
 
+/** The colour of an action's dot: a finished review with findings still open asks for attention. */
+export const toneOf = (action: Action, findings: Finding[] = []) =>
+  action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => f.state === "open" && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
+
 /** One line on what an action is doing or came to. */
 export function statusLine(action: Action, findings: Finding[] = []): string {
   if (action.state === "working") return `${action.agent} is ${KINDS[action.kind].doing}`

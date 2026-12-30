@@ -35,7 +35,8 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       return host
     },
     pull(number: number, title: string, { head = `head${number}`, branch = `topic-${number}`, body = "", author = "stranger", patch = "", mergeable = true, from = `${owner}/${repo}` } = {}) {
-      pulls.push({ id: ++ids, number, title, body, user: { login: author }, labels: [], created_at: day(number), state: "open", draft: false, mergeable, changed_files: patch ? 1 : 0, additions: 0, deletions: 0, head: { ref: branch, sha: head, repo: { full_name: from } }, base: { ref: "main", sha: "base" } })
+      const lines = (sign: string) => patch.split("\n").filter((line) => line.startsWith(sign) && !line.startsWith(sign.repeat(3))).length
+      pulls.push({ id: ++ids, number, title, body, user: { login: author }, labels: [], created_at: day(number), state: "open", draft: false, mergeable, changed_files: patch ? 1 : 0, additions: lines("+"), deletions: lines("-"), head: { ref: branch, sha: head, repo: { full_name: from } }, base: { ref: "main", sha: "base" } })
       comments.set(number, [])
       reviews.set(number, [])
       if (patch) patches.set(number, patch)
@@ -90,7 +91,8 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       }
       if ((found = rest.match(/^pulls\/(\d+)\/files$/))) {
         const patch = patches.get(Number(found[1])) ?? ""
-        return paged([...patch.matchAll(/^diff --git a\/(\S+)/gm)].map((match) => ({ filename: match[1], status: "changed", additions: 1, deletions: 0 })))
+        const { additions, deletions } = pulls.find((item) => item.number === Number(found![1]))!
+        return paged([...patch.matchAll(/^diff --git a\/(\S+)/gm)].map((match) => ({ filename: match[1], status: "changed", additions, deletions })))
       }
       if ((found = rest.match(/^pulls\/(\d+)\/reviews$/))) {
         const number = Number(found[1])

@@ -26,6 +26,8 @@ export type ReviewWork = {
   /** `quiet`: another button of the window is the main one. */
   buttons(view: View, at: At, state: { broken: boolean; quiet: boolean }, also: { id: string; title: string; icon: IconName; run(): void }[]): UiNode[]
   load(feed: Feed, entry: Entry): void
+  /** Whether the board has reviewed it, and whether findings of its reviews are open. */
+  standing(feed: Feed, entry: Entry): { reviewed: boolean; flagged: boolean }
   version(): number
 }
 export type At = { feed: Feed; entry: Entry; narrow: boolean; back(): void; leave(): void }
@@ -183,6 +185,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
         ])
       }
 
+      const toSessionWords = entry.agent ? `Go to ${entry.agent}` : "Go to session"
       const toSession = () => {
         close()
         act.session(mine.feed, entry)
@@ -191,10 +194,13 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
       // On a narrow screen the links go into the menu of the other actions, when there is one.
       const mergeable = review?.state === "OPEN" && !!review.methods.length && !mine.outside
       const broken = !!review && (review.conflicts === "conflicting" || review.checks.some((check) => check.state === "fail"))
-      const own = extra.buttons(view, at, { broken, quiet: mergeable && !review.blocked }, narrow
+      const standing = extra.standing(mine.feed, entry)
+      // Merging stays possible, but what has to be fixed comes first.
+      const needsFix = broken || standing.flagged
+      const own = extra.buttons(view, at, { broken, quiet: mergeable && !review.blocked && !needsFix }, narrow
         ? [
             { id: "browser", title: "Open in browser", icon: "arrow-up-right" as const, run: () => act.browser(entry.url) },
-            ...(entry.sessionID ? [{ id: "session", title: "Go to session", icon: "speech-bubble" as const, run: toSession }] : []),
+            ...(entry.sessionID ? [{ id: "session", title: toSessionWords, icon: "speech-bubble" as const, run: toSession }] : []),
           ]
         : [])
       const folded = narrow && own.length > 0
@@ -246,17 +252,17 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
             ]
           : [
               folded ? null : ui.button({ key: "review-browser", text: "Open in browser", variant: "ghost", onPress: on(() => act.browser(entry.url)) }),
-              entry.sessionID && !folded ? ui.button({ key: "review-session", text: "Go to session", variant: "ghost", onPress: on(toSession) }) : null,
+              entry.sessionID && !folded ? ui.button({ key: "review-session", text: toSessionWords, variant: "ghost", onPress: on(toSession) }) : null,
               ui.button({ key: "review-close", text: "Close", variant: "neutral", onPress: on(close) }),
               ...own,
-              mergeable ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
+              mergeable ? ui.button({ key: "review-merge", text: "Merge", variant: needsFix ? "neutral" : "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
             ]
 
       return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.row({ w: "full", gap: 8, align: "start" }, [
           ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
             ui.text(`${entry.pr ? `#${entry.pr} ` : ""}${review?.title ?? entry.title}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true, maxLines: 2 }),
-            review ? muted(dots(review.draft ? "Draft" : STATES[review.state], DECISIONS[review.review] ?? review.review, CONFLICTS[review.conflicts], `${review.branch} \u2192 ${review.base}`)) : null,
+            review ? muted(dots(review.draft ? "Draft" : STATES[review.state], review.review === "NONE" && extra.standing(mine.feed, entry).reviewed ? "" : (DECISIONS[review.review] ?? review.review), CONFLICTS[review.conflicts], `${review.branch} \u2192 ${review.base}`)) : null,
           ]),
           ui.iconButton({ key: "review-copy", icon: "copy", variant: "ghost-muted", label: "Copy link", help: "Copy link", onPress: on(() => System.CopyText(entry.url)) }),
           ui.iconButton({

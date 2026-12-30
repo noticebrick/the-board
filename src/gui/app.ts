@@ -15,7 +15,7 @@ import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { createGoals } from "./goals.js"
-import { createItems, entryTarget, pullOf, pullTarget, type Target } from "./items.js"
+import { createItems, entryTarget, pullOf, pullTarget, workFor, type Target } from "./items.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
 import { createOutput } from "./output.js"
@@ -582,6 +582,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
           const target = offered(feed, entry)
           if (target) void items.read(feed, target)
         }),
+      standing: (feed, entry) => {
+        const work = workFor(extras.of(feed).acts, entry.url)
+        return { reviewed: work.actions.some((action) => action.kind === "review" && !!action.result), flagged: work.open.length > 0 }
+      },
       version: items.version,
     },
   )

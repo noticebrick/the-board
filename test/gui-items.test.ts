@@ -63,6 +63,7 @@ describe("the Issues tab", () => {
     const { host, draw, dialog, press, called } = await open("issues")
     const text = words(draw())
     for (const part of ["Issues 1", "Crash on start", "#12", "stranger", "bug", "Implement"]) expect(text).toContain(part)
+    expect(walk(draw()).filter((node) => node.type === "badge").map((node) => node.props.text)).toEqual(["bug"])
     await press(draw(), "implement:issue:12")
     const start = dialog("start-action")
     expect(words(start)).toContain("Implement issue #12")
@@ -107,6 +108,10 @@ describe("the Issues tab", () => {
 
   test("closes an issue after asking, with the comment typed there", async () => {
     const { host, draw, dialog, press, called } = await open("issues")
+    await press(draw(), "issue:12")
+    // The window's own "Close" only closes the window.
+    await press(dialog("issue"), "item-close")
+    expect([called("closeItem"), host.done.prompts]).toEqual([[], []])
     await press(draw(), "issue:12")
     host.reply.menu = "close"
     host.reply.prompt = "Not ours"
@@ -163,10 +168,24 @@ describe("the PRs tab", () => {
     await press(draw(), `pr:${mine.url}`)
     const window = dialog("review")
     for (const part of ["One bug.", "F1 · P1 · Crash", "src/a.ts:3", "Post review"]) expect(words(window)).toContain(part)
-    expect(byKey(window, "item-fix")).toBeDefined()
-    expect(byKey(window, "review-merge")).toBeDefined()
+    // What has to be fixed comes before the merge, and the finished review asks for attention.
+    expect(byKey(window, "item-fix")!.props.variant).toBe("primary")
+    expect(byKey(window, "review-merge")!.props.variant).toBe("neutral")
+    expect(walk(window).some((node) => node.props.fill === "status-warning")).toBe(true)
+    expect(byKey(window, "review-session")!.props.text).toBe("Go to Cleo")
+    expect(byKey(window, "session:r1")!.props.text).toBe("Go to Bo")
+    expect(words(window)).not.toContain("No review")
     await press(draw(), `other:9`)
     expect(byKey(dialog("review"), "review-merge")).toBeUndefined()
+  })
+
+  test("keeps Merge the main button when the review found nothing", async () => {
+    const review = { url: mine.url, number: 7, title: mine.title, state: "OPEN", draft: false, head: mine.head, branch: "b", base: "main", review: "NONE", conflicts: "none", checks: [], blocked: null, methods: [{ id: "merge", label: "Merge" }], files: [], fileCount: 0, additions: 0, deletions: 0, omitted: 0 }
+    const clean = { ...reviewed, result: { ...reviewed.result!, findings: [] } }
+    const { draw, dialog, press } = await open("prs", { actions: { actions: [clean], findings: {}, post: {}, roles }, prReview: review })
+    expect(walk(draw()).some((node) => node.props.fill === "status-success")).toBe(true)
+    await press(draw(), `pr:${mine.url}`)
+    expect(byKey(dialog("review"), "review-merge")!.props.variant).toBe("primary")
   })
 
   test("on a narrow screen puts the links of the window into the menu", async () => {
@@ -175,7 +194,7 @@ describe("the PRs tab", () => {
     await press(draw(), `pr:${mine.url}`)
     expect(byKey(dialog("review"), "review-browser")).toBeUndefined()
     await press(dialog("review"), "item-more")
-    expect(host.done.menus.at(-1).items.map((item: any) => item.title).filter(Boolean)).toEqual(["Fix", "Comment", "Open in browser", "Go to session", "Close PR"])
+    expect(host.done.menus.at(-1).items.map((item: any) => item.title).filter(Boolean)).toEqual(["Fix", "Comment", "Open in browser", "Go to Cleo", "Close PR"])
   })
 
   test("leads from a task and from an agent to the issue the board started them on", async () => {
