@@ -56,6 +56,11 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     archive: (input) => raw.archive(input, where()),
     deleteTask: (input) => raw.deleteTask(input, where()),
     btw: (input) => raw.btw(input, where()),
+    jobLog: (input) => raw.jobLog(input, where()) as ReturnType<BoardApi["jobLog"]>,
+    cancelJob: (input) => raw.cancelJob(input, where()),
+    messageAgent: (input) => raw.messageAgent(input, where()),
+    stopAgent: (input) => raw.stopAgent(input, where()),
+    startAgent: (input) => raw.startAgent(input, where()) as ReturnType<BoardApi["startAgent"]>,
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }

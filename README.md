@@ -98,8 +98,9 @@ Open the board with the `/board` slash command or **Open board** in the command 
 | Agents    | Every agent with a PRs box and a Tasks box, and when it was last active ("working now", "active 12m ago"). Select one to go to its session. |
 
 `up` and `down` move the selection, `return` opens it, `escape` or `q` closes the panel. Clicking works too. A PR or
-a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a job in the
-queue panel at the bottom goes straight to the session that started it.
+a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in
+the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
+started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
 
 ### Web
 

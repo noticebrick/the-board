@@ -321,6 +321,11 @@ export function createHttpApi(
     archive: (input) => call("archive", input),
     deleteTask: (input) => call("deleteTask", input),
     btw: (input) => call("btw", input),
+    jobLog: (input) => call("jobLog", input),
+    cancelJob: (input) => call("cancelJob", input),
+    messageAgent: (input) => call("messageAgent", input),
+    stopAgent: (input) => call("stopAgent", input),
+    startAgent: (input) => call("startAgent", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

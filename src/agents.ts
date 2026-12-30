@@ -1,5 +1,5 @@
 import type { Entry } from "./store.js"
-import type { Task, TaskStatusID } from "./tasks.js"
+import { isClosed, type Task, type TaskStatusID } from "./tasks.js"
 
 export type AgentInfo = {
   sessionID: string
@@ -10,7 +10,7 @@ export type AgentInfo = {
   running: number
   /** When the agent last did something: now while it is busy, null when the session does not say. */
   lastActive: number | null
-  /** Its tasks that are not completed or archived, the ones in progress first. */
+  /** Its tasks that are not closed or archived, the ones in progress first. */
   tasks: { id: string; title: string; status: TaskStatusID }[]
   /** Its pull requests on the board. */
   prs: { url: string; pr: number | null; title: string; state: string }[]
@@ -44,7 +44,7 @@ export function lastSeen(agent: Pick<AgentInfo, "busy" | "running" | "lastActive
   return span === "just now" ? span : `active ${span}`
 }
 
-const RANK: Record<TaskStatusID, number> = { working: 0, blocked: 1, in_review: 2, pending: 3, completed: 4 }
+const RANK: Record<TaskStatusID, number> = { waiting_human: 0, working: 1, verifying: 2, blocked: 3, ready: 4, in_review: 5, pending: 6, paused: 7, completed: 8, cancelled: 9 }
 
 /**
  * True when OpenCode says the session's last turn has ended: it has never run one, or its last idle is not before its last busy.
@@ -87,7 +87,7 @@ export function buildAgents(input: {
     // A command that is running is activity too, so the agent was last active just now.
     const lastActive = running > 0 ? input.now : turn.lastActive
     const tasks = input.tasks
-      .filter((t) => t.sessionID === sessionID && !t.archived && t.status !== "completed")
+      .filter((t) => t.sessionID === sessionID && !t.archived && !isClosed(t))
       .toSorted((a, b) => RANK[a.status] - RANK[b.status] || b.updatedAt - a.updatedAt)
       .map((t) => ({ id: t.id, title: t.title, status: t.status }))
     const prs = input.entries

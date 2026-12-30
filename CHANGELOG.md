@@ -4,6 +4,12 @@
 
 First public release.
 
+- Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
+  (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
+  instead of being lost.
+- The board shows a command's output. Select one in the queue panel to follow it while it runs or to read it afterwards, and cancel it
+  from the same window.
+- Agents can be started, messaged and stopped from the Agents tab, without opening their sessions.
 - A question can take several answers. With `multiple: true`, `board_ask` shows its options as checkboxes, and the agent gets the picked
   ones as a list, with any text the human added.
 - Subagents can use the board. Their tasks, PRs, questions and queued commands belong to the main agent that started them, and results,

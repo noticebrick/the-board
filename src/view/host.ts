@@ -10,6 +10,8 @@ import type { Snapshot } from "../board.js"
  * tab on OpenTUI's wasm build (host: the web entry). Nothing here may mention OpenCode, Node or the DOM.
  */
 
+export type JobLog = { text: string; next: number; skipped: boolean; state: "queued" | "running" | "finished"; exitCode: number | null }
+
 /** The calls the view makes to the board server. Mirrors the TheBoard RPC in ../rpc.ts. */
 export interface BoardApi {
   /**
@@ -25,6 +27,12 @@ export interface BoardApi {
   archive(input: { id: string }): Promise<unknown>
   deleteTask(input: { id: string }): Promise<unknown>
   btw(input: { id: string; text: string }): Promise<unknown>
+  /** A command's output from `offset` on, or its last part. `next` is the offset to go on from. */
+  jobLog(input: { id: string; offset?: number }): Promise<JobLog>
+  cancelJob(input: { id: string }): Promise<unknown>
+  messageAgent(input: { sessionID: string; text: string }): Promise<unknown>
+  stopAgent(input: { sessionID: string }): Promise<unknown>
+  startAgent(input: { task: string; directory?: string }): Promise<{ sessionID: string; name: string }>
   /** The accounts the board signs in to git hosts with, as this project sees them. Never a token. */
   accounts(): Promise<{ accounts: AccountRow[] }>
   /** Adds an account: the host checks the token and says whose it is. A token that does not work is refused with the host's reason. */

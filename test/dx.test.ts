@@ -4,7 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readLog } from "../src/proc.ts"
 import { CommandQueue } from "../src/queue.ts"
+import { buildRoadmap } from "../src/roadmap.ts"
+import { canArchive, TASK_STATUS_IDS, TaskStore } from "../src/tasks.ts"
 import { formatAnswer } from "../src/view/answer.ts"
+import { readableLog } from "../src/view/log.ts"
 
 describe("formatAnswer", () => {
   test("one label is sent as it is, several as a list", () => {
@@ -15,6 +18,51 @@ describe("formatAnswer", () => {
     expect(formatAnswer(["A", "B"], " and fast ")).toBe("- A\n- B\n\nand fast")
     expect(formatAnswer([], "Neither")).toBe("Neither")
     expect(formatAnswer([])).toBe("")
+  })
+})
+
+describe("task statuses", () => {
+  const store = async (...stored: object[]) => {
+    const data = new Map<string, unknown>([["t", stored.map((t) => ({ title: "T", parent: null, note: "", sessionID: "s", archived: false, createdAt: 0, updatedAt: 0, ...t }))]])
+    return new TaskStore({ get: async (key) => data.get(key), set: async (key, value) => void data.set(key, value) }, "t")
+  }
+
+  test("a cancelled subtask does not hold up its parent", async () => {
+    const tasks = await store({ id: "a", status: "in_review" }, { id: "kid", status: "cancelled", parent: "a" })
+    expect((await tasks.finish("a", 0))?.status).toBe("completed")
+    expect(canArchive(await tasks.list(), (await tasks.get("a"))!)).toBe(true)
+  })
+
+  test("a task on hold keeps its parent open", async () => {
+    const tasks = await store({ id: "a", status: "ready" }, { id: "kid", status: "paused", parent: "a" })
+    expect(await tasks.finish("a", 0)).toBeUndefined()
+    await expect(tasks.remove("a")).rejects.toThrow("kid: paused")
+  })
+
+  test("a status this version does not know does not cost the task", async () => {
+    const tasks = await store({ id: "a", status: "from_the_future" })
+    expect((await tasks.list()).map((t) => [t.id, t.status])).toEqual([["a", "pending"]])
+  })
+
+  test("the roadmap knows where every status goes, what needs the human first", () => {
+    const all = TASK_STATUS_IDS.map((status) => ({ id: status, title: status, status, parent: null, note: "", sessionID: null, archived: false, createdAt: 0, updatedAt: 0 }))
+    const rows = buildRoadmap(all.toReversed()).map((row) => row.task.id)
+    expect(rows[0]).toBe("waiting_human")
+    expect(rows.slice(-2)).toEqual(["completed", "cancelled"])
+  })
+})
+
+describe("readableLog", () => {
+  test("colors, links and window titles are left out", () => {
+    expect(readableLog("\x1b[1;32mok\x1b[0m \x1b]8;;http://x\x07link\x1b]8;;\x07\x1b]0;title\x07!")).toBe("ok link!")
+  })
+  test("a progress line shows how it ended", () => {
+    expect(readableLog("10%\r50%\r100%\ndone\r\n")).toBe("100%\ndone\n")
+    expect(readableLog("50%\r")).toBe("50%")
+  })
+  test("only the last lines of a long output are kept", () => {
+    expect(readableLog("a\nb\nc\nd\n", 2)).toBe("c\nd\n")
+    expect(readableLog("a\nb\nc", 2)).toBe("b\nc")
   })
 })
 

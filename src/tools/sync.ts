@@ -48,7 +48,7 @@ export function createSyncPr({ store, tasks, notify, forge }: Pick<Services, "st
     const state = opts.state ?? (existing?.state === "waiting_human" ? "waiting_human" : boardState(info) ?? "waiting_review")
     const { created } = await store.update({ url: ref.url, task: taskId, title: info.title, state, note: opts.note }, sessionID)
     // A task with an open PR is in review. Only when the PR first arrives, so a later "working" of the agent is not undone.
-    const moved = created ? await tasks.setStatus(taskId, "in_review", ["working", "pending"]) : undefined
+    const moved = created ? await tasks.setStatus(taskId, "in_review", ["working", "verifying", "ready", "pending"]) : undefined
     notify()
     return {
       info,

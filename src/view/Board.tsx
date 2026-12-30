@@ -6,6 +6,7 @@ import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
 import { fitStart } from "./fit.js"
+import { readableLog } from "./log.js"
 import type { ProjectChoice } from "./host.js"
 import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
@@ -575,6 +576,152 @@ export function Board(props: { host: BoardHost }) {
     }
   }
 
+  /** A command's output, followed while it runs. The window stays open when the command ends. */
+  const watchJob = async (job: { id: string; description: string; sessionID: string | undefined }) => {
+    if (busy()) return
+    setBusy(true)
+    const [raw, setRaw] = createSignal("")
+    const [log, setLog] = createSignal<{ state: string; exitCode: number | null; skipped: boolean } | undefined>()
+    const [problem, setProblem] = createSignal<string | undefined>()
+    let next: number | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let closed = false
+    let scroll: any
+    let done = () => {}
+    const closing = new Promise<void>((resolve) => (done = resolve))
+    const close = () => {
+      if (closed) return
+      closed = true
+      clearTimeout(timer)
+      setDialogKeys(undefined)
+      host.dialogs.clear()
+      setBusy(false)
+      done()
+    }
+    const read = async () => {
+      let more = true
+      try {
+        const part = await api.jobLog({ id: job.id, offset: next })
+        if (closed) return
+        // The start that was left out is said once, by the first read.
+        setLog((old) => ({ state: part.state, exitCode: part.exitCode, skipped: old?.skipped || part.skipped }))
+        setProblem(undefined)
+        // Only what can still be on screen is kept, so a command that prints for hours does not fill the memory.
+        if (part.text) setRaw((old) => (old + part.text).slice(-256 * 1024))
+        const caughtUp = part.next === next
+        next = part.next
+        more = part.state !== "finished" || !caughtUp
+      } catch (error) {
+        if (closed) return
+        setProblem(message(error))
+      }
+      if (more) timer = setTimeout(() => void read(), 1000)
+    }
+    const cancel = async () => {
+      try {
+        await api.cancelJob({ id: job.id })
+        host.toast(`Cancelled "${job.description}"`, "success")
+        load()
+      } catch (error) {
+        host.toast(`Could not cancel: ${message(error)}`, "error")
+      }
+    }
+    const status = () => {
+      const now = log()
+      if (!now) return "loading"
+      if (now.state === "queued") return "waiting for its turn"
+      if (now.state === "running") return "running"
+      return now.exitCode === 0 ? "finished" : now.exitCode === null ? "stopped" : `failed (exit ${now.exitCode})`
+    }
+    setDialogKeys({ up: () => scroll?.scrollBy?.(-3), down: () => scroll?.scrollBy?.(3) })
+    host.dialogs.show(
+      () => (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingBottom={1}>
+          <box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0}>
+            <text attributes={TextAttributes.BOLD} flexGrow={1} flexShrink={1} wrapMode="none" fg={theme.text.base}>
+              {job.description}
+            </text>
+            <text flexShrink={0} fg={log()?.state === "finished" && log()?.exitCode !== 0 ? color("danger") : log()?.state === "running" ? color("success") : color("muted")}>
+              {status()}
+            </text>
+          </box>
+          <scrollbox ref={(el: any) => (scroll = el)} height={Math.max(6, host.rows() - 14)} marginTop={1} flexShrink={0} scrollbarOptions={scrollbar()} stickyScroll stickyStart="bottom">
+            <Show when={log()?.skipped}>
+              <text fg={color("muted")}>Earlier output is in the log file.</text>
+            </Show>
+            <text wrapMode="char" fg={raw() ? theme.text.base : color("muted")}>
+              {raw() ? readableLog(raw()) : log() ? "No output yet." : ""}
+            </text>
+          </scrollbox>
+          <Show when={problem()}>
+            <text wrapMode="word" fg={color("danger")}>{problem()}</text>
+          </Show>
+          <box flexDirection="row" gap={3} marginTop={1} flexShrink={0}>
+            <Show when={log() && log()?.state !== "finished"}>
+              <text fg={color("danger")} onMouseUp={() => void cancel()}>Cancel command</text>
+            </Show>
+            <Show when={job.sessionID}>
+              <text
+                fg={theme.action}
+                onMouseUp={() => {
+                  close()
+                  openSession(job.sessionID!, `"${job.description}" (${job.id})`, "")
+                }}
+              >
+                Go to session
+              </text>
+            </Show>
+            <text fg={color("muted")} onMouseUp={close}>Close  esc</text>
+          </box>
+        </box>
+      ),
+      close,
+      { size: "large", centered: true },
+    )
+    void read()
+    await closing
+  }
+
+  const run = async (work: () => Promise<unknown>, done: string, failed: string) => {
+    try {
+      await work()
+      host.toast(done, "success")
+      load()
+    } catch (error) {
+      host.toast(`${failed}: ${message(error)}`, "error")
+    }
+  }
+
+  const pickAgent = async (agent: { sessionID: string; name: string; busy: boolean }) => {
+    const choice = await host.dialogs.select<"session" | "message" | "stop">({
+      title: agent.name,
+      options: [
+        { title: "Go to session", value: "session" },
+        { title: "Send message", value: "message" },
+        { title: "Stop agent", value: "stop", disabled: !agent.busy, description: agent.busy ? "ends its current turn; its queued commands go on" : "it is not working now" },
+      ],
+    })
+    if (choice === "session") openSession(agent.sessionID, agent.name, "")
+    if (choice === "message") {
+      const text = await askText({ question: `Message ${agent.name}`, context: agent.busy ? "It reads the message during its current turn." : "It starts working on the message at once." }, "Your message:", "What should it do?")
+      if (text) await run(() => api.messageAgent({ sessionID: agent.sessionID, text }), `Sent to ${agent.name}`, "Could not send")
+    }
+    if (choice === "stop") await run(() => api.stopAgent({ sessionID: agent.sessionID }), `Stopped ${agent.name}`, "Could not stop")
+  }
+
+  const startAgent = async () => {
+    const task = await askText({ question: "Start agent", context: `It works in ${host.directory() ?? "this project's folder"}, in a session of its own.` }, "Task:", "What should it do?")
+    if (!task) return
+    try {
+      const { name } = await api.startAgent({ task })
+      host.toast(`Started ${name}`, "success")
+      setTab("agents")
+      load()
+    } catch (error) {
+      host.toast(`Could not start: ${message(error)}`, "error")
+    }
+  }
+
   const cycle = (delta: number) => {
     const order: Tab[] = TABS.map((t) => t.id)
     setTab((t) => order[(order.indexOf(t) + delta + order.length) % order.length])
@@ -661,9 +808,10 @@ export function Board(props: { host: BoardHost }) {
     { id: "the-board.tab.left", title: "Previous tab", bind: "left", hidden: true, run: () => cycle(-1) },
     { id: "the-board.tab.roadmap", title: "Show roadmap", bind: "3", run: () => void setTab("roadmap") },
     { id: "the-board.tab.agents", title: "Show agents", bind: "4", run: () => void setTab("agents") },
+    { id: "the-board.agents.start", title: "Start agent", bind: "n", palette: true, enabled: () => !busy(), run: () => void startAgent() },
     { id: "the-board.agents.up", title: "Previous agent", bind: "up", hidden: true, enabled: onAgents, run: () => void moveAgent(-1) },
     { id: "the-board.agents.down", title: "Next agent", bind: "down", hidden: true, enabled: onAgents, run: () => void moveAgent(1) },
-    { id: "the-board.agents.open", title: "Go to selected agent", bind: "return", hidden: true, enabled: onAgents, run: () => void (agents()[agentIndex()] && openAgent(agents()[agentIndex()])) },
+    { id: "the-board.agents.open", title: "Open selected agent", bind: "return", hidden: true, enabled: onAgents, run: () => void (agents()[agentIndex()] && pickAgent(agents()[agentIndex()])) },
     { id: "the-board.prs.up", title: "Previous PR", bind: "up", hidden: true, enabled: onPrs, run: () => void movePr(-1) },
     { id: "the-board.prs.down", title: "Next PR", bind: "down", hidden: true, enabled: onPrs, run: () => void movePr(1) },
     {
@@ -728,7 +876,6 @@ export function Board(props: { host: BoardHost }) {
     setSelectedAgent(list[next].sessionID)
     queueMicrotask(() => (mainScroll as any)?.scrollChildIntoView?.(`agent-row-${next}`))
   }
-  const openAgent = (agent: { sessionID: string; name: string }) => openSession(agent.sessionID, agent.name, "")
   // The row under the pointer inside an agent's PRs or Tasks box. Each row is hovered and clicked on its own, so the
   // agent's outline only lights up while the pointer is on the agent box itself.
   const [hoverItem, setHoverItem] = createSignal<string | undefined>()
@@ -747,6 +894,9 @@ export function Board(props: { host: BoardHost }) {
 
   const Agents = () => (
     <box flexDirection="column" gap={1}>
+      <text flexShrink={0} fg={theme.action} onMouseUp={() => void startAgent()}>
+        {host.touch() ? "Start agent" : "Start agent  n"}
+      </text>
       <Show when={agents().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No agent is active.</text>
@@ -770,7 +920,7 @@ export function Board(props: { host: BoardHost }) {
                 setHoverItem(undefined)
                 setSelectedAgent(agent.sessionID)
               }}
-              onMouseUp={() => openAgent(agent)}
+              onMouseUp={() => void pickAgent(agent)}
             >
               <Show when={agent.tasks.length === 0 && agent.prs.length === 0}>
                 <text fg={color("muted")}>Nothing open.</text>
@@ -1180,8 +1330,7 @@ export function Board(props: { host: BoardHost }) {
     const q = () => snapQueue()
     const [hovered, setHovered] = createSignal<string>()
     const hover = (id: string) => (hovered() === id && !host.touch() ? theme.selected.background : undefined)
-    const open = (id: string, description: string, sessionID: string | undefined) =>
-      openSession(sessionID ?? null, `"${description}" (${id})`, "It was queued before sessions were recorded.")
+    const open = (id: string, description: string, sessionID: string | undefined) => void watchJob({ id, description, sessionID })
     const running = () => q().jobs.filter((job) => job.state === "running").length
     // On a phone the row has no room to spare: the weight tag goes, and the description gets what is left after the mark, the
     // agent and the time, and ends in "…". Outside: page padding 2, border 2, box padding 2, gap 2, and the time's own padding 1.

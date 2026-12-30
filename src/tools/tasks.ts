@@ -1,4 +1,4 @@
-import { normalizeTaskId, TASK_STATUSES, TASK_STATUS_IDS, type Task, type TaskStatusID } from "../tasks.js"
+import { isClosed, normalizeTaskId, TASK_STATUSES, TASK_STATUS_IDS, type Task, type TaskStatusID } from "../tasks.js"
 import { agentName, requireCapital, text, type Editor, type Services } from "./context.js"
 
 const taskStatusHelp = TASK_STATUSES.map((t) => `- ${t.id}: ${t.description}`).join("\n")
@@ -24,7 +24,7 @@ export const renderTree = (
   }
   const walk = (parent: string | null, indent: string) => {
     for (const task of all.filter((t) => t.parent === parent)) {
-      const done = compact && task.status === "completed"
+      const done = compact && isClosed(task)
       const attached = prs.filter((p) => p.task === task.id).map((p) => `#${p.pr ?? p.url}`)
       lines.push(
         `${indent}${task.id} [${task.archived ? "archived" : task.status}] ${task.title}${!done && task.note ? ` — ${task.note}` : ""}${attached.length ? ` (PRs: ${attached.join(", ")})` : ""}${owner(task)}`,
@@ -129,7 +129,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     name: "task_remove",
     options: { codemode: false },
     description:
-      "Remove a task from the roadmap. Agents must not call it unless the work itself changed (a task was created by mistake, dropped or replaced) or the user asked for it. Never use it for a finished task: mark that completed with task_update. A task can be removed when it has no subtasks, or when every subtask below it is completed: its completed subtasks are removed with it. It fails while any subtask is not completed, or while the task or a subtask still has a PR on the board.",
+      "Remove a task from the roadmap. Agents must not call it unless the work itself changed (a task was created by mistake) or the user asked for it. Never use it for a finished task, or for one that was dropped or replaced: mark those completed or cancelled with task_update. A task can be removed when it has no subtasks, or when every subtask below it is completed or cancelled: those are removed with it. It fails while any other subtask is left, or while the task or a subtask still has a PR on the board.",
     input: {
       type: "object",
       properties: { id: { type: "string", description: "Id of the task." } },

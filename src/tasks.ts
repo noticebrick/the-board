@@ -1,15 +1,23 @@
 import { JsonStore } from "./json-store.js"
 
 export const TASK_STATUSES = [
-  { id: "blocked", label: "Blocked", description: "Cannot continue until something outside the task changes.", urgency: 0.1 },
+  { id: "waiting_human", label: "Needs you", description: "Waiting for the human: an answer, an approval or something only they can do.", urgency: 0 },
+  { id: "blocked", label: "Blocked", description: "Cannot continue until something other than the human changes.", urgency: 0.1 },
   { id: "in_review", label: "In review", description: "Work is done and a PR is waiting for review or merge.", urgency: 0.5 },
+  { id: "ready", label: "Ready", description: "Done and tested, but not merged, released or live yet.", urgency: 0.6 },
+  { id: "verifying", label: "Testing", description: "Written, and being tested or tried out.", urgency: 0.75 },
   { id: "working", label: "Working", description: "An agent is working on it now.", urgency: 0.85 },
   { id: "pending", label: "Pending", description: "Planned, but nobody has started it.", urgency: 0.95 },
+  { id: "paused", label: "On hold", description: "Put aside on purpose, to be picked up later.", urgency: 0.97 },
   { id: "completed", label: "Completed", description: "Finished: the work is done and its PRs are merged. The task stays on the roadmap as a record.", urgency: 1 },
+  { id: "cancelled", label: "Cancelled", description: "Dropped or replaced: it will not be done. The task stays on the roadmap as a record; say why in the note.", urgency: 1 },
 ] as const
 
 export type TaskStatusID = (typeof TASK_STATUSES)[number]["id"]
 export const TASK_STATUS_IDS = TASK_STATUSES.map((s) => s.id) as TaskStatusID[]
+
+/** Nothing more happens to the task: it is done, or it was dropped. */
+export const isClosed = (task: { status: TaskStatusID }) => task.status === "completed" || task.status === "cancelled"
 
 export type Task = {
   id: string
@@ -32,25 +40,25 @@ export const normalizeTaskId = (raw: string) => {
 }
 
 export const canArchive = (all: Task[], task: Task) => {
-  if (task.archived || task.status !== "completed") return false
+  if (task.archived || !isClosed(task)) return false
   if (task.parent && all.some((t) => t.id === task.parent)) return false
-  const open = (id: string): boolean => all.some((t) => t.parent === id && (t.status !== "completed" || open(t.id)))
+  const open = (id: string): boolean => all.some((t) => t.parent === id && (!isClosed(t) || open(t.id)))
   return !open(task.id)
 }
 
-/** Tasks of one session that say "working" but have not been touched for `maxAgeMs`: the agent most likely forgot to update them. */
+/** Tasks of one session that say "working" or "verifying" but have not been touched for `maxAgeMs`: the agent most likely forgot to update them. */
 export const staleTasks = (all: Task[], sessionID: string, now: number, maxAgeMs: number) =>
-  all.filter((t) => !t.archived && t.sessionID === sessionID && t.status === "working" && now - t.updatedAt > maxAgeMs)
+  all.filter((t) => !t.archived && t.sessionID === sessionID && (t.status === "working" || t.status === "verifying") && now - t.updatedAt > maxAgeMs)
 
-/** The reminder that goes with a wake-up: the tasks of the session that say "working" but have not changed for hours. */
+/** The reminder that goes with a wake-up: the tasks of the session that say they are being worked on but have not changed for hours. */
 export const roadmapReminder = (stale: Task[], now: number) =>
   stale.length === 0
     ? undefined
     : [
         "# Reminder: check the roadmap",
-        "These tasks of yours still say \"working\" but have not changed for hours:",
-        stale.map((t) => `- ${t.id}: ${t.title} (last updated ${Math.round((now - t.updatedAt) / 3_600_000)}h ago)`).join("\n"),
-        "Update each one with task_update now: completed if it is done, in_review if its PR is open, blocked if something stops it, pending if you have not started. If \"working\" is still right, call task_update once more so the board knows.",
+        "These tasks of yours still say \"working\" or \"verifying\" but have not changed for hours:",
+        stale.map((t) => `- ${t.id}: ${t.title} [${t.status}] (last updated ${Math.round((now - t.updatedAt) / 3_600_000)}h ago)`).join("\n"),
+        "Update each one with task_update now: completed if it is done, ready if it only has to be merged or go live, in_review if its PR is open, waiting_human or blocked if something stops it, paused if it was put aside, pending if you have not started. If its status is still right, call task_update once more so the board knows.",
       ].join("\n\n")
 
 /** What deleting a task takes with it: its subtasks, and the PRs on the board attached to it or to them. */
@@ -74,8 +82,9 @@ export class TaskStore extends JsonStore<Task[]> {
     const stored = await this.readRaw()
     this.tasks = Array.isArray(stored)
       ? stored
-          .filter((t) => typeof t.id === "string" && typeof t.title === "string" && TASK_STATUS_IDS.includes(t.status))
-          .map((t) => ({ ...t, archived: t.archived === true }))
+          .filter((t) => typeof t.id === "string" && typeof t.title === "string")
+          // A status this version does not know (a newer one wrote it) must not cost the task.
+          .map((t) => ({ ...t, status: TASK_STATUS_IDS.includes(t.status) ? t.status : ("pending" as const), archived: t.archived === true }))
       : []
   }
 
@@ -132,7 +141,7 @@ export class TaskStore extends JsonStore<Task[]> {
     }
     task.title = title
     task.status = input.status
-    if (task.status !== "completed") task.archived = false
+    if (!isClosed(task)) task.archived = false
     if (parent !== undefined) task.parent = parent
     if (input.note !== undefined) task.note = input.note.trim()
     if (!task.sessionID) task.sessionID = sessionID
@@ -168,7 +177,7 @@ export class TaskStore extends JsonStore<Task[]> {
       const task = this.tasks.find((t) => t.id === key)
       if (!task) return undefined
       const below = this.below(key)
-      const open = force ? [] : below.filter((t) => t.status !== "completed")
+      const open = force ? [] : below.filter((t) => !isClosed(t))
       if (open.length)
         throw new Error(
           `task "${key}" still has ${open.length} subtask${open.length === 1 ? "" : "s"} that ${open.length === 1 ? "is" : "are"} not completed (${open.map((t) => `${t.id}: ${t.status}`).join(", ")}): complete, remove or move ${open.length === 1 ? "it" : "them"} first`,
@@ -194,7 +203,7 @@ export class TaskStore extends JsonStore<Task[]> {
   }
 
   /**
-   * The last PR of a task merged. The task is completed when it said its work was done (in_review), no other PR of it is
+   * The last PR of a task merged. The task is completed when it said its work was done (in_review or ready), no other PR of it is
    * still on the board and every subtask is completed. Anything else is a decision for the agent.
    */
   finish(id: string, otherPrs: number) {
@@ -202,8 +211,8 @@ export class TaskStore extends JsonStore<Task[]> {
       await this.refresh()
       const key = normalizeTaskId(id)
       const task = this.tasks.find((t) => t.id === key)
-      if (!task || task.status !== "in_review" || otherPrs > 0) return undefined
-      if (this.below(key).some((t) => t.status !== "completed")) return undefined
+      if (!task || (task.status !== "in_review" && task.status !== "ready") || otherPrs > 0) return undefined
+      if (this.below(key).some((t) => !isClosed(t))) return undefined
       task.status = "completed"
       task.updatedAt = Date.now()
       await this.save()
@@ -217,7 +226,7 @@ export class TaskStore extends JsonStore<Task[]> {
       const key = normalizeTaskId(id)
       const task = this.tasks.find((t) => t.id === key)
       if (!task) throw new Error(`unknown task "${key}"`)
-      if (!canArchive(this.tasks, task)) throw new Error(`task "${key}" can only be archived when it is a root task and it and all its subtasks are completed`)
+      if (!canArchive(this.tasks, task)) throw new Error(`task "${key}" can only be archived when it is a root task and it and all its subtasks are completed or cancelled`)
       const gone = [task, ...this.below(key)]
       for (const item of gone) item.archived = true
       await this.save()

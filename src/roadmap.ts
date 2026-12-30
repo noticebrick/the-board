@@ -4,7 +4,7 @@ export type RoadmapRow = { task: Task; depth: number; prefix: string; archived: 
 
 export const taskUrgency = (task: Task) => TASK_STATUSES.find((s) => s.id === task.status)?.urgency ?? 1
 
-const ROOT_ORDER: TaskStatusID[] = ["working", "blocked", "pending", "in_review", "completed"]
+const ROOT_ORDER: TaskStatusID[] = ["waiting_human", "working", "verifying", "blocked", "ready", "pending", "in_review", "paused", "completed", "cancelled"]
 const rootRank = (task: Task) => ROOT_ORDER.indexOf(task.status)
 
 export const buildRoadmap = (everything: Task[]): RoadmapRow[] => [
