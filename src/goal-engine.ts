@@ -44,6 +44,8 @@ export type StepMark = {
   conflict?: string
   /** Whose turn did not finish the step. */
   failed?: "worker" | "reviewer"
+  /** What the human is asked about the step. */
+  asked?: "rounds" | "attempts"
   /** The worktree the step is worked on in and the reviewer's throwaway copy, until they are removed. */
   tree?: string
   copy?: string
@@ -89,7 +91,7 @@ export type Action =
   | { type: "cleanup"; step: string }
   | { type: "nudge"; to: string; step?: string; counted: boolean }
   | { type: "fail"; step: string; by: "worker" | "reviewer"; reason: string }
-  | { type: "ask"; step: string; why: "rounds" | "attempts"; reason: string }
+  | { type: "ask"; step: string; why: "rounds" | "attempts"; reason: string; by?: "worker" | "reviewer" }
   | { type: "stall"; reason: string }
   | { type: "finish" }
 
@@ -182,13 +184,20 @@ export const money = (amount: number) => `$${amount.toFixed(2)}`
 
 export const settled = (step: GoalStep) => step.state === "done" || step.state === "cancelled"
 
-/** Steps that wait for a cancelled one. */
-export const orphaned = (goal: EngineGoal) =>
-  goal.steps.filter((step) => step.state === "blocked" && !step.ask && !step.worker && step.after.some((id) => goal.steps.find((other) => other.id === id)?.state === "cancelled"))
+/** Steps that cannot start: they wait for a cancelled one, or for one that waits so itself. */
+export function orphaned(goal: EngineGoal) {
+  const found = new Set<GoalStep>()
+  const lost = (id: string) => goal.steps.some((other) => other.id === id && (other.state === "cancelled" || found.has(other)))
+  for (let size = -1; size !== found.size; ) {
+    size = found.size
+    for (const step of goal.steps) if (step.state === "blocked" && !step.ask && !step.worker && step.after.some(lost)) found.add(step)
+  }
+  return [...found]
+}
 
 const askText = {
-  rounds: "The review asked for changes again. Accept the work, allow one more round, or stop the step?",
-  attempts: "The step did not finish after its retries. Accept its work, try once more, or stop it?",
+  rounds: "Accept the work, allow one more round, or stop the step?",
+  attempts: "Accept the work as it is, try once more, or stop the step?",
 }
 
 /**
@@ -235,7 +244,8 @@ export function next(goal: EngineGoal, facts: Facts): Action[] {
   // Steps that have started go on while a change of the plan waits for approval. New ones wait.
   const going = !halted && (status === "running" || !!goal.approved)
   let room = facts.room
-  const ask = (step: GoalStep, why: "rounds" | "attempts", reason: string) => actions.push({ type: "ask", step: step.id, why, reason: `${reason} ${askText[why]}`.trim() })
+  const ask = (step: GoalStep, why: "rounds" | "attempts", reason: string, by?: "worker" | "reviewer") =>
+    actions.push({ type: "ask", step: step.id, why, reason: `${reason} ${askText[why]}`.trim(), ...(by ? { by } : {}) })
 
   const trouble = (step: GoalStep, by: "worker" | "reviewer") => {
     if (!going) return
@@ -249,7 +259,7 @@ export function next(goal: EngineGoal, facts: Facts): Action[] {
     const detail = problem === "failed" && mark?.stop?.detail ? `: ${mark.stop.detail}` : ""
     const reason = `The ${by}${PROBLEM_WORDS[problem]}${detail}.`
     const retries = goal.marks[step.id]?.retries ?? 0
-    if (retries >= MAX_RETRIES || !coordinator || coordinator.state === "gone") ask(step, "attempts", reason)
+    if (retries >= MAX_RETRIES || !coordinator || coordinator.state === "gone") ask(step, "attempts", reason, by)
     else actions.push({ type: "fail", step: step.id, by, reason })
   }
 
@@ -306,9 +316,9 @@ export function next(goal: EngineGoal, facts: Facts): Action[] {
   for (const step of goal.steps) {
     if (step.state !== "waiting" && step.state !== "ready") continue
     const after = step.after.map((id) => goal.steps.find((other) => other.id === id))
-    const cancelled = after.find((other) => other?.state === "cancelled")
-    if (cancelled) {
-      if (goal.approved && !halted && status === "running") actions.push({ type: "orphan", step: step.id, reason: `Waits for "${cancelled.title}", which was cancelled.` })
+    const lost = after.find((other) => other && (other.state === "cancelled" || orphans.includes(other)))
+    if (lost) {
+      if (goal.approved && !halted && status === "running") actions.push({ type: "orphan", step: step.id, reason: `Waits for "${lost.title}", which ${lost.state === "cancelled" ? "was cancelled" : "cannot start"}.` })
       continue
     }
     if (status !== "running" || halted || after.some((other) => other?.state !== "done")) continue

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createGoalBranch, diffBase, goalBranch, mergeStep, removeStepWorktree, removeThrowaway, repoTop, stepBranch, stepWorktree, throwaway, uncommitted } from "../src/goal-branches.ts"
+import { createGoalBranch, goalBranch, mergeStep, removeStepWorktree, removeThrowaway, repoTop, reviewRange, stepBranch, stepWorktree, throwaway, uncommitted } from "../src/goal-branches.ts"
 
 const scratch = mkdtempSync(join(tmpdir(), "board-goal-git-"))
 const before = process.env.XDG_DATA_HOME
@@ -97,7 +97,7 @@ describe("goal branches", () => {
 
     expect(() => git(two.directory, "merge", goalBranch("g"))).toThrow()
     commit(two.directory, "a.txt", "from both\n")
-    expect(await diffBase(directory, "g", "two")).toBe(head)
+    expect((await reviewRange(directory, "g", "two")).base).toBe(head)
     expect(await mergeStep(directory, "g", "two", "Second")).toBeUndefined()
     expect(git(directory, "show", `${goalBranch("g")}:a.txt`)).toBe("from both")
   })

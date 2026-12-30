@@ -87,8 +87,11 @@ export async function throwaway(directory: string, name: string, ref: string) {
   return target.at(commit)
 }
 
-/** Where a review of the step starts from: what the step's branch adds to the goal's. */
-export const diffBase = (directory: string, goal: string, step: string) => git(directory, "merge-base", goalBranch(goal), stepBranch(goal, step))
+/** What a review of the step looks at: the commits its branch adds to the goal's. */
+export const reviewRange = async (directory: string, goal: string, step: string) => ({
+  base: await git(directory, "merge-base", goalBranch(goal), stepBranch(goal, step)),
+  head: await commitOf(directory, stepBranch(goal, step)),
+})
 
 /** What is not committed in a worktree, as git lists it. */
 export async function uncommitted(tree: string) {

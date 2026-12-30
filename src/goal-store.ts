@@ -6,8 +6,8 @@ import { globalState, JsonStore } from "./json-store.js"
 /** An action that is being carried out. */
 export type Claim = { at: number; by: string; failures: number }
 
-/** What a question of the goal in the human's inbox is about. */
-export type GoalAsk = { what: "plan"; version: number } | { what: "limit" } | { what: "step"; step: string }
+/** What a question of the goal in the human's inbox is about. `taken` once its answer has been acted on. */
+export type GoalAsk = ({ what: "plan"; version: number } | { what: "limit" } | { what: "step"; step: string }) & { taken?: boolean }
 
 export type StoredGoal = EngineGoal & {
   /** The folder it was started in. */
@@ -19,6 +19,10 @@ export type StoredGoal = EngineGoal & {
   asks: Record<string, GoalAsk>
   /** The status a pause goes back to. */
   resume?: GoalStatus
+  /** The pause is the spending limit's. */
+  limited?: boolean
+  /** It is finished and nothing of it is left to tidy, so the runner passes it by. */
+  closed?: boolean
 }
 
 /** A claim without a result is free again after this long. */

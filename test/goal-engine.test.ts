@@ -103,8 +103,11 @@ describe("task order", () => {
     expect(types(goal([step("a", { state: "reviewing", worker: "w", reviewer: "r" }), step("b", { state: "ready" })]), facts({ serial: true }, { r: working }))).toEqual([])
   })
 
-  test("marks a step that waits for a cancelled one", () => {
-    expect(types(goal([step("a", { state: "cancelled" }), step("b", { after: ["a"] })]), facts())).toEqual(["orphan:b"])
+  test("marks the steps that wait for a cancelled one, and goes on with the others", () => {
+    const steps = [step("a", { state: "cancelled" }), step("b", { after: ["a"] }), step("c", { after: ["b"] }), step("d")]
+    expect(types(goal(steps), facts())).toEqual(["orphan:b", "ready:d", "startWorker:d"])
+    steps[1] = step("b", { after: ["a"], state: "blocked" })
+    expect(types(goal(steps), facts())).toContain("orphan:c")
   })
 
   test("takes a review before a new step when there is one place", () => {
@@ -232,7 +235,9 @@ describe("recovery", () => {
 
   test("asks the human after two retries", () => {
     const g = at({ nudged: true }, { marks: { a: { retries: MAX_RETRIES } } })
-    expect(next(g, x(stopped))).toMatchObject([{ type: "ask", step: "a", why: "attempts" }])
+    expect(next(g, x(stopped))).toMatchObject([{ type: "ask", step: "a", why: "attempts", by: "worker" }])
+    // So that trying again starts another reviewer, not another worker.
+    expect(next(at({ nudged: true }, { marks: { a: { retries: MAX_RETRIES } } }, "reviewer"), x(stopped))).toMatchObject([{ type: "ask", by: "reviewer" }])
   })
 
   test("nudges a coordinator that leaves a failed step, then asks the human", () => {

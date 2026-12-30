@@ -34,7 +34,7 @@ export type GoalStep = {
   result?: string
   /** Why it failed, is blocked or was sent back. */
   reason?: string
-  /** What the human has to decide with decideStep. */
+  /** What the human has to decide, set only while the step waits for decideStep. */
   ask?: string
 }
 
