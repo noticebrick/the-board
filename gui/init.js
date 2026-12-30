@@ -1229,9 +1229,14 @@ function outline(everything, toggled, filter) {
   const rows = [];
   const add = (task2, depth) => {
     const parent = below.has(task2.id);
-    const folded = parent && settled(task2) !== toggled.has(task2.id);
+    const folded = parent && toggled.has(task2.id);
     rows.push({ kind: "task", key: task2.id, task: task2, depth, ...parent ? { progress: progressOf(task2.id), folded } : {} });
-    if (parent && !folded)
+    if (!parent || folded)
+      return;
+    if (settled(task2))
+      for (const child of below.get(task2.id))
+        add(child, depth + 1);
+    else
       walk(task2.id, depth + 1);
   };
   const walk = (parent, depth) => {
@@ -1508,7 +1513,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       ui.frame({ w: 12, h: 12, radius: 6, border: color, align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
     ]);
   };
-  const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 16 : 24);
+  const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
   const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children]);
   const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
     ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })

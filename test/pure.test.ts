@@ -439,11 +439,11 @@ describe("reviewRequestProblem", () => {
 describe("outline", () => {
   const keys = (all: Task[], toggled: string[] = []) => outline(all, new Set(toggled)).map((row) => row.key)
 
-  test("a closed parent hides its tasks, one with open work below it does not", () => {
+  test("closed tasks open in one step with all that is below them, and one with open work below it stays in sight", () => {
     const all = [task("p", { status: "completed" }), task("q", { status: "completed", parent: "p" }), task("r", { status: "completed" }), task("s", { parent: "r" })]
     expect(keys(all)).toEqual(["r", "s", "closed:"])
-    expect(keys(all, ["closed:"])).toEqual(["r", "s", "closed:", "p"])
-    expect(keys(all, ["closed:", "p"])).toEqual(["r", "s", "closed:", "p", "closed:p"])
+    expect(keys(all, ["closed:"])).toEqual(["r", "s", "closed:", "p", "q"])
+    expect(keys(all, ["closed:", "p"])).toEqual(["r", "s", "closed:", "p"])
   })
 
   test("a task that is folded away can be unfolded to", () => {

@@ -52,8 +52,9 @@ export type OutlineRow =
   | { kind: "closed"; key: string; depth: number; count: number; completed: boolean; folded: boolean }
 
 /**
- * The roadmap as rows that fold. The closed tasks of a parent are one row after the open ones, and a closed parent hides what is below it,
- * until its key is in `toggled`. With a `filter`, the tasks of that part of the bar alone, as a flat list.
+ * The roadmap as rows that fold. The closed tasks of an open parent are one row after the open ones, which opens
+ * with all that is below them. A key in `toggled` opens that row, and folds a task. With a `filter`, the tasks of that part of the bar
+ * alone, as a flat list.
  */
 export function outline(everything: Task[], toggled: ReadonlySet<string>, filter?: TaskTone): OutlineRow[] {
   const sorted = buildRoadmap(everything.filter((task) => !task.archived))
@@ -82,9 +83,12 @@ export function outline(everything: Task[], toggled: ReadonlySet<string>, filter
   const rows: OutlineRow[] = []
   const add = (task: Task, depth: number) => {
     const parent = below.has(task.id)
-    const folded = parent && settled(task) !== toggled.has(task.id)
+    const folded = parent && toggled.has(task.id)
     rows.push({ kind: "task", key: task.id, task, depth, ...(parent ? { progress: progressOf(task.id), folded } : {}) })
-    if (parent && !folded) walk(task.id, depth + 1)
+    if (!parent || folded) return
+    // Below a closed task everything is closed, so a row that says so would only be one more to open.
+    if (settled(task)) for (const child of below.get(task.id)!) add(child, depth + 1)
+    else walk(task.id, depth + 1)
   }
   const walk = (parent: string, depth: number) => {
     const all = below.get(parent) ?? []

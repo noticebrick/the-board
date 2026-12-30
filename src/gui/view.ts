@@ -374,7 +374,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     ])
   }
 
-  const indent = (depth: number) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 16 : 24)
+  const indent = (depth: number) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16)
 
   /** The roadmap's rows stand close together, with a hairline only where the next top-level task starts. */
   const roadmapRow = (props: UiFrameProps & { key: string }, last: boolean, fold: Child, children: Child[]) =>
