@@ -1,13 +1,18 @@
 import { oneLine } from "./activity.js"
+import { ASK_KINDS } from "./action-text.js"
+import type { AskRules, Asked } from "./asks.js"
 
 /**
- * A rule starts an agent when something happens: a new issue, CI failing on a branch, or a time of day. Everything here is pure,
+ * A rule starts an agent when something happens: a new issue, CI failing on a branch, someone asking with a label or a comment,
+ * or a time of day. Everything here is pure,
  * so it can be tested without a host, a clock or an agent. The times of a schedule are those of the machine's time zone.
  */
 
 export type Trigger =
   | { type: "issue"; label?: string }
   | { type: "ci"; branch?: string }
+  /** `post`: the result is posted on the issue or pull request. */
+  | ({ type: "asked"; post: boolean } & AskRules)
   /** `days` are those of `Date.getDay`, 0 for Sunday. None means every day. */
   | { type: "daily"; time: string; days: number[] }
   | { type: "hours"; hours: number }
@@ -45,6 +50,8 @@ export type Happening = {
   check?: string
   body?: string
   author?: string
+  /** What someone asked for. */
+  ask?: Asked
 }
 
 export type Run = Happening & {
@@ -68,6 +75,8 @@ export type RuleState = {
   starts: number[]
   /** The last time of the schedule that was taken. */
   slot?: number
+  /** When comments and labels were last read. */
+  cursor?: number
   /** The checks already reported while the branch stayed red. */
   red?: string[]
   /** Why the host could not be read the last time. */
@@ -82,6 +91,7 @@ export const MAX_HOURS = 720
 const MAX_NAME = 60
 const MAX_TASK = 4000
 export const MAX_BODY = 8000
+const MAX_PEOPLE = 50
 
 export const emptyState = (): RuleState => ({ runs: [], seen: [], starts: [] })
 
@@ -96,6 +106,16 @@ function cleanTrigger(trigger: Trigger): Trigger {
     const branch = trigger.branch?.trim()
     if (branch && /[\s~^:?*[\\]|\.\./.test(branch)) throw new Error(`"${branch}" is not a branch name.`)
     return { type: "ci", ...(branch ? { branch } : {}) }
+  }
+  if (trigger?.type === "asked") {
+    const labels = Object.fromEntries(ASK_KINDS.map((kind) => [kind, trigger.labels?.[kind]?.trim() ?? ""])) as AskRules["labels"]
+    const used = Object.values(labels).filter(Boolean)
+    if (new Set(used.map((name) => name.toLowerCase())).size < used.length) throw new Error("Each label name can stand for one action.")
+    const people = [...new Set((trigger.people ?? []).map((name) => name.trim().replace(/^@/, "")).filter(Boolean))]
+    if (people.length > MAX_PEOPLE) throw new Error(`At most ${MAX_PEOPLE} names.`)
+    const odd = people.find((name) => !/^[\w.[\]-]{1,100}$/.test(name))
+    if (odd) throw new Error(`"${odd}" is not a user name.`)
+    return { type: "asked", labels, people, post: trigger.post === true }
   }
   if (trigger?.type === "daily") {
     const time = trigger.time?.trim() ?? ""
@@ -115,12 +135,14 @@ export function cleanRule(input: RuleInput): Omit<Rule, "id" | "enabled" | "sinc
   const task = input.task.trim()
   if (!name) throw new Error("The rule has no name.")
   if (name.length > MAX_NAME) throw new Error(`The name is longer than ${MAX_NAME} characters.`)
-  if (!task) throw new Error("The rule has no task.")
-  if (task.length > MAX_TASK) throw new Error(`The task is longer than ${MAX_TASK} characters.`)
-  if (!input.role) throw new Error("The rule has no role.")
-  if (!whole(input.perDay, 1, MAX_PER_DAY)) throw new Error(`Agents a day must be a whole number from 1 to ${MAX_PER_DAY}.`)
   const trigger = cleanTrigger(input.trigger)
-  return { name, task, role: input.role, perDay: input.perDay, trigger, anyone: trigger.type === "issue" && input.anyone === true }
+  // What someone asks for brings its own task and role.
+  const asked = trigger.type === "asked"
+  if (!asked && !task) throw new Error("The rule has no task.")
+  if (task.length > MAX_TASK) throw new Error(`The task is longer than ${MAX_TASK} characters.`)
+  if (!asked && !input.role) throw new Error("The rule has no role.")
+  if (!whole(input.perDay, 1, MAX_PER_DAY)) throw new Error(`Agents a day must be a whole number from 1 to ${MAX_PER_DAY}.`)
+  return { name, task: asked ? "" : task, role: asked ? "" : input.role, perDay: input.perDay, trigger, anyone: trigger.type === "issue" && input.anyone === true }
 }
 
 export const isSchedule = (trigger: Trigger) => trigger.type === "daily" || trigger.type === "hours"

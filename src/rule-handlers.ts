@@ -48,7 +48,8 @@ export function ruleHandlers(deps: RuleHandlerDeps) {
     const next = rule.enabled ? nextSlot(rule.trigger, since, now) : undefined
     return {
       ...fields,
-      roleName: roles.find((role) => role.id === rule.role && !role.hidden)?.name ?? "Missing role",
+      // What someone asks for takes the role of its action.
+      roleName: rule.trigger.type === "asked" ? "" : (roles.find((role) => role.id === rule.role && !role.hidden)?.name ?? "Missing role"),
       ...(next === undefined ? {} : { next }),
       waiting: state.runs.filter((run) => run.status === "waiting").length,
       spent: startsToday(state.starts, now) >= rule.perDay,
@@ -70,7 +71,7 @@ export function ruleHandlers(deps: RuleHandlerDeps) {
     },
     saveRule: async (input: unknown) => {
       const rule = input as RuleInput
-      if (!deps.roles().some((role) => role.id === rule.role && !role.hidden)) throw new Error("Pick a role.")
+      if (rule.trigger?.type !== "asked" && !deps.roles().some((role) => role.id === rule.role && !role.hidden)) throw new Error("Pick a role.")
       return { id: await deps.engine().save(rule) }
     },
     setRule: async (input: unknown) => {

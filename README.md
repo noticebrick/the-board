@@ -47,7 +47,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Goals.** Give the board a larger piece of work: it has it planned, and once you approve the plan it carries it out step by
   step, with reviews and a spending limit. See [Goals](#goals).
 - **Rules that start agents.** A new issue, CI failing on a branch or a time of day starts an agent with a role and a
-  task. See [Start agents on events](#start-agents-on-events).
+  task, and a label or a `/board` comment on an issue or pull request starts work on it. See
+  [Start agents on events](#start-agents-on-events).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -295,12 +296,14 @@ review a pull request, update dependencies). Templates are kept in `~/.local/sha
 ### Start agents on events
 
 **Settings > Board > Start agents on events** holds the rules of a project. A rule has a name, an event, a role, a task
-and how many agents it may start a day (5 by default).
+and how many agents it may start a day (5 by default). The rule for labels and comments takes its role and task from
+what is asked.
 
 | Event                | When it starts an agent                                                                                   |
 | -------------------- | --------------------------------------------------------------------------------------------------------- |
 | A new issue          | An issue is opened, or one with the rule's label.                                                         |
 | CI fails on a branch | A check of the newest commit fails, on the default branch unless the rule names another. A branch that stays red with the same checks counts once. |
+| A label or comment asks | Someone adds a label to an issue or pull request, or writes a `/board` comment ([below](#start-by-label-or-comment)). |
 | A time of day        | Every day or on chosen weekdays, on the server's clock.                                                   |
 | Every few hours      | Counted from when the rule was turned on.                                                                 |
 
@@ -313,11 +316,43 @@ What happened before a rule was made or turned on is left alone, and one run mak
 while OpenCode was closed. A rule's agents count toward `maxAgents`: without room, or past the day's number, the event
 waits. A start that failed shows its reason and **Try again**, and **Run now** runs a rule at once.
 
-Strangers write issues, so by default only those by people with write access to the repository start an agent. Checking
+Strangers write issues, so by default a rule on new issues takes only those by people with write access to the repository. Checking
 an author takes an account with write access on GitHub, and admin access on Gitea and Forgejo. **Also issues by people
 without write access** lifts the check. The title and text reach the agent as quoted data, marked as no instruction to
 it. Making, changing and running rules is the human's: agents have no tool for it, and their commands that call it are
 rejected.
+
+#### Start by label or comment
+
+A project has none of this until you add the rule **A label or comment asks**. From then on:
+
+| Asks for    | Label                | Comment              | On            |
+| ----------- | -------------------- | -------------------- | ------------- |
+| Implement   | `board:implement`    | `/board implement`   | Issues        |
+| Investigate | `board:investigate`  | `/board investigate` | Issues        |
+| Review      | `board:review`       | `/board review`      | Pull requests |
+| Fix         | `board:fix`          | `/board fix`         | Pull requests |
+
+The rule names the labels; an empty one is not used. Create them on the host as you would any label. A comment counts
+when it starts with `/board` and the action, and the words after that are the agent's instruction, without what they
+quote and their code blocks. The rest of the issue or pull request reaches the agent as quoted data.
+
+People with write access to the repository may ask, checked with the host each time, and so may the people the rule
+names. For a label, that is whoever added it. When the host does not say who, or will not say what someone may do,
+nothing starts and the rule's row says why. Comments the board wrote itself ask for nothing.
+
+Each label and comment starts one agent, once. A label added again while the work runs starts after it. The work is
+the same as from the buttons: its row says who asked, and with **Post the result on the issue or PR** ticked the result
+is posted when it is handed in. The rule's number of agents a day and `maxAgents` apply.
+
+| Host           | Who added a label                                | Checking write access takes      |
+| -------------- | ------------------------------------------------ | -------------------------------- |
+| GitHub         | The repository's issue events                    | An account with write access     |
+| GitLab         | The label events of the issue or merge request   | An account that sees the members |
+| Gitea, Forgejo | The timeline of the issue or pull request        | An account with admin access     |
+
+On GitLab, and on a Gitea or Forgejo that keeps no label event for it, a label an issue was opened with names no one:
+remove it and add it again.
 
 ### Desktop
 

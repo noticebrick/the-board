@@ -6,12 +6,15 @@ const none = { type: "object", additionalProperties: false } as const
 const trigger = {
   type: "object",
   properties: {
-    type: { enum: ["issue", "ci", "daily", "hours"] },
+    type: { enum: ["issue", "ci", "asked", "daily", "hours"] },
     label: { type: "string" },
     branch: { type: "string" },
     time: { type: "string" },
     days: { type: "array", items: { type: "number" } },
     hours: { type: "number" },
+    labels: { type: "object", properties: { implement: { type: "string" }, investigate: { type: "string" }, review: { type: "string" }, fix: { type: "string" } }, required: ["implement", "investigate", "review", "fix"], additionalProperties: false },
+    people: { type: "array", items: { type: "string" } },
+    post: { type: "boolean" },
   },
   required: ["type"],
   additionalProperties: false,

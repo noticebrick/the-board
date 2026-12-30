@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Later, type StartRequest } from "../src/actions.ts"
 import type { NewItem } from "../src/activity.ts"
+import type { Told } from "../src/asks.ts"
 import { DispatchStore } from "../src/dispatches.ts"
 import type { Issue, RuleSource } from "../src/forge/events.ts"
 import { callsMerge, callsRules, refusalFor, RULES_MESSAGE } from "../src/guard.ts"
@@ -118,7 +120,7 @@ function world() {
   const storage = memory()
   const directory = mkdtempSync(join(tmpdir(), "board-rules-"))
   const clock = { now: at(1, 12) }
-  const host = { issues: [] as Issue[], writers: new Set(["alma"]), head: { branch: "main", commit: "c1", title: "Change", url: "https://h/c/c1", failing: [], unsettled: false } as BranchHead, down: "", reads: 0 }
+  const host = { issues: [] as Issue[], writers: new Set(["alma"]), head: { branch: "main", commit: "c1", title: "Change", url: "https://h/c/c1", failing: [], unsettled: false } as BranchHead, down: "", reads: 0, told: [] as Told[], asked: [] as number[] }
   const source: RuleSource = {
     name: "me/app on GitHub (github.com)",
     issues: async (since) => {
@@ -127,6 +129,12 @@ function world() {
       return host.issues.filter((issue) => issue.createdAt >= since).toSorted((a, b) => b.createdAt - a.createdAt)
     },
     canWrite: async (issue) => host.writers.has(issue.author),
+    asked: async (since) => {
+      host.reads++
+      host.asked.push(since)
+      if (host.down) throw new Error(host.down)
+      return host.told.filter((item) => item.at >= since)
+    },
     head: async () => {
       host.reads++
       if (host.down) throw new Error(host.down)
@@ -169,11 +177,26 @@ function world() {
   /** A plugin instance: they all share the storage, as after a restart or in another worktree. */
   const boot = () => {
     const store = new RuleStore(storage, `rules/${projectID}`)
-    const engine: RuleEngine = new RuleEngine(
-      { store, source: async () => source, start: ruleStarter(services, { store, directory, holding: () => flags.holding, record: (item) => void feed.push(item), now: () => clock.now }), now: () => clock.now },
-      projectID,
-    )
+    const start = ruleStarter(services, { store, directory, holding: () => flags.holding, record: (item) => void feed.push(item), act, now: () => clock.now })
+    const engine: RuleEngine = new RuleEngine({ store, source: async () => source, start, note: (text) => void notes.push(text), now: () => clock.now }, projectID)
     return { engine, store }
+  }
+  /** The board's actions, as far as the rules see them: one of a kind at a time on each issue or pull request. */
+  const started: StartRequest[] = []
+  const working = new Set<string>()
+  const notes: string[] = []
+  const act = async (request: StartRequest) => {
+    const key = `${request.kind}:${request.number}`
+    if (working.has(key)) throw new Later(`Alma is already on #${request.number}.`)
+    if (flags.refuse) throw new Error(flags.refuse)
+    working.add(key)
+    started.push(request)
+    return { sessionID: `ses_act${started.length}`, agent: `Agent${started.length}` }
+  }
+  const tell = (more: Partial<Told> & { number: number }) => {
+    const told = { key: `k${host.told.length}`, at: clock.now, on: "issue", url: `https://h/i/${more.number}`, actor: "alma", ...(more.body === undefined ? { label: "board:implement" } : {}), ...more } as Told
+    host.told.push(told)
+    return told
   }
   const issue = (number: number, more: Partial<Issue> = {}) => {
     host.issues.push({ number, title: `Issue ${number}`, body: "Please.", url: `https://h/i/${number}`, author: "alma", createdAt: clock.now, labels: [], ...more })
@@ -183,7 +206,7 @@ function world() {
     clock.now += ms
     await engine.check()
   }
-  return { ...boot(), boot, clock, host, sessions, prompts, busy, feed, flags, roles, dispatches, issue, look }
+  return { ...boot(), boot, clock, host, sessions, prompts, busy, feed, flags, roles, dispatches, issue, look, tell, started, working, notes }
 }
 
 const runs = async (w: ReturnType<typeof world>) => (await w.store.all())[0]!.state.runs
@@ -462,5 +485,119 @@ describe("a rule on a schedule", () => {
     await w.engine.remove(id)
     expect(await w.engine.list()).toEqual([])
     await expect(w.engine.save(input({ id }))).rejects.toThrow("No such rule.")
+  })
+})
+
+describe("a rule on labels and comments", () => {
+  const asked = (over: object = {}, more: Partial<RuleInput> = {}) =>
+    input({ name: "Label or comment", role: "", task: "", trigger: { type: "asked", labels: { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" }, people: [], post: true, ...over }, ...more })
+
+  test("takes a label and a comment once each, also after a restart, and nothing older than itself", async () => {
+    const w = world()
+    w.tell({ number: 1, at: w.clock.now - 1000 })
+    await w.engine.save(asked())
+    w.clock.now += 1000
+    w.tell({ number: 2 })
+    w.tell({ number: 3, body: "/board investigate why it is slow" })
+    await w.look(w.engine)
+    await w.look(w.engine)
+    await w.look(w.boot().engine)
+    expect(w.started).toEqual([
+      { kind: "implement", number: 2, by: "Label or comment", asker: "alma", post: true },
+      { kind: "investigate", number: 3, by: "Label or comment", asker: "alma", post: true, instruction: "why it is slow" },
+    ])
+    expect((await runs(w)).map((run) => [run.status, run.text, run.agent])).toEqual([
+      ["started", "Implement issue #2, asked by alma", "Agent1"],
+      ["started", "Investigate issue #3, asked by alma", "Agent2"],
+    ])
+  })
+
+  test("starts a repeated label only after the first is done, once", async () => {
+    const w = world()
+    await w.engine.save(asked())
+    w.tell({ number: 1 })
+    await w.look(w.engine)
+    w.clock.now += 1000
+    w.tell({ number: 1 })
+    await w.look(w.engine)
+    w.tell({ number: 1 })
+    await w.look(w.engine)
+    expect(await statuses(w)).toEqual(["started", "waiting"])
+    expect((await w.store.all())[0]!.state.starts).toHaveLength(1)
+    w.working.clear()
+    await w.look(w.engine)
+    await w.look(w.engine)
+    expect(await statuses(w)).toEqual(["started", "started"])
+    expect(w.started).toHaveLength(2)
+  })
+
+  test("starts nothing for a stranger, takes a listed name, and says why when the host does not tell who", async () => {
+    const w = world()
+    const id = await w.engine.save(asked({ people: ["@Mira"] }))
+    w.tell({ number: 1, actor: "eve" })
+    w.tell({ number: 2, actor: "mira" })
+    w.tell({ number: 3, actor: undefined })
+    await w.look(w.engine)
+    expect(w.started.map((request) => [request.number, request.asker])).toEqual([[2, "mira"]])
+    expect(w.notes).toEqual(["Not started: eve asked to implement issue #1 and has no write access", "Not started: The host does not say who added board:implement to issue #3. Remove it and add it again."])
+    expect((await w.store.get(id)).state.passed).toContain("#3")
+    // Said once: a later look does not judge it again.
+    await w.look(w.engine)
+    expect(w.notes).toHaveLength(2)
+  })
+
+  test("keeps to its number of agents a day, and reads nothing while it is off", async () => {
+    const w = world()
+    const id = await w.engine.save(asked({}, { perDay: 1 }))
+    w.tell({ number: 1 })
+    w.tell({ number: 2 })
+    await w.look(w.engine)
+    await w.look(w.engine)
+    expect(await statuses(w)).toEqual(["started", "waiting"])
+    await w.engine.setEnabled(id, false)
+    const reads = w.host.reads
+    await w.look(w.engine)
+    expect(w.host.reads).toBe(reads)
+    w.tell({ number: 3 })
+    w.clock.now += 1000
+    await w.engine.setEnabled(id, true)
+    await w.look(w.engine)
+    expect(w.started).toHaveLength(1)
+  })
+
+  test("reads from where it looked last, and again when the host could not be asked", async () => {
+    const w = world()
+    await w.engine.save(asked())
+    w.clock.now += HOUR
+    await w.look(w.engine)
+    const first = w.clock.now
+    await w.look(w.engine)
+    expect(w.host.asked.at(-1)).toBe(first - 10 * 60_000)
+    const can = w.host.writers
+    w.host.writers = { has: () => { throw new Error("no answer") } } as never
+    w.tell({ number: 4 })
+    await w.look(w.engine)
+    expect((await w.store.all())[0]!.state.problem).toBe("no answer")
+    w.host.writers = can
+    await w.look(w.engine, HOUR)
+    expect(w.started.map((request) => request.number)).toEqual([4])
+  })
+
+  test("is one of a kind, is not run by hand, and needs names that can be told apart", async () => {
+    const w = world()
+    const id = await w.engine.save(asked())
+    await expect(w.engine.save(asked({}, { name: "Another" }))).rejects.toThrow("already a rule")
+    await expect(w.engine.run(id)).rejects.toThrow("when someone asks")
+    await expect(w.engine.save(asked({ labels: { implement: "go", investigate: "Go", review: "", fix: "" } }, { id }))).rejects.toThrow("one action")
+    await expect(w.engine.save(asked({ people: ["a b"] }, { id }))).rejects.toThrow("not a user name")
+  })
+
+  test("shows why a start failed", async () => {
+    const w = world()
+    await w.engine.save(asked())
+    w.flags.refuse = "#1 is closed."
+    w.tell({ number: 1 })
+    await w.look(w.engine)
+    expect((await runs(w))[0]).toMatchObject({ status: "failed", reason: "#1 is closed." })
   })
 })

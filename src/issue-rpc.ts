@@ -48,6 +48,7 @@ const action = object(
     url: str,
     title: str,
     by: str,
+    asker: str,
     instruction: str,
     post: bool,
     sessionID: str,

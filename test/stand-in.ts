@@ -12,6 +12,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   const writers = new Set([owner, account])
   const checks = new Map<string, Raw[]>()
   const patches = new Map<number, string>()
+  const timeline = new Map<number, Raw[]>()
   const posted: { method: string; path: string; body: any }[] = []
   let ids = 1000
   let base = "http://host"
@@ -42,6 +43,19 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       if (patch) patches.set(number, patch)
       return host
     },
+    /** Someone adds a label now, as the host records it. */
+    label(number: number, name: string, by = owner) {
+      const row = [...issues, ...pulls].find((item) => item.number === number)!
+      if (!row.labels.some((label: Raw) => label.name === name)) row.labels.push({ name })
+      row.updated_at = new Date().toISOString()
+      timeline.set(number, [...(timeline.get(number) ?? []), { id: ++ids, type: "label", body: "1", label: { name }, user: { login: by }, created_at: row.updated_at }])
+      return host
+    },
+    /** Someone writes a comment now. */
+    say(number: number, by: string, body: string) {
+      comments.set(number, [...(comments.get(number) ?? []), { id: ++ids, user: { login: by }, body, created_at: new Date().toISOString() }])
+      return host
+    },
     async fetch(request: Request): Promise<Response> {
       const url = new URL(request.url)
       base = url.origin
@@ -60,7 +74,25 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
       if (!rest) return json({ default_branch: "main", allow_merge_commits: true })
-      if (rest === "issues" && request.method === "GET") return paged(issues.filter((row) => row.state === "open").map(issueRow))
+      if (rest === "issues" && request.method === "GET") {
+        const open = issues.filter((row) => row.state === "open").map(issueRow)
+        // With `since` and no type it lists pull requests too, as Gitea does.
+        const since = url.searchParams.get("since")
+        if (!since) return paged(open)
+        const also = url.searchParams.get("type") ? [] : pulls.filter((row) => row.state === "open").map((row) => ({ ...pullRow(row), pull_request: {} }))
+        return paged([...open, ...also].filter((row: Raw) => String(row.updated_at ?? row.created_at) >= since))
+      }
+      if (rest === "issues/comments") {
+        const since = url.searchParams.get("since") ?? ""
+        return paged(
+          [...comments].flatMap(([number, list]) => {
+            const request = pulls.some((row) => row.number === number)
+            const address = `${at()}/${request ? "pulls" : "issues"}/${number}`
+            return list.filter((row) => row.created_at >= since).map((row) => ({ html_url: `${address}#issuecomment-${row.id}`, ...row, issue_url: request ? "" : address, pull_request_url: request ? address : "" }))
+          }),
+        )
+      }
+      if ((found = rest.match(/^issues\/(\d+)\/timeline$/))) return paged((timeline.get(Number(found[1])) ?? []).filter((row) => row.created_at >= (url.searchParams.get("since") ?? "")))
       if (rest === "issues") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
         host.issue(number, body.title, { body: body.body, author: account })

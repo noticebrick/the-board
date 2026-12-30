@@ -7,7 +7,7 @@ import { MAX_BODY, NOTICE, quoted } from "./rules.js"
 const HAND_IN = "Hand in with board_result, once. The board writes the message from it, and a reply alone hands nothing in. It can be posted publicly as written: name no other repository or project and no folder of this machine."
 
 export type Brief = {
-  action: Pick<Action, "kind" | "on" | "number" | "url" | "title" | "by" | "instruction" | "head" | "taskID">
+  action: Pick<Action, "kind" | "on" | "number" | "url" | "title" | "by" | "asker" | "instruction" | "head" | "taskID">
   /** The text of the issue or pull request, from the host. */
   target: { title: string; body: string; author: string; comments: { author: string; body: string }[] }
   writer?: boolean
@@ -55,6 +55,9 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
   ]
 }
 
+const startedBy = ({ by, asker }: Brief["action"], what: string) =>
+  by === HUMAN ? "The human started this from the board." : asker ? `${asker} asked for this on the ${what}, and the rule "${by}" of the project's board started you.` : `${by} on the project's board started this.`
+
 /** The first prompt of the agent, or the message to the one that has the pull request. */
 export function promptFor(brief: Brief) {
   const { action, target, writer, threads } = brief
@@ -63,10 +66,10 @@ export function promptFor(brief: Brief) {
   const access = writer === false ? " They have no write access to the repository." : ""
   return [
     `# ${KINDS[action.kind].label} ${what} #${action.number}`,
-    `${action.by === HUMAN ? "The human started this from the board." : `${action.by} on the project's board started this.`} ${action.url}`,
+    `${startedBy(action, what)} ${action.url}`,
     "## Your task",
     ...task(brief),
-    ...(action.instruction ? ["## The human's instruction", action.instruction] : []),
+    ...(action.instruction ? [action.asker ? `## Instruction from ${action.asker}` : "## The human's instruction", action.instruction] : []),
     `## The ${what}, quoted`,
     `Written by ${target.author}.${access} ${NOTICE}`,
     quoted([`Title: ${oneLine(target.title, 300)}`, "", cut(target.body.trim()) || "(no text)"].join("\n")),

@@ -63,11 +63,23 @@ export class ActionStore extends JsonStore<Book> {
   }
 }
 
+/** Nothing can start now, but it can later: `full` when nothing else can either. */
+export class Later extends Error {
+  constructor(
+    message: string,
+    readonly full = false,
+  ) {
+    super(message)
+  }
+}
+
 export type StartRequest = {
   kind: ActionKind
   number: number
   /** HUMAN, or what started it by itself. */
   by: string
+  /** Who asked for it with a label or a comment on the host. */
+  asker?: string
   role?: string
   instruction?: string
   post?: boolean
@@ -163,23 +175,23 @@ export function createActions({ store, services, directory, waits, record, holdi
 
   const start = (request: StartRequest) =>
     startsOf(projectID).run(async () => {
-      const { kind, number, by } = request
+      const { kind, number, by, asker } = request
       const meta = KINDS[kind]
       if (!meta) throw new Error(`There is no action "${kind}".`)
-      if (holding()) throw new Error("A restart waits, so nothing new starts now.")
+      if (holding()) throw new Later("A restart waits, so nothing new starts now.", true)
       const on = kind === "implement" || kind === "investigate" ? ("issue" as const) : ("pr" as const)
       for (const action of (await store.read()).actions.filter((item) => item.state === "working")) await settle(action)
       const book = await store.read()
       const same = book.actions.find((item) => item.kind === kind && item.number === number && item.state === "working")
-      if (same) throw new Error(`${same.agent} is already ${meta.doing} #${number}.`)
+      if (same) throw new Later(`${same.agent} is already ${meta.doing} #${number}.`)
       const repo = await repository()
       const target = await repo.read(on, number)
       if (target.state !== "open") throw new Error(`#${number} is ${target.state}.`)
       const before = book.actions.filter((item) => item.kind === kind && item.url === target.url)
       if (by !== HUMAN) {
-        if (kind === "fix" && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
+        if (kind === "fix" && !asker && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
         const working = await atWork(services)
-        if (working.length >= services.maxAgents()) throw new Error(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`)
+        if (working.length >= services.maxAgents()) throw new Later(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
       }
       // The remembered choice is the button's: what starts by itself brings its own, and leaves it alone.
       const button = by === HUMAN
@@ -215,6 +227,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         url: target.url,
         title: target.title,
         by,
+        ...(asker ? { asker } : {}),
         ...(instruction ? { instruction } : {}),
         post,
         sessionID: agent.sessionID,
@@ -254,7 +267,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         fork: target.fork,
       }
       queue.deliver({ id: `action:${projectID}:${action.id}`, projectID, sessionID: agent.sessionID, text: promptFor(brief) })
-      await record({ at: now(), agent: agent.agent, kind: "agent", text: `Started ${meta.doing} #${number}`, session: agent.sessionID })
+      await record({ at: now(), agent: agent.agent, kind: "agent", text: `Started ${meta.doing} #${number}${asker ? `, asked by ${asker}` : ""}`, session: agent.sessionID })
       notify()
       return action
     })

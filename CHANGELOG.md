@@ -4,6 +4,10 @@
 
 First public release.
 
+- Start by label or comment. A project that adds the rule **A label or comment asks** gets agents on its issues and pull
+  requests when someone with write access, or someone the rule names, adds `board:implement`, `board:investigate`,
+  `board:review` or `board:fix`, or comments `/board implement|investigate|review|fix` with an instruction. Off until you
+  add the rule.
 - Issues and pull requests. An **Issues** tab lists the repository's open issues, and the PRs tab the pull requests nobody on
   the board opened, on GitHub, GitLab, Gitea and Forgejo. Buttons put an agent on them: **Implement**, **Investigate** or
   **Start goal** on an issue, **Review** or **Fix** on a pull request, and **Comment** and **Close** on both. A result is read

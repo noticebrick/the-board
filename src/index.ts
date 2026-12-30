@@ -956,7 +956,8 @@ export default Plugin.define({
       {
         store: ruleBook,
         source: readHost,
-        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item) }),
+        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item), act: (request) => actions!.start(request) }),
+        note: (text) => activityLog.record({ at: Date.now(), agent: null, kind: "agent", tone: "warning", text: text.slice(0, 200) }),
         standby: () => queue.standby,
         changed: notify,
       },

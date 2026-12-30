@@ -1,3 +1,4 @@
+import { ASK_KINDS, ASK_LABELS, ASK_ON, KINDS, type AskKind } from "../action-text.js"
 import type { Role } from "../roles.js"
 import type { RuleInput, Run, Trigger } from "../rules.js"
 import { lacksMethod, type Feed } from "./feed.js"
@@ -17,15 +18,17 @@ export type RuleRow = Required<RuleInput> & {
 }
 
 type Loaded = { rules: RuleRow[]; folder: string; repository?: string }
-type Draft = { id?: string; type: Trigger["type"]; days: number[]; hours: number; role: string; perDay: number; anyone: boolean }
+type Draft = { id?: string; type: Trigger["type"]; days: number[]; hours: number; role: string; perDay: number; anyone: boolean; post: boolean }
 
 const RULE_DIALOG = "rule"
 /** Monday first, by `Date.getDay`. */
 const WEEK: [number, string][] = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]]
-const EVENTS: [Trigger["type"], string][] = [["issue", "A new issue"], ["ci", "CI fails on a branch"], ["daily", "A time of day"], ["hours", "Every few hours"]]
+const EVENTS: [Trigger["type"], string][] = [["issue", "A new issue"], ["ci", "CI fails on a branch"], ["asked", "A label or comment asks"], ["daily", "A time of day"], ["hours", "Every few hours"]]
+const ASKED_NAME = "Label or comment"
 const HINTS: Record<Trigger["type"], string> = {
   issue: "{title}, {number} and {url} stand for the issue. Its text is added below the task.",
   ci: "{branch}, {check}, {title} and {url} stand for the failure.",
+  asked: "",
   daily: "",
   hours: "",
 }
@@ -34,6 +37,7 @@ const ANYONE = "Strangers can then start this agent and write text it reads."
 export const whenWords = (trigger: Trigger) => {
   if (trigger.type === "issue") return trigger.label ? `New issue labelled ${trigger.label}` : "New issue"
   if (trigger.type === "ci") return `CI fails on ${trigger.branch ?? "the default branch"}`
+  if (trigger.type === "asked") return "A label or a /board comment"
   if (trigger.type === "hours") return trigger.hours === 1 ? "Every hour" : `Every ${trigger.hours} hours`
   const days = WEEK.filter(([day]) => trigger.days.includes(day)).map(([, name]) => name)
   return `${days.length ? days.join(", ") : "Every day"} at ${trigger.time}`
@@ -74,11 +78,13 @@ export function createRuleSettings(
   const branch = ctx.CreateEditor()
   const time = ctx.CreateEditor()
   const text = ctx.CreateEditor()
+  const people = ctx.CreateEditor()
+  const labels = { implement: ctx.CreateEditor(), investigate: ctx.CreateEditor(), review: ctx.CreateEditor(), fix: ctx.CreateEditor() }
 
   /** Left out by a server whose board has no rules. */
   let loaded: Loaded | undefined
   let failed = ""
-  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false }
+  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: true }
   let saving = false
 
   const usable = () => input.roles().filter((role) => !role.hidden)
@@ -130,7 +136,10 @@ export function createRuleSettings(
       role: rule?.role ?? (usable().find((role) => role.name === "Worker") ?? usable()[0])?.id ?? "",
       perDay: rule?.perDay ?? 5,
       anyone: rule?.anyone ?? false,
+      post: trigger?.type === "asked" ? trigger.post : true,
     }
+    people.SetText(trigger?.type === "asked" ? trigger.people.join(", ") : "")
+    for (const kind of ASK_KINDS) labels[kind].SetText(trigger?.type === "asked" ? trigger.labels[kind] : ASK_LABELS[kind])
     name.SetText(rule?.name ?? "")
     label.SetText(trigger?.type === "issue" ? (trigger.label ?? "") : "")
     branch.SetText(trigger?.type === "ci" ? (trigger.branch ?? "") : "")
@@ -143,10 +152,17 @@ export function createRuleSettings(
     if (draft.type === "issue") return { type: "issue", ...(label.Text().trim() ? { label: label.Text().trim() } : {}) }
     if (draft.type === "ci") return { type: "ci", ...(branch.Text().trim() ? { branch: branch.Text().trim() } : {}) }
     if (draft.type === "daily") return { type: "daily", time: time.Text().trim(), days: draft.days }
-    return { type: "hours", hours: draft.hours }
+    if (draft.type === "hours") return { type: "hours", hours: draft.hours }
+    return {
+      type: "asked",
+      labels: Object.fromEntries(ASK_KINDS.map((kind) => [kind, labels[kind].Text().trim()])) as Record<AskKind, string>,
+      people: people.Text().split(/[\s,]+/).filter(Boolean),
+      post: draft.post,
+    }
   }
 
-  const ready = () => !!name.Text().trim() && !!text.Text().trim() && !!draft.role && (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()))
+  const asked = () => draft.type === "asked"
+  const ready = () => !!name.Text().trim() && (asked() || (!!text.Text().trim() && !!draft.role)) && (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()))
 
   const save = async () => {
     const feed = input.feed()
@@ -154,7 +170,7 @@ export function createRuleSettings(
     saving = true
     input.changed()
     try {
-      await feed.run("saveRule", { ...(draft.id ? { id: draft.id } : {}), name: name.Text().trim(), trigger: trigger(), role: draft.role, task: text.Text().trim(), perDay: draft.perDay, anyone: draft.type === "issue" && draft.anyone })
+      await feed.run("saveRule", { ...(draft.id ? { id: draft.id } : {}), name: name.Text().trim(), trigger: trigger(), role: asked() ? "" : draft.role, task: asked() ? "" : text.Text().trim(), perDay: draft.perDay, anyone: draft.type === "issue" && draft.anyone })
       Toast.Success("Rule saved")
       Dialog.Close()
     } catch (error) {
@@ -188,6 +204,25 @@ export function createRuleSettings(
           ui.text(ANYONE, { size: 12, lineHeight: 16, color: draft.anyone ? "status-warning" : "text-muted", wrap: true }),
         ]),
       ]
+    if (draft.type === "asked") {
+      const labelled = (on: "issue" | "pr", heading: string) =>
+        titled(
+          heading,
+          ui.col({ w: "full", gap: 6 }, ASK_KINDS.filter((kind) => ASK_ON[kind] === on).map((kind) =>
+            ui.row({ w: "full", gap: 8, align: "center" }, [
+              ui.text(KINDS[kind].label, { size: 13, lineHeight: 16, color: "text-strong", w: 80, shrink: false }),
+              ui.field({ key: `rule-label-${kind}`, grow: 1, shrink: true, minW: 0, editor: labels[kind], placeholder: "No label", label: `Label for ${KINDS[kind].label}`, onSubmit }),
+            ]),
+          )),
+        )
+      return [
+        ui.text("People with write access add a label, or write a comment that starts with /board implement, investigate, review or fix. Words after the command are the instruction.", { size: 12, lineHeight: 16, color: "text-muted", wrap: true }),
+        labelled("issue", "Labels on issues"),
+        labelled("pr", "Labels on pull requests"),
+        titled("Others who may ask", ui.field({ key: "rule-people", w: "full", editor: people, placeholder: "User names, separated by commas", label: "Others who may ask", onSubmit })),
+        ui.checkbox({ key: "rule-post", text: "Post the result on the issue or PR", checked: draft.post, onChange: (event) => change({ post: !!event.checked }) }),
+      ]
+    }
     if (draft.type === "ci") return [titled("Branch", ui.field({ key: "rule-branch", w: "full", editor: branch, placeholder: "Default branch", label: "Branch", onSubmit }))]
     if (draft.type === "hours") return [choice("rule-hours", "Hours between runs", String(draft.hours), numbers([1, 2, 3, 4, 6, 8, 12, 24, 48, 168], draft.hours), (value) => change({ hours: Number(value) }))]
     return [
@@ -215,10 +250,13 @@ export function createRuleSettings(
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.text(draft.id ? "Edit rule" : "Add rule", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
         ui.field({ key: "rule-name", w: "full", editor: name, placeholder: "Name", label: "Name", onSubmit: submit }),
-        choice("rule-event", "When", draft.type, EVENTS, (value) => change({ type: value as Trigger["type"] })),
+        choice("rule-event", "When", draft.type, EVENTS, (value) => {
+          if (value === "asked" && !name.Text().trim()) name.SetText(ASKED_NAME)
+          change({ type: value as Trigger["type"] })
+        }),
         ...eventFields(submit),
-        choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
-        ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: submit }),
+        asked() ? null : choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
+        asked() ? null : ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: submit }),
         HINTS[draft.type] ? ui.text(HINTS[draft.type], { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null,
         choice("rule-per-day", "Agents a day, at most", String(draft.perDay), numbers([1, 2, 3, 5, 10, 20, 50], draft.perDay), (value) => change({ perDay: Number(value) })),
         ui.row({ w: "full", gap: 8, justify: "end" }, [
@@ -235,7 +273,7 @@ export function createRuleSettings(
       align: "end",
       minWidth: 160,
       items: [
-        { id: "run", title: "Run now" },
+        ...(rule.trigger.type === "asked" ? [] : [{ id: "run", title: "Run now" }]),
         { id: "edit", title: "Edit" },
         { id: "delete", title: "Delete", icon: "trash", danger: true },
       ],
@@ -263,7 +301,7 @@ export function createRuleSettings(
             rule.waiting > 0 && `${rule.waiting} waiting`,
             next,
             rule.problem,
-            !last && rule.passed && `Passed over: ${rule.passed}`,
+            (!last || rule.trigger.type === "asked") && rule.passed && `Passed over: ${rule.passed}`,
           ),
         },
         ui.row({ gap: 8, align: "center" }, [

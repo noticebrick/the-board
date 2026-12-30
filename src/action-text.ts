@@ -20,6 +20,12 @@ export const KINDS: Record<ActionKind, { label: string; doing: string; done: str
 }
 export const ACTION_KINDS = Object.keys(KINDS) as ActionKind[]
 
+/** What a label or a `/board` comment on the host can ask for (see asks.ts). */
+export type AskKind = Exclude<ActionKind, "audit">
+export const ASK_KINDS: AskKind[] = ["implement", "investigate", "review", "fix"]
+export const ASK_ON: Record<AskKind, "issue" | "pr"> = { implement: "issue", investigate: "issue", review: "pr", fix: "pr" }
+export const ASK_LABELS: Record<AskKind, string> = { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" }
+
 export const PRIORITIES = ["P0", "P1", "P2", "P3"] as const
 export type Priority = (typeof PRIORITIES)[number]
 
@@ -49,6 +55,8 @@ export type Action = {
   title: string
   /** Who or what started it: HUMAN, or the name of the automatic start. */
   by: string
+  /** Who asked for it with a label or a comment on the host. */
+  asker?: string
   instruction?: string
   /** Post the result on the host when it is handed in. */
   post: boolean
@@ -128,6 +136,10 @@ export const toneOf = (action: Action, findings: Finding[] = []) =>
 
 /** One line on what an action is doing or came to. */
 export function statusLine(action: Action, findings: Finding[] = []): string {
+  return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings)
+}
+
+function standing(action: Action, findings: Finding[]): string {
   if (action.state === "working") return `${action.agent} is ${KINDS[action.kind].doing}`
   if (action.state === "stopped") return `${action.agent} stopped: ${action.reason ?? "no result"}`
   const head = `${KINDS[action.kind].done[0]!.toUpperCase()}${KINDS[action.kind].done.slice(1)} by ${action.agent}`
