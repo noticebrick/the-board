@@ -172,7 +172,6 @@ var COMPOSE = "compose";
 function createCompose(ctx, ui, closed) {
   const Dialog = ctx.GetService("Dialog");
   const text = ctx.CreateEditor();
-  const changed = ctx.CreateSignal();
   let open;
   const finish = (value) => {
     const current = open;
@@ -194,34 +193,13 @@ function createCompose(ctx, ui, closed) {
     render: (view) => {
       if (!open)
         return null;
-      changed.Version();
       const { draft } = open;
-      const { choice } = draft;
-      const chosen = choice?.options.find((option) => option.value === choice.value);
-      const hint = chosen?.hint ?? draft.hint;
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
           ui.text(draft.title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
-          hint ? ui.text(hint, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }) : null
+          draft.hint ? ui.text(draft.hint, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }) : null
         ]),
         ui.field({ key: "compose-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: draft.placeholder, label: draft.label, onSubmit: view.Handler(send) }),
-        choice ? ui.row({ w: "full", gap: 12, align: "center" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-            ui.text(choice.label, { size: 13, lineHeight: 16, color: "text-strong" }),
-            chosen?.note ? ui.text(chosen.note, { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null
-          ]),
-          ui.select({
-            key: "compose-choice",
-            label: choice.label,
-            maxW: 180,
-            value: choice.value,
-            options: choice.options.map(({ value, label }) => ({ value, label })),
-            onChange: view.Handler((event) => {
-              choice.value = String(event.value);
-              changed.Fire();
-            })
-          })
-        ]) : null,
         ui.row({ w: "full", gap: 8, justify: "end" }, [
           ui.button({
             key: "compose-cancel",
@@ -243,6 +221,52 @@ function createCompose(ctx, ui, closed) {
     open = { draft, resolve };
     Dialog.Open(COMPOSE);
   });
+}
+
+// src/gui/extras.ts
+var SPEND_MS = 5000;
+function createExtras(now, onChange) {
+  const held = new Map;
+  const of = (feed) => {
+    let mine = held.get(feed);
+    if (!mine)
+      held.set(feed, mine = { asked: -Infinity });
+    return mine;
+  };
+  const spend = async (feed) => {
+    const mine = of(feed);
+    if (now() - mine.asked < SPEND_MS - 500)
+      return;
+    mine.asked = now();
+    const answer = await feed.run("spend", { have: mine.spendHash }).catch(() => {
+      return;
+    });
+    if (!answer?.data)
+      return;
+    mine.spendHash = answer.hash;
+    mine.spend = answer.data;
+    onChange();
+  };
+  const activity = async (feed) => {
+    const mine = of(feed);
+    try {
+      const answer = await feed.run("activity", { have: mine.activityHash });
+      if (!answer.items && !mine.problem)
+        return;
+      mine.problem = undefined;
+      if (answer.items) {
+        mine.activityHash = answer.hash;
+        mine.activity = answer.items;
+      }
+    } catch (error) {
+      mine.problem = error instanceof Error ? error.message : String(error);
+    }
+    onChange();
+  };
+  return {
+    of: (feed) => of(feed),
+    load: (feed, tab) => tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : Promise.resolve()
+  };
 }
 
 // src/board.ts
@@ -287,19 +311,16 @@ var errorOf = (reply) => {
   const said = body?.message ?? body?.error?.message ?? body?.data?.message;
   return String(said || reply.error || reply.text || `The server answered ${reply.status}`).slice(0, 200);
 };
-var NO_METHOD = /method_not_found|Unknown RPC method/i;
 function failureOf(reply) {
   if (reply.status === 0)
     return "offline";
   const text = `${reply.text ?? ""} ${reply.error ?? ""}`;
-  if (NO_METHOD.test(text))
+  if (/method_not_found|Unknown RPC method/i.test(text))
     return "no-method";
   if (reply.status === 404 || /rpc\.unavailable|RPC is unavailable/i.test(text))
     return "missing";
   return "error";
 }
-var failureOfError = (error) => error.failure ?? "error";
-var lacksMethod = (error) => failureOfError(error) === "no-method";
 function createFeed(input) {
   const now = input.now ?? Date.now;
   let snapshot = emptySnapshot;
@@ -391,92 +412,8 @@ function createFeed(input) {
     async run(method, args, timeoutSec) {
       const reply = await input.call(method, args, timeoutSec);
       if (!reply.ok)
-        throw Object.assign(new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply)), { failure: failureOf(reply) });
+        throw new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply));
       return outputOf(reply);
-    }
-  };
-}
-
-// src/gui/extras.ts
-var SPEND_MS = 5000;
-var NO_GOALS_MS = 60000;
-function createExtras(now, onChange) {
-  const held = new Map;
-  const of = (feed) => {
-    let mine = held.get(feed);
-    if (!mine)
-      held.set(feed, mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true });
-    return mine;
-  };
-  const readGoals = async (feed) => {
-    const mine = of(feed);
-    if (mine.noGoals && now() - mine.goalsAsked < NO_GOALS_MS)
-      return;
-    mine.goalsAsked = now();
-    mine.goalsStale = false;
-    const before = JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]);
-    try {
-      mine.goals = (await feed.run("goals", {})).goals;
-      mine.goalsProblem = undefined;
-      mine.noGoals = false;
-    } catch (error) {
-      const failure = failureOfError(error);
-      if (failure === "no-method") {
-        mine.noGoals = true;
-        mine.goals = mine.goalsProblem = undefined;
-      } else if (failure === "error")
-        mine.goalsProblem = error.message;
-      else
-        mine.goalsStale = true;
-    }
-    if (JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]) !== before)
-      onChange();
-  };
-  const goals = (feed) => {
-    const mine = of(feed);
-    return mine.reading = (mine.reading ?? Promise.resolve()).then(() => readGoals(feed));
-  };
-  const spend = async (feed) => {
-    const mine = of(feed);
-    if (now() - mine.asked < SPEND_MS - 500)
-      return;
-    mine.asked = now();
-    const answer = await feed.run("spend", { have: mine.spendHash }).catch(() => {
-      return;
-    });
-    if (!answer?.data)
-      return;
-    mine.spendHash = answer.hash;
-    mine.spend = answer.data;
-    onChange();
-  };
-  const activity = async (feed) => {
-    const mine = of(feed);
-    try {
-      const answer = await feed.run("activity", { have: mine.activityHash });
-      if (!answer.items && !mine.problem)
-        return;
-      mine.problem = undefined;
-      if (answer.items) {
-        mine.activityHash = answer.hash;
-        mine.activity = answer.items;
-      }
-    } catch (error) {
-      mine.problem = error instanceof Error ? error.message : String(error);
-    }
-    onChange();
-  };
-  return {
-    of: (feed) => of(feed),
-    goals,
-    changed: (feed) => {
-      of(feed).goalsStale = true;
-    },
-    load: async (feed, tab) => {
-      await Promise.all([
-        tab === "goals" || of(feed).goalsStale ? goals(feed) : undefined,
-        tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : undefined
-      ]);
     }
   };
 }
@@ -507,379 +444,6 @@ function outcome(row) {
   if (row.exitCode === 0)
     return { ok: true, text: "Done" };
   return { ok: false, text: row.exitCode === null ? "Failed" : `Failed (exit ${row.exitCode})` };
-}
-
-// src/usage.ts
-var noTotals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unpriced: 0 });
-var tokenCount = (t) => t.input + t.output + t.cacheRead + t.cacheWrite;
-var amount = (n) => {
-  if (n < 1000)
-    return `${n}`;
-  if (n < 9950)
-    return `${(n / 1000).toFixed(1)}k`;
-  if (n < 999500)
-    return `${Math.round(n / 1000)}k`;
-  if (n < 999950000)
-    return `${(n / 1e6).toFixed(1)}M`;
-  return `${(n / 1e9).toFixed(1)}B`;
-};
-var money = (cost) => cost > 0 && cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`;
-var priced = (t) => t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "cost unknown" : `${money(t.cost)} + unknown`;
-var spendWords = (t) => ({ tokens: `${amount(tokenCount(t))} tokens`, cost: priced(t) });
-var spendParts = (t) => [
-  `in ${amount(t.input)}`,
-  `out ${amount(t.output)}`,
-  `cache read ${amount(t.cacheRead)}`,
-  `cache write ${amount(t.cacheWrite)}`,
-  priced(t)
-];
-
-// src/gui/goals.ts
-var START = "goal";
-var isOver = (goal) => goal.status === "done" || goal.status === "cancelled";
-var limitReached = (goal) => goal.status === "paused" && goal.budget !== undefined && goal.spent >= goal.budget;
-var needsHuman = (goal) => !isOver(goal) && (goal.status === "awaiting_approval" || limitReached(goal) || goal.steps.some((step) => step.ask));
-function parseLimit(typed) {
-  const text = typed.trim().replace(/^\$/, "").trim();
-  if (!text)
-    return;
-  const amount = Number(text);
-  return amount > 0 && Number.isFinite(amount) ? amount : NaN;
-}
-var NEEDS_YOU = { label: "Needs you", like: "waiting_human" };
-var GOAL_LOOKS = {
-  planning: { label: "Planning", like: "working" },
-  awaiting_approval: NEEDS_YOU,
-  running: { label: "Running", like: "working" },
-  paused: { label: "Paused", like: "paused" },
-  done: { label: "Done", like: "completed" },
-  cancelled: { label: "Cancelled", like: "cancelled" }
-};
-var STEP_LOOKS = {
-  waiting: { label: "Waiting", like: "pending" },
-  ready: { label: "Ready", like: "pending" },
-  working: { label: "Working", like: "working" },
-  reviewing: { label: "In review", like: "in_review" },
-  done: { label: "Done", like: "completed" },
-  failed: { label: "Failed", like: "blocked" },
-  blocked: { label: "Blocked", like: "blocked" },
-  cancelled: { label: "Cancelled", like: "cancelled" }
-};
-var dollars = (amount) => `$${amount.toFixed(2)}`;
-var spentOf = (goal) => spendWords({ ...noTotals(), cost: goal.spent, unpriced: goal.unpriced ? 1 : 0 }).cost;
-var costOf = (goal) => {
-  const spent = spentOf(goal);
-  if (goal.budget === undefined)
-    return spent;
-  return goal.unpriced && goal.spent === 0 ? `${spent}, limit ${dollars(goal.budget)}` : `${spent} of ${dollars(goal.budget)}`;
-};
-var progressOf = (goal) => goal.steps.length ? `${goal.steps.filter((step) => step.state === "done").length} of ${count(goal.steps.length, "step")}` : "No plan yet";
-var reason = (error) => error instanceof Error ? error.message : String(error);
-var fitted = (content, most) => content.replace(new RegExp(`\\S{${most}}(?=\\S)`, "g"), `$&
-`);
-function createGoals(ctx, ui, host) {
-  const Dialog = ctx.GetService("Dialog");
-  const Toast = ctx.GetService("Toast");
-  const open = new Map;
-  const fields = new Map;
-  const text = ctx.CreateEditor();
-  const limit = ctx.CreateEditor();
-  let showOver = false;
-  let sending;
-  let starting;
-  let saving = false;
-  const keyOf = (feed, id) => `${feed.server}\x00${feed.directory}\x00${id}`;
-  const run = async (feed, id, method, input, done, failed) => {
-    if (sending)
-      return false;
-    sending = id;
-    host.changed();
-    let sent = false;
-    try {
-      await feed.run(method, input);
-      sent = true;
-      Toast.Success(done);
-    } catch (error) {
-      Toast.Error(failed, reason(error));
-    }
-    await host.reload(feed);
-    sending = undefined;
-    host.changed();
-    return sent;
-  };
-  const change = async (feed, id) => {
-    const field = fields.get(keyOf(feed, id));
-    const what = field?.Text().trim();
-    if (what && await run(feed, id, "changeGoal", { id, text: what }, "Sent to the Coordinator", "Could not send the changes"))
-      field.SetText("");
-  };
-  const fieldFor = (feed, id) => {
-    const key = keyOf(feed, id);
-    if (fields.has(key))
-      return;
-    const field = ctx.CreateEditor();
-    fields.set(key, field);
-    field.KeyPressed.Connect((pressed) => {
-      if (pressed === "Shift+Enter")
-        return field.Insert(`
-`);
-      if (pressed === "Enter")
-        change(feed, id);
-    });
-  };
-  const actions = (feed) => ({
-    show(id) {
-      if (id === undefined)
-        open.delete(feed);
-      else {
-        open.set(feed, id);
-        fieldFor(feed, id);
-      }
-      host.changed();
-    },
-    toggleOver() {
-      showOver = !showOver;
-      host.changed();
-    },
-    start() {
-      starting = feed;
-      text.SetText("");
-      limit.SetText("");
-      Dialog.Open(START);
-    },
-    approve: (goal) => void run(feed, goal.id, "approveGoal", { id: goal.id }, "Plan approved", "Could not approve the plan"),
-    change: (goal) => void change(feed, goal.id),
-    pause: (goal, paused) => void run(feed, goal.id, "pauseGoal", { id: goal.id, paused }, paused ? "Goal paused" : "Goal resumed", paused ? "Could not pause the goal" : "Could not resume the goal"),
-    async cancel(goal) {
-      const sure = await host.answered(Dialog.ConfirmAsync({ title: `Cancel "${goal.title}"?`, body: "The steps that are not done are dropped.", confirmLabel: "Cancel goal", cancelLabel: "Keep goal", destructive: true }));
-      if (sure)
-        await run(feed, goal.id, "cancelGoal", { id: goal.id }, `Cancelled "${goal.title}"`, "Could not cancel the goal");
-    },
-    async limit(goal) {
-      const typed = await host.answered(Dialog.PromptAsync({
-        title: "Spending limit",
-        body: "In US dollars, over every agent of the goal. Leave it empty for no limit.",
-        initial: goal.budget === undefined ? "" : String(goal.budget),
-        placeholder: "No limit",
-        confirmLabel: "Save"
-      }));
-      if (typeof typed !== "string")
-        return;
-      const budget = parseLimit(typed);
-      if (Number.isNaN(budget))
-        return void Toast.Error("Could not change the limit", `"${typed.trim()}" is not an amount in dollars`);
-      await run(feed, goal.id, "limitGoal", { id: goal.id, ...budget === undefined ? {} : { budget } }, "Limit saved", "Could not change the limit");
-    },
-    async decide(goal, step, decision) {
-      if (decision === "stop") {
-        const sure = await host.answered(Dialog.ConfirmAsync({ title: `Stop "${step.title}"?`, body: "The board stops working on this step.", confirmLabel: "Stop step", destructive: true }));
-        if (!sure)
-          return;
-      }
-      const done = { accept: "Step accepted", again: "One more round", stop: "Step stopped" }[decision];
-      await run(feed, goal.id, "decideStep", { id: goal.id, step: step.id, decision }, done, "Could not send the decision");
-    }
-  });
-  const submit = async () => {
-    const feed = starting;
-    const budget = parseLimit(limit.Text());
-    if (!feed || saving || !text.Text().trim() || Number.isNaN(budget))
-      return;
-    saving = true;
-    host.changed();
-    try {
-      const { name } = await feed.run("startGoal", { text: text.Text().trim(), ...budget === undefined ? {} : { budget } });
-      Toast.Success(`Started ${name}`);
-      if (starting === feed) {
-        starting = undefined;
-        Dialog.Close();
-        host.closed();
-      }
-    } catch (error) {
-      Toast.Error("Could not start the goal", reason(error));
-    }
-    saving = false;
-    host.changed();
-    await host.reload(feed);
-  };
-  const dismiss = () => {
-    if (!starting)
-      return;
-    starting = undefined;
-    host.closed();
-  };
-  ctx.AddDialog({
-    id: START,
-    onDismiss: dismiss,
-    render: (view) => {
-      if (!starting)
-        return null;
-      const budget = parseLimit(limit.Text());
-      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.col({ w: "full", gap: 4 }, [
-          ui.text("Start goal", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
-          ui.text(`A Coordinator plans it in ${fitted(starting.directory, 32)}. Work starts when you approve the plan.`, { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
-        ]),
-        ui.field({ key: "goal-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: "What should be done?", label: "Goal", onSubmit: view.Handler(() => void submit()) }),
-        ui.col({ w: "full", gap: 4 }, [
-          ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
-          ui.field({ key: "goal-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(budget), onSubmit: view.Handler(() => void submit()) })
-        ]),
-        ui.row({ w: "full", gap: 8, justify: "end" }, [
-          ui.button({
-            key: "goal-cancel",
-            text: "Cancel",
-            variant: "ghost",
-            onPress: view.Handler(() => {
-              dismiss();
-              Dialog.Close();
-            })
-          }),
-          ui.button({ key: "goal-start", text: "Start goal", variant: "primary", loading: saving, disabled: !text.Text().trim() || Number.isNaN(budget), onPress: view.Handler(() => void submit()) })
-        ])
-      ]);
-    }
-  });
-  return {
-    actions,
-    state: (feed) => {
-      const id = open.get(feed);
-      return { open: id, showOver, sending, change: id === undefined ? undefined : fields.get(keyOf(feed, id)) };
-    },
-    version: (feed) => fields.get(keyOf(feed, open.get(feed) ?? ""))?.Version()
-  };
-}
-function drawGoals(kit, data, state, act) {
-  const { ui, on, now, text, title, muted, small, pressable, strip, listRow, listHeading, message, glyph } = kit;
-  const fit = (content) => fitted(content, kit.narrow ? 28 : 40);
-  const body = (key, children) => ui.col({ key: `body:goals:${key}`, w: "full", grow: 1, minH: 0, scrollY: true }, children);
-  const word = (look) => {
-    const tone = taskTone2(look.like);
-    return ui.text(look.label, { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` });
-  };
-  const lookOf = (goal) => needsHuman(goal) ? NEEDS_YOU : GOAL_LOOKS[goal.status];
-  const buttons = (children) => ui.frame({ w: "full", direction: "row", wrap: true, gap: 8 }, children);
-  const button = (key, name, variant, disabled, run) => ui.button({ key, text: name, size: "small", variant, disabled, onPress: on(run) });
-  const start = () => ui.button({ key: "start-goal", text: "Start goal", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.start) });
-  const goalRow = (goal) => {
-    const look = lookOf(goal);
-    return listRow({ key: `goal:${goal.id}`, ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)) }, glyph({ status: look.like }), [title(fit(goal.title), { maxLines: 3 }), small(dots(progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })], [word(look)]);
-  };
-  const list = (goals) => {
-    const current = goals.filter((goal) => !isOver(goal)).sort((a, b) => Number(needsHuman(b)) - Number(needsHuman(a)) || b.createdAt - a.createdAt);
-    const over = goals.filter(isOver).sort((a, b) => b.updatedAt - a.updatedAt);
-    return body("", [
-      strip({ key: "goals-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(current.length ? count(current.length, "open goal") : "No open goals"), start()]),
-      ...current.map(goalRow),
-      over.length ? listHeading("Finished", over.length, { key: "goals-over", ...pressable(`Finished, ${over.length}`, act.toggleOver) }, null, ui.icon(state.showOver ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" })) : null,
-      ...state.showOver ? over.map(goalRow) : []
-    ]);
-  };
-  const detail = (goal) => {
-    const sending = state.sending !== undefined;
-    const approval = goal.status === "awaiting_approval";
-    const name = (sessionID) => goal.names[sessionID] ?? "Agent";
-    const cancel = () => button("goal-cancel-run", "Cancel goal", "danger", sending, () => act.cancel(goal));
-    const asks = (step) => !!step.ask && !isOver(goal);
-    const stepRow = (step) => {
-      const look = asks(step) ? NEEDS_YOU : STEP_LOOKS[step.state];
-      const session = step.state === "reviewing" ? step.reviewer ?? step.worker : step.worker ?? step.reviewer;
-      const waits = ["waiting", "ready", "blocked"].includes(step.state) ? goal.steps.filter((other) => step.after.includes(other.id) && other.state !== "done") : [];
-      return listRow({ key: `step:${step.id}`, ...session ? pressable(`${step.title}, ${look.label}`, () => act.session(session, name(session))) : {} }, glyph({ status: look.like }), [
-        title(fit(step.title)),
-        small(dots(step.role, step.worker && name(step.worker), step.reviewer && `reviewed by ${name(step.reviewer)}`, !step.review && "not reviewed", step.rounds > 0 && count(step.rounds, "review round"))),
-        waits.length ? small(`Waits for ${fit(waits.map((other) => other.title).join(", "))}`, { color: "text-muted" }) : null,
-        approval ? muted(fit(step.brief), { selectable: true }) : null,
-        step.result ? muted(fit(step.result), { selectable: true }) : null,
-        step.reason && step.state !== "done" ? muted(fit(step.reason), { selectable: true, color: step.state === "failed" || step.state === "blocked" ? "status-danger" : "text-muted" }) : null
-      ], [word(look)]);
-    };
-    const decision = (step) => strip({ key: `decide:${step.id}`, direction: "col", gap: 8, px: 16, py: 10, fill: "surface-1", role: "group", label: `Decide about ${step.title}` }, [
-      title(fit(step.ask), { selectable: true }),
-      buttons([
-        button(`accept:${step.id}`, "Accept", "primary", sending, () => act.decide(goal, step, "accept")),
-        button(`again:${step.id}`, "One more round", "neutral", sending, () => act.decide(goal, step, "again")),
-        button(`stop:${step.id}`, "Stop", "danger", sending, () => act.decide(goal, step, "stop"))
-      ])
-    ]);
-    const look = lookOf(goal);
-    return body(goal.id, [
-      strip({ key: "goal-nav", direction: "row", px: 8, py: 4 }, [
-        ui.button({ key: "goal-back", text: "All goals", icon: "arrow-left", size: "small", variant: "ghost-muted", onPress: on(() => act.show(undefined)) })
-      ]),
-      strip({ key: "goal-head", direction: "col", gap: 8, px: 16, py: 12 }, [
-        text(fit(goal.title), { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", selectable: true }),
-        ui.row({ gap: 6, align: "center" }, [glyph({ status: look.like }), word(look)]),
-        goal.reason ? muted(fit(goal.reason), { selectable: true }) : null,
-        isOver(goal) || approval ? null : buttons([
-          goal.status === "paused" ? button("goal-resume", "Resume", "neutral", sending, () => act.pause(goal, false)) : button("goal-pause", "Pause", "neutral", sending, () => act.pause(goal, true)),
-          cancel()
-        ])
-      ]),
-      approval ? strip({ key: "approval", direction: "col", gap: 8, px: 16, py: 12 }, [
-        title("The plan waits for your approval", { weight: "medium", color: "text-strong" }),
-        buttons([button("goal-approve", "Approve", "primary", sending, () => act.approve(goal)), cancel()]),
-        state.change ? kit.inputBar(ui.field({
-          key: `change:${goal.id}`,
-          grow: 1,
-          shrink: true,
-          minW: 0,
-          mt: 2,
-          mb: 6,
-          variant: "bare",
-          editor: state.change,
-          multiline: true,
-          maxH: 160,
-          placeholder: "What should change?",
-          label: "What should change in the plan",
-          readOnly: sending,
-          keys: ["Enter", "Shift+Enter"],
-          onSubmit: on(() => act.change(goal))
-        }), button("goal-change", "Ask for changes", "neutral", sending || !state.change.Text().trim(), () => act.change(goal))) : null
-      ]) : null,
-      strip({ key: "about", direction: "col", gap: 6, px: 16, py: 12 }, [
-        text(fit(goal.text), { size: 13, lineHeight: 20, color: "text-base", selectable: true }),
-        goal.coordinator ? ui.row({ key: "coordinator", radius: 6, px: 6, py: 4, ml: -6, ...pressable(`Go to ${name(goal.coordinator)}'s session`, () => act.session(goal.coordinator, name(goal.coordinator))), help: "Go to session" }, [
-          muted(`Led by ${name(goal.coordinator)}`)
-        ]) : null,
-        goal.branch ? small(`Branch ${fit(goal.branch)}`, { selectable: true }) : null
-      ]),
-      strip({ key: "cost", direction: "col", gap: 8, px: 16, py: 12 }, [
-        ui.row({ w: "full", gap: 8, align: "center" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0 }, [title(goal.budget === undefined ? `${spentOf(goal)} spent, no limit` : costOf(goal), { tabular: true })]),
-          isOver(goal) ? null : button("goal-limit-change", "Change limit", "neutral", sending, () => act.limit(goal))
-        ]),
-        goal.budget === undefined ? null : ui.progressBar({
-          w: "full",
-          value: Math.min(goal.spent, goal.budget),
-          max: goal.budget,
-          height: 6,
-          tone: goal.spent >= goal.budget ? "danger" : goal.spent >= goal.budget * 0.8 ? "warning" : "accent",
-          label: "Spending limit used"
-        }),
-        goal.unpriced ? small("Part of the work ran on a model without a known price.", { color: "text-muted" }) : null
-      ]),
-      listHeading("Steps", goal.steps.length),
-      goal.steps.length ? null : strip({ key: "no-plan", direction: "row", px: 16, py: 11 }, [muted("No plan yet")]),
-      ...goal.steps.flatMap((step) => [stepRow(step), asks(step) ? decision(step) : null]),
-      goal.notes.length ? listHeading("Notes", goal.notes.length) : null,
-      ...goal.notes.map((note) => strip({ key: `note:${note.id}`, direction: "col", gap: 4, px: 16, py: 10 }, [
-        muted(fit(note.text), { color: "text-base", selectable: true }),
-        small(dots(note.agent && (goal.names[note.agent] ?? note.agent), ago(note.at, now)))
-      ]))
-    ]);
-  };
-  const { goals, goalsProblem } = data;
-  if (!goals)
-    return body("", [
-      goalsProblem ? message("circle-exclamation", "The goals did not load", goalsProblem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.retry) })) : ui.col({ w: "full", grow: 1, center: true, py: 48 }, [ui.loader({ size: 16 })])
-    ]);
-  const opened = goals.find((goal) => goal.id === state.open);
-  if (opened)
-    return detail(opened);
-  if (goals.length)
-    return list(goals);
-  return body("", [message("task", "No goals yet", "A goal is split into steps that your agents work through once you approve the plan.", start())]);
 }
 
 // src/gui/notify.ts
@@ -913,6 +477,38 @@ var KEEP = 100;
 var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
 var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
 
+// src/gui/menu.ts
+var spotKey = ({ key, x, y }) => `spot:${key}:${x},${y}`;
+var FRESH_MS = 1000;
+var DRAWN_SEC = 0.05;
+function createMenus(input) {
+  let hovered = false;
+  let last;
+  return {
+    mouse: () => hovered && !input.narrow(),
+    spot: () => last,
+    hover() {
+      if (hovered)
+        return;
+      hovered = true;
+      input.redraw();
+    },
+    down(spot) {
+      last = { ...spot, at: input.now() };
+      input.redraw();
+    },
+    async open(place, spec) {
+      if (typeof place !== "string")
+        return input.open({ ...spec, ...place });
+      const spot = last?.key === place && input.now() - last.at < FRESH_MS ? last : undefined;
+      if (!spot)
+        return input.open({ ...spec, anchorKey: place, align: "start" });
+      await task.wait(DRAWN_SEC);
+      return input.open({ ...spec, anchorKey: spotKey(spot), align: "start" });
+    }
+  };
+}
+
 // src/view/log.ts
 var LOG_LINES = 500;
 var ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -928,7 +524,7 @@ function readableLog(raw, max = LOG_LINES) {
 var OUTPUT = "output";
 var READ_SEC = 1;
 var KEEP2 = 256 * 1024;
-var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var reason = (error) => error instanceof Error ? error.message : String(error);
 var wrapped = (line) => line.replace(/\S{80}(?=\S)/g, `$&
 `) || " ";
 var statusOf = (log) => {
@@ -962,7 +558,7 @@ function createOutput(ctx, ui, act) {
     } catch (error) {
       if (shown !== mine)
         return;
-      mine.problem = reason2(error);
+      mine.problem = reason(error);
     }
     changed.Fire();
     if (more)
@@ -1064,7 +660,7 @@ var CHECKS = {
   approval: { icon: "circle-exclamation", color: "status-warning", text: "Waiting for approval" }
 };
 var STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
-var reason3 = (error) => error instanceof Error ? error.message : String(error);
+var reason2 = (error) => error instanceof Error ? error.message : String(error);
 var mergeLabel = (method) => method.id === "merge" ? "Merge" : method.id === "squash" ? "Squash and merge" : method.label === "Rebase" ? "Rebase and merge" : "Fast-forward merge";
 function wholePatch(file, patch) {
   const body = patch.endsWith(`
@@ -1091,7 +687,7 @@ function createReview(ctx, ui, act) {
     try {
       mine.review = await mine.feed.run("prReview", { url: mine.entry.url });
     } catch (error) {
-      mine.problem ??= reason3(error);
+      mine.problem ??= reason2(error);
     }
     if (shown === mine)
       changed.Fire();
@@ -1106,7 +702,7 @@ function createReview(ctx, ui, act) {
       const answer = await mine.feed.run("prDiff", { url: mine.entry.url, path: file.path, head: mine.review.head });
       diff = { answer, document: answer.patch ? Diff.FromPatch(wholePatch(file, answer.patch)) : undefined };
     } catch (error) {
-      diff = { failed: reason3(error) };
+      diff = { failed: reason2(error) };
     }
     if (shown !== mine || mine.file !== file)
       return;
@@ -1127,9 +723,9 @@ function createReview(ctx, ui, act) {
         close();
       act.merged(mine.feed);
     } catch (error) {
-      mine.problem = `Could not merge: ${reason3(error)}`;
+      mine.problem = `Could not merge: ${reason2(error)}`;
       if (shown !== mine)
-        return void Toast.Error("Could not merge", reason3(error));
+        return void Toast.Error("Could not merge", reason2(error));
       mine.view = "overview";
       read(mine);
     } finally {
@@ -1349,30 +945,21 @@ function usedHere(accounts) {
 // src/gui/settings.ts
 var SETTINGS = "board";
 var TEMPLATE_DIALOG = "template";
-var ROLE_DIALOG = "role";
-var SAME_MODEL = "Same as whoever starts it";
-var ACCESS_WORDS = { full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
 var AWAY_MS = 1e4;
 var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
 };
-var reason4 = (error) => error instanceof Error ? error.message : String(error);
+var reason3 = (error) => error instanceof Error ? error.message : String(error);
 function addSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
   const Toast = ctx.GetService("Toast");
   const System = ctx.GetService("System");
-  const Models = ctx.GetService("Models");
   const changed = ctx.CreateSignal();
   const name = ctx.CreateEditor();
   const text = ctx.CreateEditor();
-  const roleName = ctx.CreateEditor();
-  const instructions = ctx.CreateEditor();
   let accounts;
-  let roles;
-  let rolesFailed = "";
-  let draft = { access: "full", starts: false };
   let templates;
   let options;
   let failed = "";
@@ -1382,26 +969,19 @@ function addSettings(ctx, ui, input) {
   let saving = false;
   const load = async (feed) => {
     try {
-      const [first, second, third, fourth] = await Promise.all([
-        feed.run("accounts", {}),
-        feed.run("templates", {}),
-        feed.run("settings", {}).catch(() => {
-          return;
-        }),
-        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason4(error))
-      ]);
+      const [first, second, third] = await Promise.all([feed.run("accounts", {}), feed.run("templates", {}), feed.run("settings", {}).catch(() => {
+        return;
+      })]);
       if (from !== feed)
         return;
       accounts = first.accounts;
       templates = second.templates;
       options = third;
-      roles = Array.isArray(fourth) ? fourth : undefined;
-      rolesFailed = typeof fourth === "string" ? fourth : "";
       failed = "";
     } catch (error) {
       if (from !== feed)
         return;
-      failed = reason4(error);
+      failed = reason3(error);
     }
     changed.Fire();
   };
@@ -1411,7 +991,7 @@ function addSettings(ctx, ui, input) {
       Toast.Success(typeof done === "string" ? done : done(result));
       return true;
     } catch (error) {
-      Toast.Error(problem, reason4(error));
+      Toast.Error(problem, reason3(error));
       return false;
     } finally {
       await load(feed);
@@ -1507,101 +1087,6 @@ function addSettings(ctx, ui, input) {
     options: [...new Set([...choices, value])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: name(n) })),
     onChange: (event) => pick(Number(event.value))
   });
-  const isModel = (model) => (entry) => entry.providerId === model?.providerID && entry.modelId === model.id;
-  const modelName = (model) => dots(Models.List().find(isModel(model))?.name ?? `${model.providerID}/${model.id}`, model.variant);
-  const editRole = (role) => {
-    draft = role ? { id: role.id, access: role.access, starts: role.starts, model: role.model } : { access: "full", starts: false };
-    roleName.SetText(role?.name ?? "");
-    instructions.SetText(role?.instructions ?? "");
-    Dialog.Open(ROLE_DIALOG);
-  };
-  const pickModel = async () => {
-    const provider = (entry) => entry.providerName ?? entry.providerId;
-    const list = [...Models.List()].sort((a, b) => provider(a).localeCompare(provider(b)) || a.name.localeCompare(b.name));
-    const at = list.findIndex(isModel(draft.model));
-    const picked = await Dialog.SelectAsync({
-      title: "Model",
-      placeholder: "Search models",
-      value: at >= 0 ? String(at) : draft.model ? undefined : "",
-      options: [{ value: "", label: SAME_MODEL }, ...list.map((entry, index) => ({ value: String(index), label: entry.name, group: provider(entry) }))]
-    });
-    if (typeof picked === "string" && picked !== String(at)) {
-      const entry = picked === "" ? undefined : list[Number(picked)];
-      draft.model = entry && { id: entry.modelId, providerID: entry.providerId };
-    }
-    task.delay(0.1, () => Dialog.Open(ROLE_DIALOG));
-  };
-  const saveRole = async () => {
-    const feed = input.feed();
-    const [called, told] = [roleName.Text().trim(), instructions.Text().trim()];
-    if (!feed || saving || !called || !told)
-      return;
-    saving = true;
-    changed.Fire();
-    const { id, access, starts, model } = draft;
-    const saved = await act(feed, "saveRole", { ...id ? { id } : {}, name: called, instructions: told, access, starts, ...model ? { model } : {} }, "Role saved", "Could not save the role");
-    saving = false;
-    if (saved)
-      Dialog.Close();
-    changed.Fire();
-  };
-  const roleMenu = async (feed, role) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey: `role:${role.id}`,
-      align: "end",
-      minWidth: 160,
-      items: [
-        { id: "edit", title: "Edit" },
-        { id: "delete", title: "Delete", icon: "trash", danger: true }
-      ]
-    });
-    if (choice === "edit")
-      editRole(role);
-    else if (choice === "delete" && await Dialog.ConfirmAsync({ title: `Delete "${role.name}"?`, body: "Agents already started with it keep it.", confirmLabel: "Delete role", destructive: true }))
-      await act(feed, "removeRole", { id: role.id }, `Deleted "${role.name}"`, "Could not delete the role");
-  };
-  ctx.AddDialog({
-    id: ROLE_DIALOG,
-    title: "Role",
-    render: (view) => {
-      changed.Version();
-      const ready = !!roleName.Text().trim() && !!instructions.Text().trim();
-      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.text(draft.id ? "Edit role" : "Add role", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
-        ui.field({ key: "role-name", w: "full", editor: roleName, placeholder: "Name", label: "Name" }),
-        ui.field({ key: "role-instructions", w: "full", minH: 120, maxH: 240, editor: instructions, multiline: true, placeholder: "How an agent with this role works", label: "Instructions", onSubmit: view.Handler(() => void saveRole()) }),
-        ui.col({ w: "full", gap: 6, role: "group", label: "What it may do" }, [
-          ui.text("What it may do", { size: 12, lineHeight: 16, color: "text-muted" }),
-          ...Object.keys(ACCESS_WORDS).map((access) => ui.radio({
-            key: `role-access:${access}`,
-            text: ACCESS_WORDS[access],
-            checked: draft.access === access,
-            onChange: () => {
-              draft.access = access;
-              changed.Fire();
-            }
-          }))
-        ]),
-        ui.checkbox({
-          key: "role-starts",
-          text: "May start agents",
-          checked: draft.starts,
-          onChange: (event) => {
-            draft.starts = !!event.checked;
-            changed.Fire();
-          }
-        }),
-        draft.model || Models.List().length ? ui.row({ w: "full", gap: 12, align: "center", justify: "between" }, [
-          ui.text("Model", { size: 13, lineHeight: 16, color: "text-strong" }),
-          ui.button({ key: "role-model", text: draft.model ? modelName(draft.model) : SAME_MODEL, variant: "neutral", onPress: () => void pickModel() })
-        ]) : null,
-        ui.row({ w: "full", gap: 8, justify: "end" }, [
-          ui.button({ key: "role-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
-          ui.button({ key: "role-save", text: "Save", variant: "primary", disabled: !ready, loading: saving, onPress: () => void saveRole() })
-        ])
-      ]);
-    }
-  });
   const edit = (template) => {
     editing = template;
     name.SetText(template?.name ?? "");
@@ -1657,14 +1142,12 @@ function addSettings(ctx, ui, input) {
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents, roles and task templates",
+    description: "Git accounts, notifications, agents and task templates",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
-      { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
-      { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" }
@@ -1674,10 +1157,8 @@ function addSettings(ctx, ui, input) {
       const feed = input.feed();
       const now = System.Now();
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
-        if (feed !== from) {
-          accounts = templates = options = roles = undefined;
-          rolesFailed = "";
-        }
+        if (feed !== from)
+          accounts = templates = options = undefined;
         from = feed;
         task.defer(() => void load(feed));
       }
@@ -1709,18 +1190,8 @@ function addSettings(ctx, ui, input) {
         ]),
         options ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
           ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
-          options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
           ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
           ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) }))
-        ]) : null,
-        roles || rolesFailed ? ui.settingsList({ key: "roles", title: "Roles" }, [
-          ...(roles ?? []).map((role) => ui.settingsRow({ key: `row:${role.id}`, id: `role:${role.id}`, title: role.name, description: dots(ACCESS_WORDS[role.access], role.starts && "May start agents", role.model && modelName(role.model)) }, role.builtin ? ui.switch({
-            key: `role:${role.id}`,
-            label: `Show ${role.name}`,
-            checked: !role.hidden,
-            onChange: () => void act(feed, "hideRole", { id: role.id, hidden: !role.hidden }, role.hidden ? "Role shown" : "Role hidden", "Could not change the role")
-          }) : more(`role:${role.id}`, `Options for ${role.name}`, () => void roleMenu(feed, role)))),
-          ui.settingsRow({ key: "row:roles", id: "roles", title: "Add role", description: rolesFailed || "Instructions and limits an agent is started with" }, ui.button({ key: "add-role", text: "Add role", variant: "neutral", disabled: !roles, onPress: () => editRole() }))
         ]) : null,
         ui.settingsList({ key: "templates", title: "Task templates" }, [
           ...(templates ?? []).map((template) => ui.settingsRow({ key: `row:${template.id}`, id: `template:${template.id}`, title: template.name, description: shorten(template.task) }, template.builtin ? ui.switch({
@@ -1819,6 +1290,30 @@ function outline(everything, toggled, filter) {
   return rows;
 }
 
+// src/usage.ts
+var tokenCount = (t) => t.input + t.output + t.cacheRead + t.cacheWrite;
+var amount = (n) => {
+  if (n < 1000)
+    return `${n}`;
+  if (n < 9950)
+    return `${(n / 1000).toFixed(1)}k`;
+  if (n < 999500)
+    return `${Math.round(n / 1000)}k`;
+  if (n < 999950000)
+    return `${(n / 1e6).toFixed(1)}M`;
+  return `${(n / 1e9).toFixed(1)}B`;
+};
+var money = (cost) => cost > 0 && cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`;
+var priced = (t) => t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "cost unknown" : `${money(t.cost)} + unknown`;
+var spendWords = (t) => ({ tokens: `${amount(tokenCount(t))} tokens`, cost: priced(t) });
+var spendParts = (t) => [
+  `in ${amount(t.input)}`,
+  `out ${amount(t.output)}`,
+  `cache read ${amount(t.cacheRead)}`,
+  `cache write ${amount(t.cacheWrite)}`,
+  priced(t)
+];
+
 // src/view/answer.ts
 function formatAnswer(labels, text = "") {
   const own = text.trim();
@@ -1832,7 +1327,6 @@ function formatAnswer(labels, text = "") {
 // src/gui/view.ts
 var TABS = [
   { id: "questions", label: "Questions", icon: "speech-bubble" },
-  { id: "goals", label: "Goals", icon: "task" },
   { id: "roadmap", label: "Roadmap", icon: "checklist" },
   { id: "prs", label: "PRs", icon: "branch" },
   { id: "agents", label: "Agents", icon: "brain" },
@@ -1841,7 +1335,6 @@ var TABS = [
 ];
 var NEEDS = {
   questions: ["questions"],
-  goals: [],
   roadmap: ["tasks"],
   prs: ["entries", "states"],
   agents: ["agents", "states"],
@@ -1878,20 +1371,30 @@ function drawPanel(ui, view, props, feed, state, act) {
   const muted = (content, more = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more });
   const small = (content, more = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more });
   const grown = { grow: 1, shrink: true, minW: 0 };
-  const pressable = (label, run, menu = false) => ({
+  const pressable = (label, run) => ({
     role: "button",
     label,
     focusable: true,
     hover: "surface-hover",
     press: "surface-press",
-    menuTrigger: menu || undefined,
     onPress: on(run)
   });
+  const opensMenu = (key, label, open) => ({
+    key,
+    ...pressable(label, () => open(key)),
+    menuTrigger: true,
+    onHover: view.Handler((event) => void (event.entered && state.menus.hover())),
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+    onDrag: state.menus.mouse() ? view.Handler(({ phase, x, y }) => void (phase === "down" && x !== undefined && y !== undefined && state.menus.down({ key, x, y }))) : undefined
+  });
+  const spot = state.menus.spot();
+  const menuMark = (key) => spot && spot.key === key ? ui.box({ key: spotKey(spot), pin: { left: spot.x, top: spot.y }, w: 1, h: 1 }) : null;
+  const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`;
   const strip = (props, children) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children);
   const dot = (tone, more = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more });
   const mark = (icon, tone) => ui.box({ w: 16, h: 16 }, [icon, tone ? dot(tone, { pin: { right: -2, top: -1 }, outline: "bg-base" }) : null]);
   const icon = (name) => ui.icon(name, { size: 16, color: "icon-weak" });
-  const listRow = (props, lead, lines, end = []) => strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end]);
+  const listRow = (props, lead, lines, end = []) => strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
   const listHeading = (name, amount, more = {}, lead, end) => strip({ direction: "row", gap: 6, px: 16, py: 8, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
     lead,
     ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
@@ -2053,7 +1556,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     ]);
   };
   const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
-  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children]);
+  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
   const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
     ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
   ]);
@@ -2072,7 +1575,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     const used = spend?.tasks[task2.id];
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
-    return roadmapRow({ key, pl: indent(row.depth), help: task2.note || undefined, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
+    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
       glyph(task2),
       ui.col({ ...grown, gap: 3 }, [
         title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
@@ -2139,7 +1642,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
-      version: `${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index].key,
       renderRow: (index) => {
         if (index === divider)
@@ -2174,10 +1677,6 @@ function drawPanel(ui, view, props, feed, state, act) {
       return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
     const working = snapshot.agents.filter((agent) => isActive(agent)).length;
     const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button]);
-    const origin = ({ role, startedBy }) => {
-      const line = dots(role, startedBy && `${role ? "started" : "Started"} by ${startedBy}`);
-      return line ? small(line, { maxLines: 2 }) : null;
-    };
     const share = (used) => {
       const all = tokenCount(spend.total);
       return ui.col({ key: "share", w: narrow ? 96 : 152, gap: 6, mt: 1, help: spendParts(used).join(`
@@ -2190,16 +1689,15 @@ function drawPanel(ui, view, props, feed, state, act) {
       ]);
     };
     return [start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-      listRow({ key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) }, mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
+      listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
         title(agent.name, { weight: "medium" }),
-        origin(agent),
         small(lastSeen(agent, now)),
         agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
       ], [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]) : null]),
       ...agent.tasks.map((item) => {
         const key = `agent:${agent.sessionID}:task:${item.id}`;
         const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
-        return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => task2 ? act.taskMenu(task2, key) : act.session(agent.sessionID, agent.name), !!task2) }, icon("checklist"), [title(item.title, { maxLines: 2 })], [status(statusOf(item), taskTone2(item.status))]);
+        return listRow({ pl: 40, py: 8, ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, icon("checklist"), [title(item.title, { maxLines: 2 })], [status(statusOf(item), taskTone2(item.status))]);
       }),
       ...agent.prs.map((item) => {
         const key = `agent:${agent.sessionID}:pr:${item.url}`;
@@ -2283,7 +1781,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       minH: 0,
       count: rows.length,
       estimatedRowHeight: 57,
-      version: `${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
+      version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index];
         return "span" in row ? row.span : row.id;
@@ -2293,33 +1791,20 @@ function drawPanel(ui, view, props, feed, state, act) {
         if ("span" in row)
           return listHeading(row.span, row.count);
         const key = `activity:${row.id}`;
-        return listRow({ key, ...pressable(row.text, () => act.item(row, key), row.kind === "task" || row.kind === "agent") }, mark(icon(KINDS[row.kind]), row.tone), [
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, mark(icon(KINDS[row.kind]), row.tone), [
           title(row.text, { maxLines: 2 }),
           small(dots(row.agent, ago(row.at, now)))
         ]);
       }
     });
   };
-  const goals = () => {
-    const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph };
-    return drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
-  };
   const counts = snapshot.counts ?? countsOf(snapshot);
-  const numbers = {
-    questions: counts.questions,
-    goals: state.extras.goals?.filter(needsHuman).length ?? 0,
-    roadmap: counts.roadmap,
-    prs: counts.prs,
-    agents: counts.agents,
-    queue: snapshot.queue.jobs.length,
-    activity: 0
-  };
-  const offered = TABS.filter((item) => item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem);
+  const numbers = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length, activity: 0 };
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
-    ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, offered.map((item) => {
+    ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, TABS.map((item) => {
       const current = item.id === state.tab;
       const iconOnly = narrow && !current;
-      const amount = numbers[item.id] && (!narrow || item.id === "questions" || item.id === "goals") ? String(numbers[item.id]) : "";
+      const amount = numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : "";
       return ui.frame({
         key: `tab-${item.id}`,
         direction: "row",
@@ -2358,7 +1843,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
     retry()
   ]);
-  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : state.tab === "goals" ? goals() : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
   const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
     tabs,
     ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
@@ -2381,7 +1866,7 @@ var FIRST_RETRIES = 8;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason5 = (error) => error instanceof Error ? error.message : String(error);
+var reason4 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const App = ctx.GetService("App");
   const Server = ctx.GetService("Server");
@@ -2418,10 +1903,10 @@ function setup(ctx, ui) {
   const waiting = new Set;
   let shown;
   let asked = "";
+  const menus = createMenus({ open: (spec) => Menu.OpenAsync(spec), now: () => System.Now(), narrow: () => Layout.Narrow(), redraw: () => changed.Fire() });
   const extras = createExtras(() => System.Now(), () => changed.Fire());
   const isShown = (feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5;
-  const tabOf = (feed) => tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab();
-  const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" || tab() === "goals" ? "questions" : tab()) : WATCHED;
+  const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED;
   const feedFor = (server, directory) => {
     const key = `${server}\x00${directory}`;
     const known = feeds.get(key);
@@ -2460,7 +1945,6 @@ function setup(ctx, ui) {
     });
   };
   const loadSoon = (feed) => {
-    extras.changed(feed);
     if (waiting.has(feed))
       return;
     waiting.add(feed);
@@ -2532,7 +2016,7 @@ function setup(ctx, ui) {
       load(near);
     titlebar.Refresh();
   };
-  const looking = (id) => focused && !!shown && isShown(shown.feed) && tabOf(shown.feed) === "questions" && openQuestions(shown.feed.snapshot()).some((question) => question.id === id);
+  const looking = (id) => focused && tab() === "questions" && !!shown && isShown(shown.feed) && openQuestions(shown.feed.snapshot()).some((question) => question.id === id);
   const reveal = (feed, question) => {
     choose(question.id);
     savedTab.Set("questions");
@@ -2617,7 +2101,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason5(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason4(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -2629,7 +2113,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason5(error));
+      Toast.Error(failed, reason4(error));
     }
     await load(feed);
   };
@@ -2656,12 +2140,10 @@ function setup(ctx, ui) {
     if (sure)
       await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
   };
-  const taskMenu = async (feed, item, anchorKey) => {
+  const taskMenu = async (feed, item, place) => {
     const { tasks, entries } = feed.snapshot();
     const prs = entries.filter((entry) => entry.task === item.id);
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
@@ -2683,22 +2165,14 @@ function setup(ctx, ui) {
     else if (choice?.startsWith("pr:"))
       review(feed, prs[Number(choice.slice(3))]);
   };
-  const goals = createGoals(ctx, ui, {
-    changed: () => changed.Fire(),
-    reload: async (feed) => void await Promise.all([extras.goals(feed), load(feed)]),
-    answered,
-    closed: back
-  });
   const compose = createCompose(ctx, ui, back);
   const output = createOutput(ctx, ui, {
     cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
     closed: back
   });
-  const agentMenu = async (feed, agent, anchorKey) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
+  const agentMenu = async (feed, agent, place) => {
+    const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble" },
@@ -2723,20 +2197,8 @@ function setup(ctx, ui) {
         await act(feed, "messageAgent", { sessionID: agent.sessionID, text }, `Sent to ${agent.name}`, "Could not send the message");
     }
   };
-  const roleChoice = async (feed) => {
-    const roles = await feed.run("roles", {}).then((result) => result.roles.filter((role) => !role.hidden)).catch(() => []);
-    if (!roles.length)
-      return;
-    const copied = `It starts from ${feed.directory}, in a session of its own.`;
-    return {
-      label: "Role",
-      value: "",
-      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))]
-    };
-  };
   const startAgent = async (feed) => {
     const templates = await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
-    const choice = await roleChoice(feed);
     const picked = templates.length ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })) : "";
     if (typeof picked !== "string")
       return;
@@ -2755,16 +2217,15 @@ function setup(ctx, ui) {
       placeholder: "What should the agent do?",
       label: "Task",
       initial: template ? fillBlanks(template.task, values) : "",
-      confirm: "Start agent",
-      choice
+      confirm: "Start agent"
     });
     if (!text)
       return;
     try {
-      const { name } = await feed.run("startAgent", { task: text, ...choice?.value ? { role: choice.value } : {} });
+      const { name } = await feed.run("startAgent", { task: text });
       Toast.Success(`Started ${name}`);
     } catch (error) {
-      Toast.Error("Could not start the agent", reason5(error));
+      Toast.Error("Could not start the agent", reason4(error));
     }
     await load(feed);
   };
@@ -2778,7 +2239,7 @@ function setup(ctx, ui) {
     try {
       await feed.run("restart", { action });
     } catch (error) {
-      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason5(error));
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason4(error));
     }
     await load(feed);
   };
@@ -2788,7 +2249,7 @@ function setup(ctx, ui) {
     merged: (feed) => void load(feed),
     closed: back
   });
-  const openItem = (feed, item, anchorKey) => {
+  const openItem = (feed, item, place) => {
     const { tasks, entries, agents, queue } = feed.snapshot();
     if (item.kind === "command" && item.job) {
       const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job);
@@ -2804,10 +2265,10 @@ function setup(ctx, ui) {
     }
     const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined;
     if (about)
-      return void taskMenu(feed, about, anchorKey);
+      return void taskMenu(feed, about, place);
     const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined;
     if (agent)
-      return void agentMenu(feed, agent, anchorKey);
+      return void agentMenu(feed, agent, place);
     openSession(feed, item.session, item.agent ?? "This item");
   };
   const actionsFor = (feed) => ({
@@ -2844,7 +2305,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason5(error));
+          Toast.Error("Could not ask the agent", reason4(error));
       }
       await load(feed);
     },
@@ -2859,7 +2320,7 @@ function setup(ctx, ui) {
     },
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
-    taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
+    taskMenu: (item, place) => void taskMenu(feed, item, place),
     review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived;
@@ -2882,11 +2343,10 @@ function setup(ctx, ui) {
       Layout.OpenSettings(SETTINGS);
     },
     output: (job) => output(feed, job),
-    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
-    item: (item, anchorKey) => openItem(feed, item, anchorKey),
-    goals: goals.actions(feed)
+    item: (item, place) => openItem(feed, item, place)
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
@@ -2909,9 +2369,9 @@ function setup(ctx, ui) {
         hold();
         changed.Fire();
       });
-    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|");
+    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
     return view.Memo("board", version, () => {
-      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), answer, side };
+      const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), menus, answer, side };
       return drawPanel(ui, view, props, feed, state, actionsFor(feed));
     });
   };
@@ -2930,7 +2390,7 @@ function setup(ctx, ui) {
   ctx.AddPanel({
     id: PANEL,
     title: "Board",
-    description: "Questions, goals, roadmap, PRs, agents, queue and activity",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
     icon: "checklist",
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId);
@@ -2947,8 +2407,8 @@ function setup(ctx, ui) {
   ctx.AddCommand({
     id: "open",
     title: "Toggle board",
-    description: "Questions, goals, roadmap, PRs, agents, queue and activity",
-    keywords: "questions goals roadmap tasks pull requests agents queue activity usage",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
+    keywords: "questions roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
     run: toggle
@@ -2996,8 +2456,8 @@ function setup(ctx, ui) {
   ctx.AddCommand({
     id: "settings",
     title: "Board settings",
-    description: "Git accounts, notifications, agent roles and task templates",
-    keywords: "account token github gitlab gitea forgejo notifications templates roles",
+    description: "Git accounts, notifications and task templates",
+    keywords: "account token github gitlab gitea forgejo notifications templates",
     group: "Board",
     run: () => Layout.OpenSettings(SETTINGS)
   });
@@ -3056,7 +2516,7 @@ function setup(ctx, ui) {
     if (!shown || !isShown(shown.feed))
       return;
     const { feed } = shown;
-    const busy = tab() === "agents" || tabOf(feed) === "goals" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0;
+    const busy = tab() === "agents" || feed.status() !== "ready" || feed.snapshot().queue.jobs.length > 0;
     if (System.Now() - (lastLoad.get(feed) ?? 0) >= (busy ? POLL_BUSY_MS : POLL_QUIET_MS) - 500)
       load(feed);
     changed.Fire();

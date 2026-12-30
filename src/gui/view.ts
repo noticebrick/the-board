@@ -11,6 +11,7 @@ import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
+import { spotKey, type MenuPlace, type Menus } from "./menu.js"
 import type { OutputJob } from "./output.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
@@ -56,6 +57,7 @@ export type PanelState = {
   /** What the agents used and did, and the goals. */
   extras: Extras
   goals: GoalsState
+  menus: Menus
   answer: Editor
   side: Editor
 }
@@ -70,7 +72,7 @@ export type Actions = {
   dismiss(question: Question): void
   session(sessionID: string | null | undefined, what: string): void
   browser(url: string): void
-  taskMenu(task: Task, anchorKey: string): void
+  taskMenu(task: Task, place: MenuPlace): void
   review(entry: Entry): void
   toggleArchived(): void
   fold(key: string): void
@@ -78,11 +80,11 @@ export type Actions = {
   retry(): void
   settings(): void
   output(job: OutputJob): void
-  agentMenu(agent: AgentInfo, anchorKey: string): void
+  agentMenu(agent: AgentInfo, place: MenuPlace): void
   startAgent(): void
   restart(action: "idle" | "cancel" | "now"): void
   /** Opens what an item of the activity feed is about. */
-  item(item: ActivityItem, anchorKey: string): void
+  item(item: ActivityItem, place: MenuPlace): void
   goals: GoalActions
 }
 
@@ -134,15 +136,27 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const muted = (content: string, more: UiTextProps = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more })
   const small = (content: string, more: UiTextProps = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more })
   const grown = { grow: 1, shrink: true, minW: 0 }
-  const pressable = (label: string, run: () => void, menu = false): UiBoxProps => ({
+  const pressable = (label: string, run: () => void): UiBoxProps => ({
     role: "button",
     label,
     focusable: true,
     hover: "surface-hover",
     press: "surface-press",
-    menuTrigger: menu || undefined,
     onPress: on(run),
   })
+  /** A row that opens a menu, where it was pressed. */
+  const opensMenu = (key: string, label: string, open: (place: MenuPlace) => void): UiFrameProps & { key: string } => ({
+    key,
+    ...pressable(label, () => open(key)),
+    menuTrigger: true,
+    onHover: view.Handler((event) => void (event.entered && state.menus.hover())),
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+    onDrag: state.menus.mouse() ? view.Handler(({ phase, x, y }) => void (phase === "down" && x !== undefined && y !== undefined && state.menus.down({ key, x, y }))) : undefined,
+  })
+  const spot = state.menus.spot()
+  /** What the menu of the row hangs on. */
+  const menuMark = (key: string | undefined) => (spot && spot.key === key ? ui.box({ key: spotKey(spot), pin: { left: spot.x, top: spot.y }, w: 1, h: 1 }) : null)
+  const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`
   /** A strip across the panel with a hairline under it. */
   const strip = (props: UiFrameProps, children: Child[]) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children)
 
@@ -154,7 +168,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   /** A row of a list, as the app's Automations: an icon, a title, quiet lines under it, and what stands at its end. */
   const listRow = (props: UiFrameProps & { key: string }, lead: Child, lines: Child[], end: Child[] = []) =>
-    strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end])
+    strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)])
 
   /** The heading of a part of a list, with its count. */
   const listHeading = (name: string, amount: number, more: UiFrameProps = {}, lead?: Child, end?: Child) =>
@@ -383,7 +397,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   /** The roadmap's rows stand close together, with a hairline only where the next top-level task starts. */
   const roadmapRow = (props: UiFrameProps & { key: string }, last: boolean, fold: Child, children: Child[]) =>
-    ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...(last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}), ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children])
+    ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...(last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}), ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)])
 
   const foldButton = (key: string, folded: boolean, name: string) =>
     ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
@@ -412,7 +426,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const worded = !closed && task.status !== "pending" && task.status !== "working"
     const tone = taskTone(task.status)
     return roadmapRow(
-      { key, pl: indent(row.depth), help: task.note || undefined, ...pressable(`${task.title}, ${statusOf(task)}`, () => act.taskMenu(task, key), true) },
+      { pl: indent(row.depth), help: task.note || undefined, ...opensMenu(key, `${task.title}, ${statusOf(task)}`, (place) => act.taskMenu(task, place)) },
       last,
       row.folded === undefined ? null : foldButton(task.id, row.folded, task.title),
       [
@@ -499,7 +513,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
-      version: `${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => (index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index]!.key),
       renderRow: (index) => {
         if (index === divider)
@@ -575,7 +589,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     return [start, usage(), ...snapshot.agents.map((agent) =>
       ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
         listRow(
-          { key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) },
+          opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)),
           mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
           [
             title(agent.name, { weight: "medium" }),
@@ -589,7 +603,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           const key = `agent:${agent.sessionID}:task:${item.id}`
           const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
           return listRow(
-            { key, pl: 40, py: 8, ...pressable(item.title, () => (task ? act.taskMenu(task, key) : act.session(agent.sessionID, agent.name)), !!task) },
+            { pl: 40, py: 8, ...(task ? opensMenu(key, item.title, (place) => act.taskMenu(task, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) }) },
             icon("checklist"),
             [title(item.title, { maxLines: 2 })],
             [status(statusOf(item), taskTone(item.status))],
@@ -701,7 +715,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       minH: 0,
       count: rows.length,
       estimatedRowHeight: 57,
-      version: `${narrow}|${items[0]!.id}|${rows.length}|${Math.floor(now / 30_000)}|${feed.loadedAt()}`,
+      version: `${menuVersion}|${narrow}|${items[0]!.id}|${rows.length}|${Math.floor(now / 30_000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index]!
         return "span" in row ? row.span : row.id
@@ -710,7 +724,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         const row = rows[index]!
         if ("span" in row) return listHeading(row.span, row.count)
         const key = `activity:${row.id}`
-        return listRow({ key, ...pressable(row.text, () => act.item(row, key), row.kind === "task" || row.kind === "agent") }, mark(icon(KINDS[row.kind]), row.tone), [
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, mark(icon(KINDS[row.kind]), row.tone), [
           title(row.text, { maxLines: 2 }),
           small(dots(row.agent, ago(row.at, now))),
         ])
