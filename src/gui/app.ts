@@ -1,9 +1,11 @@
+import type { ActivityItem } from "../activity.js"
 import type { Question } from "../questions.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
 import { isActive, type AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import { createCompose } from "./compose.js"
+import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
@@ -76,6 +78,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   let shown: { feed: Feed; at: number } | undefined
   let asked = ""
 
+  const extras = createExtras(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
   const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED)
 
@@ -101,6 +104,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const load = (feed: Feed) => {
     lastLoad.set(feed, System.Now())
+    if (isShown(feed)) void extras.load(feed, tab())
     return feed.refresh(partsFor(feed))
   }
 
@@ -371,6 +375,28 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     merged: (feed) => void load(feed),
   })
 
+  /** Opens what an item is about, and the agent's session when that is gone from the board. */
+  const openItem = (feed: Feed, item: ActivityItem, anchorKey: string) => {
+    const { tasks, entries, agents, queue } = feed.snapshot()
+    if (item.kind === "command" && item.job) {
+      const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job)
+      return output(feed, { id: item.job, description: known?.description ?? item.text, sessionID: item.session })
+    }
+    if (item.kind === "question" && openQuestions(feed.snapshot()).some((question) => question.id === item.question)) {
+      choose(item.question!)
+      return actionsFor(feed).tab("questions")
+    }
+    if (item.kind === "pr" && item.url) {
+      const entry = entries.find((candidate) => candidate.url === item.url)
+      return entry ? review(feed, entry) : openUrl(item.url)
+    }
+    const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined
+    if (about) return void taskMenu(feed, about, anchorKey)
+    const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined
+    if (agent) return void agentMenu(feed, agent, anchorKey)
+    openSession(feed, item.session, item.agent ?? "This item")
+  }
+
   const actionsFor = (feed: Feed): Actions => ({
     tab(next) {
       savedTab.Set(next)
@@ -439,6 +465,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
     startAgent: () => void startAgent(feed),
     restart: (action) => void restart(feed, action),
+    item: (item, anchorKey) => openItem(feed, item, anchorKey),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -454,7 +481,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddPanel({
     id: PANEL,
     title: "Board",
-    description: "Questions, roadmap, PRs, agents and queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
     icon: "checklist",
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId)
@@ -479,7 +506,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         })
       const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
       return view.Memo("board", version, () => {
-        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, answer, side }
+        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side }
         return drawPanel(ui, view, props, feed, state, actionsFor(feed))
       })
     },
@@ -488,8 +515,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddCommand({
     id: "open",
     title: "Toggle board",
-    description: "Questions, roadmap, PRs, agents and queue",
-    keywords: "questions roadmap tasks pull requests agents queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
+    keywords: "questions roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
     requiresSession: true,

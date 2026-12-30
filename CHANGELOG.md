@@ -4,6 +4,7 @@
 
 First public release.
 
+- The desktop panel has an Activity tab, and shows what each agent and task used.
 - The desktop panel shows a PR's checks, files and diffs, and merges it after a second press.
 - The desktop panel follows a command's output and cancels it, starts, messages and stops agents, says when an agent looks stuck, and
   restarts OpenCode when idle.

@@ -218,6 +218,52 @@ function createCompose(ctx, ui) {
   });
 }
 
+// src/gui/extras.ts
+var SPEND_MS = 5000;
+function createExtras(now, onChange) {
+  const held = new Map;
+  const of = (feed) => {
+    let mine = held.get(feed);
+    if (!mine)
+      held.set(feed, mine = { asked: -Infinity });
+    return mine;
+  };
+  const spend = async (feed) => {
+    const mine = of(feed);
+    if (now() - mine.asked < SPEND_MS - 500)
+      return;
+    mine.asked = now();
+    const answer = await feed.run("spend", { have: mine.spendHash }).catch(() => {
+      return;
+    });
+    if (!answer?.data)
+      return;
+    mine.spendHash = answer.hash;
+    mine.spend = answer.data;
+    onChange();
+  };
+  const activity = async (feed) => {
+    const mine = of(feed);
+    try {
+      const answer = await feed.run("activity", { have: mine.activityHash });
+      if (!answer.items && !mine.problem)
+        return;
+      mine.problem = undefined;
+      if (answer.items) {
+        mine.activityHash = answer.hash;
+        mine.activity = answer.items;
+      }
+    } catch (error) {
+      mine.problem = error instanceof Error ? error.message : String(error);
+    }
+    onChange();
+  };
+  return {
+    of: (feed) => of(feed),
+    load: (feed, tab) => tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : Promise.resolve()
+  };
+}
+
 // src/board.ts
 var emptySnapshot = {
   states: [],
@@ -1169,6 +1215,30 @@ function outline(everything, toggled, filter) {
   return rows;
 }
 
+// src/usage.ts
+var tokenCount = (t) => t.input + t.output + t.cacheRead + t.cacheWrite;
+var amount = (n) => {
+  if (n < 1000)
+    return `${n}`;
+  if (n < 9950)
+    return `${(n / 1000).toFixed(1)}k`;
+  if (n < 999500)
+    return `${Math.round(n / 1000)}k`;
+  if (n < 999950000)
+    return `${(n / 1e6).toFixed(1)}M`;
+  return `${(n / 1e9).toFixed(1)}B`;
+};
+var money = (cost) => cost > 0 && cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`;
+var priced = (t) => t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "cost unknown" : `${money(t.cost)} + unknown`;
+var spendWords = (t) => ({ tokens: `${amount(tokenCount(t))} tokens`, cost: priced(t) });
+var spendParts = (t) => [
+  `in ${amount(t.input)}`,
+  `out ${amount(t.output)}`,
+  `cache read ${amount(t.cacheRead)}`,
+  `cache write ${amount(t.cacheWrite)}`,
+  priced(t)
+];
+
 // src/view/answer.ts
 function formatAnswer(labels, text = "") {
   const own = text.trim();
@@ -1181,18 +1251,20 @@ function formatAnswer(labels, text = "") {
 
 // src/gui/view.ts
 var TABS = [
-  { id: "questions", label: "Questions" },
-  { id: "roadmap", label: "Roadmap" },
-  { id: "prs", label: "PRs" },
-  { id: "agents", label: "Agents" },
-  { id: "queue", label: "Queue" }
+  { id: "questions", label: "Questions", icon: "speech-bubble" },
+  { id: "roadmap", label: "Roadmap", icon: "checklist" },
+  { id: "prs", label: "PRs", icon: "branch" },
+  { id: "agents", label: "Agents", icon: "brain" },
+  { id: "queue", label: "Queue", icon: "console" },
+  { id: "activity", label: "Activity", icon: "clock" }
 ];
 var NEEDS = {
   questions: ["questions"],
   roadmap: ["tasks"],
   prs: ["entries", "states"],
   agents: ["agents", "states"],
-  queue: ["jobs", "recent", "usage"]
+  queue: ["jobs", "recent", "usage"],
+  activity: []
 };
 var openQuestions = (snapshot) => snapshot.questions.filter((q) => q.status === "pending").sort((a, b) => a.askedAt - b.askedAt);
 var currentQuestion = (snapshot, chosen) => {
@@ -1369,6 +1441,13 @@ function drawPanel(ui, view, props, feed, state, act) {
       ])
     ], { pad: 6 }));
   };
+  const { spend } = state.extras;
+  const spent = (used) => dots(spendWords(used).tokens, spendWords(used).cost);
+  const usage = (more) => spend && tokenCount(spend.total) > 0 ? strip({ key: "usage", direction: "row", gap: 12, px: 16, py: 12, align: "center", help: spendParts(spend.total).join(`
+`) }, [
+    ui.col({ ...grown, gap: 4 }, [title("Usage", { weight: "medium", color: "text-strong" }), small(dots(spendWords(spend.total).tokens, more), { color: "text-muted" })]),
+    title(spendWords(spend.total).cost, { weight: "medium", tabular: true, noWrap: true })
+  ]) : null;
   const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
   const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
   const glyph = (task2) => {
@@ -1408,13 +1487,16 @@ function drawPanel(ui, view, props, feed, state, act) {
     const urgent = task2.status === "waiting_human" || task2.status === "blocked";
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task2.parent)?.agent : undefined;
     const about = closed ? "" : dots(row.under, task2.agent === above ? undefined : task2.agent, prs.join(" "), task2.note);
+    const used = spend?.tasks[task2.id];
     const worded = !closed && task2.status !== "pending" && task2.status !== "working";
     const tone = taskTone2(task2.status);
     return roadmapRow({ key, pl: indent(row.depth), help: task2.note || undefined, ...pressable(`${task2.title}, ${statusOf(task2)}`, () => act.taskMenu(task2, key), true) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
       glyph(task2),
       ui.col({ ...grown, gap: 3 }, [
         title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
-        about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null
+        about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+        used ? small(spent(used), { tabular: true, help: spendParts(used).join(`
+`) }) : null
       ]),
       worded ? ui.text(statusOf(task2), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
       row.progress ? meterOf(row.progress) : null
@@ -1475,7 +1557,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
-      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index].key,
       renderRow: (index) => {
         if (index === divider)
@@ -1510,12 +1592,23 @@ function drawPanel(ui, view, props, feed, state, act) {
       return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
     const working = snapshot.agents.filter((agent) => isActive(agent)).length;
     const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button]);
-    return [start, ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
+    const share = (used) => {
+      const all = tokenCount(spend.total);
+      return ui.col({ key: "share", w: narrow ? 96 : 152, gap: 6, mt: 1, help: spendParts(used).join(`
+`) }, [
+        ui.row({ w: "full", justify: narrow ? "end" : "between", gap: 8 }, [
+          narrow ? null : ui.text(spendWords(used).tokens, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
+          ui.text(spendWords(used).cost, { size: 11, lineHeight: 14, color: "text-muted", tabular: true })
+        ]),
+        ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" })
+      ]);
+    };
+    return [start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
       listRow({ key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) }, mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
         title(agent.name, { weight: "medium" }),
         small(lastSeen(agent, now)),
         agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
-      ]),
+      ], [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]) : null]),
       ...agent.tasks.map((item) => {
         const key = `agent:${agent.sessionID}:task:${item.id}`;
         const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
@@ -1581,16 +1674,59 @@ function drawPanel(ui, view, props, feed, state, act) {
       }))
     ];
   };
+  const KINDS = { task: "checklist", pr: "branch", command: "console", question: "speech-bubble", agent: "brain" };
+  const activity = () => {
+    const { activity: items, problem } = state.extras;
+    if (!items)
+      return problem ? message("circle-exclamation", "The activity did not load", problem, retry()) : ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]);
+    if (items.length === 0)
+      return message("clock", "No activity yet", "What your agents do appears here");
+    const spanOf = (at) => now - at < 3600000 ? "Last hour" : now - at < 86400000 ? "Last 24 hours" : "Earlier";
+    const rows = [];
+    for (const span of ["Last hour", "Last 24 hours", "Earlier"]) {
+      const inside = items.filter((item) => spanOf(item.at) === span);
+      if (inside.length)
+        rows.push({ span, count: inside.length }, ...inside);
+    }
+    return ui.virtualList({
+      key: "activity",
+      w: "full",
+      h: "full",
+      grow: 1,
+      minH: 0,
+      count: rows.length,
+      estimatedRowHeight: 57,
+      version: `${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
+      rowKey: (index) => {
+        const row = rows[index];
+        return "span" in row ? row.span : row.id;
+      },
+      renderRow: (index) => {
+        const row = rows[index];
+        if ("span" in row)
+          return listHeading(row.span, row.count);
+        const key = `activity:${row.id}`;
+        return listRow({ key, ...pressable(row.text, () => act.item(row, key), row.kind === "task" || row.kind === "agent") }, mark(icon(KINDS[row.kind]), row.tone), [
+          title(row.text, { maxLines: 2 }),
+          small(dots(row.agent, ago(row.at, now)))
+        ]);
+      }
+    });
+  };
   const counts = snapshot.counts ?? countsOf(snapshot);
-  const numbers = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length };
+  const numbers = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length, activity: 0 };
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, TABS.map((item) => {
       const current = item.id === state.tab;
+      const iconOnly = narrow && !current;
+      const amount = numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : "";
       return ui.frame({
         key: `tab-${item.id}`,
         direction: "row",
         h: 24,
-        px: (narrow ? 5 : 10) - (current ? 1 : 0),
+        px: (narrow ? 8 : 10) - (current ? 1 : 0),
+        gap: 4,
+        help: iconOnly ? item.label : undefined,
         radius: 6,
         align: "center",
         role: "tab",
@@ -1601,11 +1737,8 @@ function drawPanel(ui, view, props, feed, state, act) {
         hover: current ? undefined : "surface-hover",
         onPress: on(() => act.tab(item.id))
       }, [
-        ui.text(numbers[item.id] && (!narrow || item.id === "questions") ? `${item.label} ${numbers[item.id]}` : item.label, {
-          size: 13,
-          lineHeight: 16,
-          color: current ? "text-strong" : "text-muted"
-        })
+        iconOnly ? ui.icon(item.icon, { size: 16, color: "icon-base" }) : null,
+        iconOnly && !amount ? null : ui.text(iconOnly ? amount : [item.label, amount].filter(Boolean).join(" "), { size: 13, lineHeight: 16, color: current ? "text-strong" : "text-muted" })
       ]);
     }))
   ]);
@@ -1625,7 +1758,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
     retry()
   ]);
-  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
   const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
     tabs,
     ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
@@ -1680,6 +1813,7 @@ function setup(ctx, ui) {
   const waiting = new Set;
   let shown;
   let asked = "";
+  const extras = createExtras(() => System.Now(), () => changed.Fire());
   const isShown = (feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5;
   const partsFor = (feed) => isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED;
   const feedFor = (server, directory) => {
@@ -1706,6 +1840,8 @@ function setup(ctx, ui) {
   };
   const load = (feed) => {
     lastLoad.set(feed, System.Now());
+    if (isShown(feed))
+      extras.load(feed, tab());
     return feed.refresh(partsFor(feed));
   };
   const loadSoon = (feed) => {
@@ -1965,6 +2101,28 @@ function setup(ctx, ui) {
     browser: openUrl,
     merged: (feed) => void load(feed)
   });
+  const openItem = (feed, item, anchorKey) => {
+    const { tasks, entries, agents, queue } = feed.snapshot();
+    if (item.kind === "command" && item.job) {
+      const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job);
+      return output(feed, { id: item.job, description: known?.description ?? item.text, sessionID: item.session });
+    }
+    if (item.kind === "question" && openQuestions(feed.snapshot()).some((question) => question.id === item.question)) {
+      choose(item.question);
+      return actionsFor(feed).tab("questions");
+    }
+    if (item.kind === "pr" && item.url) {
+      const entry = entries.find((candidate) => candidate.url === item.url);
+      return entry ? review(feed, entry) : openUrl(item.url);
+    }
+    const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined;
+    if (about)
+      return void taskMenu(feed, about, anchorKey);
+    const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined;
+    if (agent)
+      return void agentMenu(feed, agent, anchorKey);
+    openSession(feed, item.session, item.agent ?? "This item");
+  };
   const actionsFor = (feed) => ({
     tab(next) {
       savedTab.Set(next);
@@ -2036,7 +2194,8 @@ function setup(ctx, ui) {
     output: (job) => output(feed, job),
     agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
     startAgent: () => void startAgent(feed),
-    restart: (action) => void restart(feed, action)
+    restart: (action) => void restart(feed, action),
+    item: (item, anchorKey) => openItem(feed, item, anchorKey)
   });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
@@ -2049,7 +2208,7 @@ function setup(ctx, ui) {
   ctx.AddPanel({
     id: PANEL,
     title: "Board",
-    description: "Questions, roadmap, PRs, agents and queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
     icon: "checklist",
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId);
@@ -2074,7 +2233,7 @@ function setup(ctx, ui) {
         });
       const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|");
       return view.Memo("board", version, () => {
-        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, answer, side };
+        const state = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side };
         return drawPanel(ui, view, props, feed, state, actionsFor(feed));
       });
     }
@@ -2082,8 +2241,8 @@ function setup(ctx, ui) {
   ctx.AddCommand({
     id: "open",
     title: "Toggle board",
-    description: "Questions, roadmap, PRs, agents and queue",
-    keywords: "questions roadmap tasks pull requests agents queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
+    keywords: "questions roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
     requiresSession: true,

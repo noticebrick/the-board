@@ -164,6 +164,11 @@ const amount = (n: number) => {
 
 const money = (cost: number) => (cost > 0 && cost < 0.005 ? "<$0.01" : `$${cost.toFixed(2)}`)
 
+const priced = (t: Totals) => (t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "cost unknown" : `${money(t.cost)} + unknown`)
+
+/** "1.2M tokens" and "$3.40". */
+export const spendWords = (t: Totals) => ({ tokens: `${amount(tokenCount(t))} tokens`, cost: priced(t) })
+
 /** "1.2M  $3.40". "$?" is a cost OpenCode did not report, "$3.40+?" one it reported in part. */
 export const compactSpend = (t: Totals) => `${amount(tokenCount(t))}  ${t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "$?" : `${money(t.cost)}+?`}`
 
@@ -173,5 +178,5 @@ export const spendParts = (t: Totals) => [
   `out ${amount(t.output)}`,
   `cache read ${amount(t.cacheRead)}`,
   `cache write ${amount(t.cacheWrite)}`,
-  t.unpriced === 0 ? money(t.cost) : t.cost === 0 ? "cost unknown" : `${money(t.cost)} + unknown`,
+  priced(t),
 ]
