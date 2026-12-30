@@ -28,14 +28,19 @@ export type RecorderDeps = {
   settleMs?: number
 }
 
+// Shared by the project's plugin instances: a tool call is heard by one of them only.
+const sharedState = (projectID: string) => globalState(`recorder:${projectID}`, () => ({ flags: {} as Record<string, Stuck>, signs: {} as Record<string, number> }))
+
+/** The stuck flags of a project, by session. Only a project whose plugin is loaded has any. */
+export const stuckFlags = (projectID: string) => sharedState(projectID).flags
+
 /**
  * Keeps the activity feed and the stuck flags of a project up to date: it reads the board after each change and every
  * few seconds, so a silent agent is noticed too.
  */
 export function createRecorder(deps: RecorderDeps) {
   const quietMs = () => deps.quietMs?.() ?? QUIET_MS
-  // Shared by the project's plugin instances: a tool call is heard by one of them only.
-  const shared = globalState(`recorder:${deps.projectID}`, () => ({ flags: {} as Record<string, Stuck>, signs: {} as Record<string, number> }))
+  const shared = sharedState(deps.projectID)
   let pending: ReturnType<typeof setTimeout> | undefined
   let stopped = false
 

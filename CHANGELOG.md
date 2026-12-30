@@ -7,6 +7,8 @@ First public release.
 - Goals. Give the board a larger piece of work and a Coordinator splits it into steps. Once you approve the plan, the board starts an agent
   for each step, has the work reviewed and merges it into a branch of the goal, which is yours to merge. It asks you when a step keeps
   failing, and pauses the goal at its spending limit.
+- The desktop and web panel lists the agents of every project on the server: **All projects** on the Agents tab, with the
+  ones that need you first. A press opens the agent's session, and its question or goal in that project's board.
 - Agent roles. `agent_dispatch` and the start of an agent take a role: Coordinator, Worker, Reviewer or one of your own, each with
   instructions, a model and limits that OpenCode's permission rules enforce. A Worker works in a git copy of the repository on its own
   branch, a Reviewer in a throwaway copy of the work it checks, and the board removes copies that are done with, keeping anything

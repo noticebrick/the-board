@@ -12,6 +12,7 @@ import { RuleEngine } from "./rule-engine.js"
 import { ruleHandlers } from "./rule-handlers.js"
 import { ruleStarter } from "./rule-start.js"
 import { RuleStore } from "./rule-store.js"
+import { projectHandlers, rememberFolder } from "./projects.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -90,6 +91,7 @@ export default Plugin.define({
     const agentRoles = new AgentRoleStore(ctx.storage, `agent-roles/${projectID}`)
     await agentRoles.all()
     const roles = roleStore()
+    void rememberFolder(ctx.storage, projectID, ctx.location.project.canonical).catch(() => undefined)
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
 
     // OpenCode keeps a session's folder under `location`.
@@ -270,6 +272,7 @@ export default Plugin.define({
         asking: async (sessionID) => (await questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending"),
         reply: (sessionID) => reply(sessionID),
       }),
+      ...projectHandlers(ctx, queue),
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()

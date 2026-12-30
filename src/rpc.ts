@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { changesMethods } from "./changes-rpc.js"
+import { projectsMethods } from "./projects-rpc.js"
 import { reviewMethods } from "./review-rpc.js"
 import { ruleMethods } from "./rule-rpc.js"
 import { PARTS } from "./sync.js"
@@ -771,6 +772,7 @@ export const TheBoard = Rpc.define({
     ...reviewMethods,
     ...changesMethods,
     ...ruleMethods,
+    ...projectsMethods,
   }),
   events: {
     updated: { schema: none },

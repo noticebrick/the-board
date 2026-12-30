@@ -13,6 +13,7 @@ import type { Feed } from "./feed.js"
 import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
 import { spotKey, type MenuPlace, type Menus } from "./menu.js"
 import type { OutputJob } from "./output.js"
+import { drawProjects, drawScope, showsAll, type ProjectsActions, type ProjectsState } from "./projects.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
 export type Tab = "questions" | "goals" | "roadmap" | "prs" | "agents" | "queue" | "activity"
@@ -58,6 +59,7 @@ export type PanelState = {
   extras: Extras
   goals: GoalsState
   menus: Menus
+  projects: ProjectsState
   answer: Editor
   side: Editor
 }
@@ -86,6 +88,7 @@ export type Actions = {
   /** Opens what an item of the activity feed is about. */
   item(item: ActivityItem, place: MenuPlace): void
   goals: GoalActions
+  projects: ProjectsActions
 }
 
 /** The open questions, the one that has waited longest first. */
@@ -566,8 +569,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Agents
 
   const agents = () => {
+    const scope = drawScope(kit, view, state.projects, act.projects)
+    if (showsAll(state.projects)) return [scope, ...drawProjects(kit, state.projects, act.projects, (tone) => mark(icon("brain"), tone), act.retry)]
     const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) })
-    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
+    if (snapshot.agents.length === 0) return [scope, message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
     const working = snapshot.agents.filter((agent) => isActive(agent)).length
     const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button])
     /** Its role and who started it, for an agent that has either. */
@@ -586,7 +591,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" }),
       ])
     }
-    return [start, usage(), ...snapshot.agents.map((agent) =>
+    return [scope, start, usage(), ...snapshot.agents.map((agent) =>
       ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
         listRow(
           opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)),
@@ -734,10 +739,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   // Goals
 
-  const goals = () => {
-    const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph }
-    return drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry })
-  }
+  /** The panel's building blocks, for the parts that are drawn in files of their own. */
+  const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph }
+  const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry })
 
   // The panel
 

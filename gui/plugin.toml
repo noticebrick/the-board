@@ -16,3 +16,6 @@ name = "told"
 
 [[stores]]
 name = "notify"
+
+[[stores]]
+name = "allProjects"
