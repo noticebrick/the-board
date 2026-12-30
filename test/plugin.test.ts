@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { DispatchStore } from "../src/dispatches.ts"
 import plugin from "../src/index.ts"
 import { NameStore } from "../src/names.ts"
+import { TheBoard } from "../src/rpc.ts"
 import { commit, git } from "./repository.ts"
 
 // The real setup against a stand-in for OpenCode that keeps what matters of it: storage returns copies, a plugin instance
@@ -35,8 +36,8 @@ afterEach(async () => {
 
 let worlds = 0
 
-function world() {
-  const projectID = `proj-${++worlds}-${Date.now()}`
+function world(id?: string) {
+  const projectID = id ?? `proj-${++worlds}-${Date.now()}`
   const root = mkdtempSync(join(tmpdir(), "board-root-"))
   const data = new Map<string, string>()
   const storage = {
@@ -161,6 +162,10 @@ function world() {
       },
       after: async (id: string, sessionID: string) => {
         for (const callback of hooks.get("execute.after") ?? []) await callback({ id, sessionID })
+      },
+      /** A command OpenCode is about to start, however it was asked for. */
+      shell: async (command: string) => {
+        for (const callback of hooks.get("shell.create.before") ?? []) await callback({ command, cwd: directory, env: {} })
       },
       /** A session's first model request, which is when the board learns about a subagent. Returns the system prompt. */
       request: async (sessionID: string) => {
@@ -495,6 +500,70 @@ describe("the board's agent list", () => {
     expect(agent).toMatchObject({ busy: false, running: 0, helpers: 2 })
     expect(Date.now() - agent.lastActive).toBeLessThan(2_000)
     expect(await board.call("agent_status", alma, {})).toContain("(you): 2 subagents working")
+  })
+})
+
+describe("a rule that starts agents", () => {
+  const nightly = { name: "Nightly", trigger: { type: "hours", hours: 24 }, role: "builtin:coordinator", task: "Tidy up", perDay: 5, anyone: false }
+
+  /** OpenCode refuses an answer with a field its schema does not name, or without one it requires. */
+  const fits = (schema: any, value: any) => {
+    if (schema.enum) expect(schema.enum).toContain(value)
+    else if (schema.type === "array") for (const item of value) fits(schema.items, item)
+    else if (schema.type !== "object") expect(typeof value).toBe(schema.type)
+    else {
+      expect(Object.keys(value)).toEqual(expect.arrayContaining(schema.required ?? []))
+      for (const [key, item] of Object.entries(value)) {
+        expect(Object.keys(schema.properties)).toContain(key)
+        fits(schema.properties[key], item)
+      }
+    }
+  }
+
+  test("is run from the board, and its agent and result show there", async () => {
+    const w = world()
+    const board = await w.boot()
+    await expect(board.rpc("saveRule", { ...nightly, role: "builtin:nobody" })).rejects.toThrow("Pick a role.")
+    const { id } = await board.rpc("saveRule", nightly)
+    expect(await board.rpc("runRule", { id })).toMatchObject({ status: "started" })
+    const [{ sessionID }] = w.created as [{ sessionID: string }]
+    await until(() => w.to(sessionID).length > 0)
+    expect(w.to(sessionID)[0]).toContain('Started by the rule "Nightly"')
+    // Its turn ran and ended.
+    w.sessions.get(sessionID)!.time = { created: Date.now(), updated: Date.now(), busy: Date.now() - 1000, idle: Date.now() }
+    expect((await board.rpc("list")).agents[0]).toMatchObject({ sessionID, startedBy: "Nightly" })
+    expect((await board.rpc("activity")).items.map((item: { text: string }) => item.text)).toContain('Started by the rule "Nightly": Run now')
+    const listed = await board.rpc("rules")
+    fits(TheBoard.methods.rules.output, listed)
+    fits(TheBoard.methods.saveRule.input, { id, ...nightly })
+    const { rules, folder } = listed
+    expect(folder).toBe(w.root)
+    expect(rules[0]).toMatchObject({ id, name: "Nightly", roleName: "Coordinator", enabled: true, waiting: 0, spent: false, last: { status: "started", sessionID, state: "done", text: "Run now" } })
+    expect(rules[0].next).toBeGreaterThan(Date.now())
+    await board.rpc("setRule", { id, enabled: false })
+    expect((await board.rpc("rules")).rules[0]).toMatchObject({ enabled: false })
+    await board.rpc("removeRule", { id })
+    expect((await board.rpc("rules")).rules).toEqual([])
+  }, 10_000)
+
+  test("belongs to its folder where folders share a project", async () => {
+    const w = world("global")
+    const here = await w.boot()
+    await here.rpc("saveRule", nightly)
+    const other = await w.boot(mkdtempSync(join(tmpdir(), "board-other-")))
+    expect((await other.rpc("rules")).rules).toEqual([])
+    expect((await here.rpc("rules")).rules).toHaveLength(1)
+  })
+
+  test("is not an agent's to make or run", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    expect([...board.tools.keys()].filter((name) => /rule/i.test(name))).toEqual([])
+    const command = "curl -X POST http://127.0.0.1:4096/api/rpc/the-board/saveRule -d '{}'"
+    await expect(board.before("c1", alma, "bash", { command })).rejects.toThrow("Only a person makes")
+    await expect(board.before("c2", alma, "execute", { code: "await fetch('/api/plugin/rpc/the-board/runRule')" })).rejects.toThrow("Only a person makes")
+    await expect(board.shell(command)).rejects.toThrow("Only a person makes")
   })
 })
 

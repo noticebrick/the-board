@@ -3,8 +3,13 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { MERGE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, callsMerge, rawPrCommand, readsToken, refusalFor } from "./guard.js"
+import { MERGE_MESSAGE, RAW_PR_MESSAGE, RULES_MESSAGE, TOKEN_MESSAGE, callsMerge, callsRules, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { reviewHandlers } from "./review-handlers.js"
+import { ruleSource } from "./forge/events.js"
+import { RuleEngine } from "./rule-engine.js"
+import { ruleHandlers } from "./rule-handlers.js"
+import { ruleStarter } from "./rule-start.js"
+import { RuleStore } from "./rule-store.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -127,9 +132,10 @@ export default Plugin.define({
 
     // The activity feed and the stuck flags. They are for the human: nothing here is sent to an agent.
     let changed = () => {}
+    const activityLog = new ActivityLog(ctx.storage, `activity/${projectID}`)
     const recorder = createRecorder({
       projectID,
-      log: new ActivityLog(ctx.storage, `activity/${projectID}`),
+      log: activityLog,
       read: async () => {
         const [named, allTasks, entries, asked, startedBy] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list(), dispatches.all()])
         const { jobs, recent } = queue.history(projectID)
@@ -176,6 +182,10 @@ export default Plugin.define({
 
     const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
     const templates = templateStore()
+    // Every folder without git is in the one "global" project, so there a rule belongs to its folder.
+    const folder = projectID === "global" ? ctx.location.directory : ctx.location.project.canonical
+    const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
+    const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
@@ -210,6 +220,16 @@ export default Plugin.define({
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
+      ...ruleHandlers({
+        engine: () => ruleEngine,
+        source: readHost,
+        folder,
+        roles: () => roles.list(),
+        session: sessionInfo,
+        willWake: (sessionID) => queue.willWake(sessionID),
+        asking: async (sessionID) => (await questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending"),
+        reply: (sessionID) => reply(sessionID),
+      }),
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()
@@ -587,6 +607,7 @@ export default Plugin.define({
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)
         if (callsMerge(event.command)) throw new Error(MERGE_MESSAGE)
+        if (callsRules(event.command)) throw new Error(RULES_MESSAGE)
       }),
     ])
 
@@ -664,6 +685,20 @@ export default Plugin.define({
       registerStatusTool(editor, services)
     })
 
+    // Rules start agents on new issues, failing CI and at set times. They are the human's: agents get no tool for them.
+    const ruleBook = new RuleStore(ctx.storage, `rules/${ruleScope}`)
+    const ruleEngine = new RuleEngine(
+      {
+        store: ruleBook,
+        source: readHost,
+        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item) }),
+        standby: () => queue.standby,
+        changed: notify,
+      },
+      ruleScope,
+    )
+    ruleEngine.start()
+
     // The web board, on the port this server already listens on (see web/serve-hook.ts). `web: false` turns it off.
     const boardRoute = options.web === false ? undefined : installBoardRoute({ dir: fileURLToPath(new URL("../web/", import.meta.url)) })
 
@@ -673,6 +708,7 @@ export default Plugin.define({
       clearTimeout(sweepSoon)
       clearInterval(sweeper)
       prWatchers.stop()
+      ruleEngine.stop()
       recorder.dispose()
       usage.stop()
       userActive.abort()

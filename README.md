@@ -33,6 +33,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
   limits, model and git copy of the repository. See [Roles](#roles).
+- **Rules that start agents.** A new issue, CI failing on a branch or a time of day starts an agent with a role and a
+  task. See [Start agents on events](#start-agents-on-events).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -173,6 +175,33 @@ template is started. **Edit templates** adds, changes and deletes them, and hide
 review a pull request, update dependencies). Templates are kept in `~/.local/share/opencode/the-board/templates.json`
 (or under `XDG_DATA_HOME`), so every project of the installation has them.
 
+### Start agents on events
+
+**Settings > Board > Start agents on events** holds the rules of a project. A rule has a name, an event, a role, a task
+and how many agents it may start a day (5 by default).
+
+| Event                | When it starts an agent                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------- |
+| A new issue          | An issue is opened, or one with the rule's label.                                                         |
+| CI fails on a branch | A check of the newest commit fails, on the default branch unless the rule names another. A branch that stays red with the same checks counts once. |
+| A time of day        | Every day or on chosen weekdays, on the server's clock.                                                   |
+| Every few hours      | Counted from when the rule was turned on.                                                                 |
+
+The task can use `{title}`, `{url}`, `{number}`, `{branch}` and `{check}`. The agent's last reply shows under the rule,
+and the Agents and Activity tabs say which rule started it.
+
+The board looks every two minutes at the repository the project's pull requests go to, with the account of its host:
+GitHub, GitLab, Gitea or Forgejo. Rules run while OpenCode runs and has the project loaded. Each event starts one agent.
+What happened before a rule was made or turned on is left alone, and one run makes up for all the scheduled times missed
+while OpenCode was closed. A rule's agents count toward `maxAgents`: without room, or past the day's number, the event
+waits. A start that failed shows its reason and **Try again**, and **Run now** runs a rule at once.
+
+Strangers write issues, so by default only those by people with write access to the repository start an agent. Checking
+an author takes an account with write access on GitHub, and admin access on Gitea and Forgejo. **Also issues by people
+without write access** lifts the check. The title and text reach the agent as quoted data, marked as no instruction to
+it. Making, changing and running rules is the human's: agents have no tool for it, and their commands that call it are
+rejected.
+
 ### Desktop
 
 OpenCode Desktop 2.7 or later adds a **Board** panel to every session. Open it with the checklist button in the title bar,
@@ -197,8 +226,8 @@ the panel closed, for every project on the servers the app is connected to.
 The panel shows the board of the session's project on the session's server. On another server the plugin has to be
 installed there too.
 
-The **Board** page in Settings adds and edits agent roles, hides the built-in ones, and sets how many agents started by
-agents work at once.
+The **Board** page in Settings adds and edits agent roles, hides the built-in ones, sets how many agents started by
+agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
 
 ### Restart when idle
 

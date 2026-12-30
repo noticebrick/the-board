@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { findAgent, formatDispatch, inheritModel, formatMessage, MAX_MESSAGE_CHARS, MessageLimiter, type ModelRef } from "../agent-messages.js"
-import { activity } from "../agents.js"
+import { activity, starterName } from "../agents.js"
 import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
@@ -306,7 +306,7 @@ export function registerStatusTool(editor: Editor, services: Services) {
           {
             name: all[sessionID],
             me: sessionID === mine,
-            startedBy: all[startedBy[sessionID]],
+            startedBy: starterName(all, startedBy[sessionID]),
             role: given[sessionID]?.name,
             agent: infos.find((a) => a.sessionID === sessionID),
             jobs: jobs.filter((j) => j.sessionID === sessionID),

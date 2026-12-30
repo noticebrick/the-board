@@ -173,16 +173,23 @@ function substituted(body: string): string {
   return (body.match(/\$\([^\n]*\)|`[^`\n]*`/g) ?? []).map((found) => `${found}\n`).join("")
 }
 
-// The board's merge call is a person's. A script can name the method and the address on different lines, so the whole text counts.
-const MERGE_PATH = /the-board(?:[\\/]|%2f)+mergePr\b|\bTheBoard\b[\s\S]*\.mergePr\b/i
+// Some calls of the board are a person's. A script can name the method and the address on different lines, so the whole text counts.
 const BOARD_RPC = /rpc(?:[\\/]|%2f)+the-board/i
-const MERGE_NAME = /(?:\b|%2f)mergePr\b/i
 
-export function callsMerge(command: string) {
-  return MERGE_PATH.test(command) || (BOARD_RPC.test(command) && MERGE_NAME.test(command))
+/** Whether a command or script calls one of these methods (names separated by |) of the board. */
+function callsBoard(methods: string) {
+  const path = new RegExp(`the-board(?:[\\\\/]|%2f)+(?:${methods})\\b|\\bTheBoard\\b[\\s\\S]*\\.(?:${methods})\\b`, "i")
+  const name = new RegExp(`(?:\\b|%2f)(?:${methods})\\b`, "i")
+  return (command: string) => path.test(command) || (BOARD_RPC.test(command) && name.test(command))
 }
 
+export const callsMerge = callsBoard("mergePr")
+
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+
+export const callsRules = callsBoard("saveRule|setRule|removeRule|runRule")
+
+export const RULES_MESSAGE = "Only a person makes, changes and runs the rules that start agents, on the board's settings page. Ask the human with board_ask."
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command
@@ -202,6 +209,7 @@ export function refusalFor(tool: string, input: unknown): string | undefined {
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
   if (typeof command === "string" && readsToken(command)) return TOKEN_MESSAGE
   if ([command, code].some((text) => typeof text === "string" && callsMerge(text))) return MERGE_MESSAGE
+  if ([command, code].some((text) => typeof text === "string" && callsRules(text))) return RULES_MESSAGE
   return undefined
 }
 
