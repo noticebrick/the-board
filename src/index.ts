@@ -53,7 +53,7 @@ import { isAbsolute } from "node:path"
 import { startFolder } from "./copies.js"
 import { markedName } from "./role-marks.js"
 import { AgentLabelStore } from "./agent-labels.js"
-import { messageLabel } from "./board-message.js"
+import { describeMessage } from "./board-message.js"
 import { endCut } from "./server-start.js"
 import { existsSync } from "node:fs"
 import { templateStore } from "./template-store.js"
@@ -588,7 +588,8 @@ export default Plugin.define({
       }
       // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
       // The chat opens the text only of what it takes for a background command; of anything else it shows the description alone.
-      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: messageLabel(message), metadata: { ...news.metadata, source: "shell", from: "the-board" } })
+      const { label, failed } = describeMessage(message)
+      if (typeof ctx.session.synthetic === "function") await ctx.session.synthetic({ ...news, description: label, metadata: { ...news.metadata, source: "shell", from: "the-board", ...(failed ? { state: "error" } : {}) } })
       else await ctx.session.prompt(news)
       reminder.mark()
     })

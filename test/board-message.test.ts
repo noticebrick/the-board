@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
-import { messageLabel } from "../src/board-message.ts"
+import { describeMessage } from "../src/board-message.ts"
 import { wakeText } from "../src/questions.ts"
+
+const messageLabel = (message: string) => describeMessage(message).label
 
 const result = (name: string, status: string) =>
   `# Queued Command Result\n\nYour run_queued command "${name}" (q1) has finished.\n\n\`\`\`sh\n# a comment\n\`\`\`\n\n## Status\n\n${status}\n\n## Command Output\n\n\`\`\`\n# Not a heading\n\`\`\`\n`
@@ -23,4 +25,11 @@ test("says which question was answered", () => {
 test("does without a heading, and stays short", () => {
   expect(messageLabel("Do the thing")).toBe("The board: message")
   expect(messageLabel(`# ${"x".repeat(300)}`)).toHaveLength(140)
+})
+
+test("says when a command failed, also among others", () => {
+  const ok = result("One", "OK after 1s (queued 0s)")
+  const cancelled = result("Two", "CANCELLED after 3s (queued 0s)")
+  expect(describeMessage(`${ok}\n${cancelled}`).failed).toBe(false)
+  expect(describeMessage(`${ok}\n${result("Three", "FAILED (exit 1) after 1s (queued 0s)")}\n${cancelled}`).failed).toBe(true)
 })
