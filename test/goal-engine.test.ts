@@ -253,8 +253,21 @@ describe("finish", () => {
 
   test("removes worktrees once their agents have ended their turns", () => {
     const g = goal([step("a", { state: "done", worker: "w", reviewer: "r" })], { status: "done", marks: { a: { tree: "/t", copy: "/c" } } })
-    expect(types(g, facts({}, { w: stopped, r: working }))).toEqual([])
-    expect(types(g, facts({}, { w: stopped, r: stopped }))).toEqual(["cleanup:a"])
+    expect(types(g, facts({}, { w: working, r: working }))).toEqual([])
+    expect(types(g, facts({}, { w: stopped, r: working }))).toEqual(["cleanup:a"])
     expect(types({ ...g, marks: { a: { tree: "/t", kept: true } } }, facts({}, { w: stopped, r: stopped }))).toEqual([])
+  })
+
+  test("removes a reviewer's copy after its verdict, and keeps the worktree the step is worked on in", () => {
+    const g = goal([step("a", { state: "working", worker: "w", reviewer: "r" })], { marks: { a: { tree: "/t", copy: "/c" } } })
+    const idle = facts({}, { w: working, r: stopped })
+    expect(types(g, idle)).toEqual([])
+    expect(types({ ...g, marks: { a: { tree: "/t", copy: "/c", verdict: true } } }, idle)).toEqual(["cleanup:a"])
+  })
+
+  test("removes the worktrees of a cancelled goal", () => {
+    const g = goal([step("a", { state: "cancelled", worker: "w" })], { status: "cancelled", marks: { a: { tree: "/t" } } })
+    expect(types(g, facts({}, { w: stopped }))).toEqual(["cleanup:a"])
+    expect(types({ ...g, status: "running", steps: [...g.steps, step("b", { state: "working", worker: "v" })] }, facts({}, { w: stopped, v: working }))).toEqual([])
   })
 })

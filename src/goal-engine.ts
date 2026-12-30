@@ -44,9 +44,11 @@ export type StepMark = {
   conflict?: string
   /** Whose turn did not finish the step. */
   failed?: "worker" | "reviewer"
-  /** The worker's own worktree and the reviewer's throwaway copy, until they are removed. */
+  /** The worktree the step is worked on in and the reviewer's throwaway copy, until they are removed. */
   tree?: string
   copy?: string
+  /** The reviewer has answered, so its copy can go. */
+  verdict?: boolean
   /** The worktree has changes that are not committed or merged, so it stays. */
   kept?: boolean
 }
@@ -189,12 +191,23 @@ const askText = {
   attempts: "The step did not finish after its retries. Accept its work, try once more, or stop it?",
 }
 
+/**
+ * Which of a step's copies can go: the reviewer's after its verdict, the worktree once the step is done, or with the whole
+ * goal cancelled. Neither goes while its agent is still in a turn.
+ */
+export function removable(goal: EngineGoal, facts: Facts, step: GoalStep) {
+  const mark = goal.marks[step.id]
+  const idle = (id?: string) => !id || facts.agents[id]?.state !== "working"
+  return {
+    copy: !!mark?.copy && (!!mark.verdict || settled(step)) && idle(step.reviewer),
+    tree: !!mark?.tree && !mark.kept && (step.state === "done" || goal.status === "cancelled") && idle(step.worker),
+  }
+}
+
 function cleanups(goal: EngineGoal, facts: Facts): Action[] {
   return goal.steps.flatMap((step) => {
-    const mark = goal.marks[step.id]
-    if (!mark || !settled(step) || !(mark.copy || (mark.tree && !mark.kept && step.state === "done"))) return []
-    if ([step.worker, step.reviewer].some((id) => id && facts.agents[id]?.state === "working")) return []
-    return [{ type: "cleanup" as const, step: step.id }]
+    const { copy, tree } = removable(goal, facts, step)
+    return copy || tree ? [{ type: "cleanup" as const, step: step.id }] : []
   })
 }
 
