@@ -1,21 +1,26 @@
-import { isActive, lastSeen } from "../agents.js"
+import type { ActivityItem } from "../activity.js"
+import { isActive, lastSeen, type AgentInfo } from "../agents.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
 import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
 import type { Entry } from "../store.js"
 import { countsOf, type Part } from "../sync.js"
 import { isClosed, TASK_STATUSES, type Task, type TaskTone } from "../tasks.js"
+import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
+import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
+import type { OutputJob } from "./output.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
-export type Tab = "questions" | "roadmap" | "prs" | "agents" | "queue"
-export const TABS: { id: Tab; label: string }[] = [
-  { id: "questions", label: "Questions" },
-  { id: "roadmap", label: "Roadmap" },
-  { id: "prs", label: "PRs" },
-  { id: "agents", label: "Agents" },
-  { id: "queue", label: "Queue" },
+export type Tab = "questions" | "roadmap" | "prs" | "agents" | "queue" | "activity"
+export const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: "questions", label: "Questions", icon: "speech-bubble" },
+  { id: "roadmap", label: "Roadmap", icon: "checklist" },
+  { id: "prs", label: "PRs", icon: "branch" },
+  { id: "agents", label: "Agents", icon: "brain" },
+  { id: "queue", label: "Queue", icon: "console" },
+  { id: "activity", label: "Activity", icon: "clock" },
 ]
 
 /** The parts a tab cannot be drawn without. */
@@ -25,6 +30,7 @@ const NEEDS: Record<Tab, Part[]> = {
   prs: ["entries", "states"],
   agents: ["agents", "states"],
   queue: ["jobs", "recent", "usage"],
+  activity: [],
 }
 
 /** What the panel shows besides the board itself. */
@@ -44,6 +50,8 @@ export type PanelState = {
   toggled: ReadonlySet<string>
   /** The part of the progress bar the roadmap is cut down to. */
   filter?: TaskTone
+  /** What the agents used and did. */
+  extras: Extras
   answer: Editor
   side: Editor
 }
@@ -59,12 +67,18 @@ export type Actions = {
   session(sessionID: string | null | undefined, what: string): void
   browser(url: string): void
   taskMenu(task: Task, anchorKey: string): void
-  prMenu(entry: Entry, anchorKey: string): void
+  review(entry: Entry): void
   toggleArchived(): void
   fold(key: string): void
   filter(tone: TaskTone | undefined): void
   retry(): void
   settings(): void
+  output(job: OutputJob): void
+  agentMenu(agent: AgentInfo, anchorKey: string): void
+  startAgent(): void
+  restart(action: "idle" | "cancel" | "now"): void
+  /** Opens what an item of the activity feed is about. */
+  item(item: ActivityItem, anchorKey: string): void
 }
 
 /** The open questions, the one that has waited longest first. */
@@ -320,6 +334,19 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     )
   }
 
+  // Usage
+
+  const { spend } = state.extras
+  const spent = (used: Totals) => dots(spendWords(used).tokens, spendWords(used).cost)
+  /** What the whole project used, over the tab that splits it up. */
+  const usage = (more?: string) =>
+    spend && tokenCount(spend.total) > 0
+      ? strip({ key: "usage", direction: "row", gap: 12, px: 16, py: 12, align: "center", help: spendParts(spend.total).join("\n") }, [
+          ui.col({ ...grown, gap: 4 }, [title("Usage", { weight: "medium", color: "text-strong" }), small(dots(spendWords(spend.total).tokens, more), { color: "text-muted" })]),
+          title(spendWords(spend.total).cost, { weight: "medium", tabular: true, noWrap: true }),
+        ])
+      : null
+
   // Roadmap
 
   const prsOf = (id: string) => snapshot.entries.filter((entry) => entry.task === id)
@@ -375,6 +402,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     // A subtask names its agent only when it is not the one of the task above it.
     const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task.parent)?.agent : undefined
     const about = closed ? "" : dots(row.under, task.agent === above ? undefined : task.agent, prs.join(" "), task.note)
+    const used = spend?.tasks[task.id]
     // The icon says it for the common ones; a word is for what is out of the ordinary.
     const worded = !closed && task.status !== "pending" && task.status !== "working"
     const tone = taskTone(task.status)
@@ -387,6 +415,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.col({ ...grown, gap: 3 }, [
           title(task.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
           about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+          used ? small(spent(used), { tabular: true, help: spendParts(used).join("\n") }) : null,
         ]),
         worded ? ui.text(statusOf(task), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
         row.progress ? meterOf(row.progress) : null,
@@ -465,7 +494,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
-      version: `${narrow}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => (index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index]!.key),
       renderRow: (index) => {
         if (index === divider)
@@ -491,7 +520,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const prRow = (entry: Entry) => {
     const key = `pr:${entry.url}`
     return listRow(
-      { key, ...pressable(entry.title, () => act.prMenu(entry, key), true) },
+      { key, ...pressable(entry.title, () => act.review(entry)) },
       icon("branch"),
       [
         title(entry.title, { maxLines: 2 }),
@@ -518,13 +547,32 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Agents
 
   const agents = () => {
-    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here")]
-    return snapshot.agents.map((agent) =>
+    const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) })
+    if (snapshot.agents.length === 0) return [message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
+    const working = snapshot.agents.filter((agent) => isActive(agent)).length
+    const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button])
+    /** An agent's part of what the project used. */
+    const share = (used: Totals) => {
+      const all = tokenCount(spend!.total)
+      return ui.col({ key: "share", w: narrow ? 96 : 152, gap: 6, mt: 1, help: spendParts(used).join("\n") }, [
+        ui.row({ w: "full", justify: narrow ? "end" : "between", gap: 8 }, [
+          narrow ? null : ui.text(spendWords(used).tokens, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
+          ui.text(spendWords(used).cost, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
+        ]),
+        ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" }),
+      ])
+    }
+    return [start, usage(), ...snapshot.agents.map((agent) =>
       ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
         listRow(
-          { key: `agent-row:${agent.sessionID}`, ...pressable(`${agent.name}, go to session`, () => act.session(agent.sessionID, agent.name)) },
-          mark(icon("brain"), isActive(agent) ? "success" : undefined),
-          [title(agent.name, { weight: "medium" }), small(lastSeen(agent, now))],
+          { key: `agent-row:${agent.sessionID}`, ...pressable(agent.name, () => act.agentMenu(agent, `agent-row:${agent.sessionID}`), true) },
+          mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
+          [
+            title(agent.name, { weight: "medium" }),
+            small(lastSeen(agent, now)),
+            agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
+          ],
+          [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]!) : null],
         ),
         ...agent.tasks.map((item) => {
           const key = `agent:${agent.sessionID}:task:${item.id}`
@@ -541,14 +589,14 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           const entry = snapshot.entries.find((candidate) => candidate.url === item.url)
           const group = stateOf(item.state)
           return listRow(
-            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name)), !!entry) },
+            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.review(entry) : act.session(agent.sessionID, agent.name))) },
             icon("branch"),
             [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })],
             [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))],
           )
         }),
       ]),
-    )
+    )]
   }
 
   // Queue
@@ -558,18 +606,47 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
     const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
-      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.session(sessionID, `"${label}"`)) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
+      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
     const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null)
     const meter = (name: string, percent: number) =>
       ui.col({ ...grown, gap: 12 }, [
         ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
         ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name }),
       ])
+    const { restart: hold } = snapshot.queue
+    const link = (key: string, name: string, action: "idle" | "cancel" | "now", variant: ButtonVariant = "neutral") =>
+      ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) })
+    /** "Restart when idle", and while it waits, what for. */
+    const restart = () => {
+      if (!hold) return null
+      if (hold.phase === "off")
+        return strip({ key: "restart", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+          ui.col({ ...grown, gap: 2 }, [
+            title("Restart OpenCode"),
+            hold.failed ? small(`Not restarted: ${hold.failed}`, { color: "status-danger" }) : small("Waits until agents and commands are done", { color: "text-muted" }),
+          ]),
+          link("restart-idle", "Restart when idle", "idle"),
+        ])
+      const names = (label: string, list: string[]) => (list.length ? muted(`${label}: ${list.join(", ")}`) : null)
+      return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
+          title(hold.phase === "ready" ? "Ready to restart" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart", { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", "Restart now", "now", "ghost") : null,
+          hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel"),
+        ]),
+        names("Agents", hold.agents),
+        names("Commands", hold.commands),
+        hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
+        small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held"),
+      ])
+    }
     return [
       strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
       ]),
+      restart(),
       jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
       section(
         "Running",
@@ -591,23 +668,67 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     ]
   }
 
+  // Activity
+
+  const KINDS: Record<ActivityItem["kind"], IconName> = { task: "checklist", pr: "branch", command: "console", question: "speech-bubble", agent: "brain" }
+
+  const activity = () => {
+    const { activity: items, problem } = state.extras
+    if (!items) return problem ? message("circle-exclamation", "The activity did not load", problem, retry()) : ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })])
+    if (items.length === 0) return message("clock", "No activity yet", "What your agents do appears here")
+    const spanOf = (at: number) => (now - at < 3_600_000 ? "Last hour" : now - at < 86_400_000 ? "Last 24 hours" : "Earlier")
+    const rows: (ActivityItem | { span: string; count: number })[] = []
+    for (const span of ["Last hour", "Last 24 hours", "Earlier"]) {
+      const inside = items.filter((item) => spanOf(item.at) === span)
+      if (inside.length) rows.push({ span, count: inside.length }, ...inside)
+    }
+    return ui.virtualList({
+      key: "activity",
+      w: "full",
+      h: "full",
+      grow: 1,
+      minH: 0,
+      count: rows.length,
+      estimatedRowHeight: 57,
+      version: `${narrow}|${items[0]!.id}|${rows.length}|${Math.floor(now / 30_000)}|${feed.loadedAt()}`,
+      rowKey: (index) => {
+        const row = rows[index]!
+        return "span" in row ? row.span : row.id
+      },
+      renderRow: (index) => {
+        const row = rows[index]!
+        if ("span" in row) return listHeading(row.span, row.count)
+        const key = `activity:${row.id}`
+        return listRow({ key, ...pressable(row.text, () => act.item(row, key), row.kind === "task" || row.kind === "agent") }, mark(icon(KINDS[row.kind]), row.tone), [
+          title(row.text, { maxLines: 2 }),
+          small(dots(row.agent, ago(row.at, now))),
+        ])
+      },
+    })
+  }
+
   // The panel
 
   const counts = snapshot.counts ?? countsOf(snapshot)
-  const numbers: Record<Tab, number> = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length }
+  const numbers: Record<Tab, number> = { questions: counts.questions, roadmap: counts.roadmap, prs: counts.prs, agents: counts.agents, queue: snapshot.queue.jobs.length, activity: 0 }
   // As the tabs of the app's Settings pages: `ui.tabs` draws a track around them, which the app does not.
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame(
       { key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true },
       TABS.map((item) => {
         const current = item.id === state.tab
+        // Six names do not fit a narrow panel: the open tab keeps its name.
+        const iconOnly = narrow && !current
+        const amount = numbers[item.id] && (!narrow || item.id === "questions") ? String(numbers[item.id]) : ""
         return ui.frame(
           {
             key: `tab-${item.id}`,
             direction: "row",
             h: 24,
             // The border takes a point of the width on each side.
-            px: (narrow ? 5 : 10) - (current ? 1 : 0),
+            px: (narrow ? 8 : 10) - (current ? 1 : 0),
+            gap: 4,
+            help: iconOnly ? item.label : undefined,
             radius: 6,
             align: "center",
             role: "tab",
@@ -619,11 +740,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             onPress: on(() => act.tab(item.id)),
           },
           [
-            ui.text(numbers[item.id] && (!narrow || item.id === "questions") ? `${item.label} ${numbers[item.id]}` : item.label, {
-              size: 13,
-              lineHeight: 16,
-              color: current ? "text-strong" : "text-muted",
-            }),
+            iconOnly ? ui.icon(item.icon, { size: 16, color: "icon-base" }) : null,
+            iconOnly && !amount ? null : ui.text(iconOnly ? amount : [item.label, amount].filter(Boolean).join(" "), { size: 13, lineHeight: 16, color: current ? "text-strong" : "text-muted" }),
           ],
         )
       }),
@@ -653,8 +771,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const body = !NEEDS[state.tab].every((part) => feed.has(part))
     ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })])
     : state.tab === "roadmap"
-      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()])
-      : ui.col(
+      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()])
+      : state.tab === "activity"
+        ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()])
+        : ui.col(
           { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),
         )

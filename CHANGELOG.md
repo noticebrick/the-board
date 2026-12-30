@@ -8,6 +8,10 @@ First public release.
   instances with several accounts each, including ones on a port, under a sub-path, on plain http (chosen when the account
   is added) or with another host name for SSH. Forgejo has no API for resolving a review thread, so `pr_reply` says the
   thread stays open there.
+- The desktop panel has an Activity tab, and shows what each agent and task used.
+- The desktop panel shows a PR's checks, files and diffs, and merges it after a second press.
+- The desktop panel follows a command's output and cancels it, starts, messages and stops agents, says when an agent looks stuck, and
+  restarts OpenCode when idle.
 - OpenCode Desktop's Settings have a Board page: git accounts (a `gh` or `glab` login, or a pasted token), notifications, task
   templates, how many commands run at once, when an agent counts as stuck, and the comment on new PRs.
 - The Roadmap starts with a progress bar whose counts filter the list (`f`). Tasks show their status as an icon, a task with others below

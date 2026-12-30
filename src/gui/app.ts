@@ -1,10 +1,16 @@
+import type { ActivityItem } from "../activity.js"
 import type { Question } from "../questions.js"
-import type { Entry } from "../store.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
+import { isActive, type AgentInfo } from "../agents.js"
+import { blanksOf, fillBlanks, type Template } from "../templates.js"
+import { createCompose } from "./compose.js"
+import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { createOutput } from "./output.js"
+import { createReview } from "./review.js"
 import { addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
@@ -72,6 +78,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   let shown: { feed: Feed; at: number } | undefined
   let asked = ""
 
+  const extras = createExtras(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
   const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" ? "questions" : tab()) : WATCHED)
 
@@ -97,6 +104,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const load = (feed: Feed) => {
     lastLoad.set(feed, System.Now())
+    if (isShown(feed)) void extras.load(feed, tab())
     return feed.refresh(partsFor(feed))
   }
 
@@ -264,7 +272,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
-        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Open PR #${entry.pr}` : "Open PR", icon: "arrow-up-right" as const })),
+        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
         { id: "copy", title: "Copy title", icon: "copy" },
         { kind: "separator" as const },
         ...(canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" as const }] : []),
@@ -275,23 +283,118 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
     else if (choice === "delete") await deleteTask(feed, item)
-    else if (choice?.startsWith("pr:")) openUrl(prs[Number(choice.slice(3))]?.url ?? "")
+    else if (choice?.startsWith("pr:")) review(feed, prs[Number(choice.slice(3))]!)
   }
 
-  const prMenu = async (feed: Feed, entry: Entry, anchorKey: string) => {
+  // Agents and commands
+
+  const compose = createCompose(ctx, ui)
+  const output = createOutput(ctx, ui, {
+    cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
+    session: (feed, job) => openSession(feed, job.sessionID, "This command"),
+  })
+
+  const agentMenu = async (feed: Feed, agent: AgentInfo, anchorKey: string) => {
     const choice = await Menu.OpenAsync({
       anchorKey,
       align: "end",
       minWidth: 200,
       items: [
-        { id: "browser", title: "Open PR in browser", icon: "arrow-up-right" },
-        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!entry.sessionID },
-        { id: "copy", title: "Copy link", icon: "copy" },
+        { id: "session", title: "Go to session", icon: "speech-bubble" },
+        { id: "message", title: "Send message", icon: "pencil-line" },
+        { kind: "separator" as const },
+        { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy },
       ],
     })
-    if (choice === "browser") openUrl(entry.url)
-    else if (choice === "session") openSession(feed, entry.sessionID, "This PR")
-    else if (choice === "copy") System.CopyText(entry.url)
+    if (choice === "session") openSession(feed, agent.sessionID, agent.name)
+    else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
+    else if (choice === "message") {
+      const text = await compose({
+        title: `Message ${agent.name}`,
+        hint: isActive(agent) ? "It reads the message during its current turn." : "It starts working on the message at once.",
+        placeholder: "What should it do?",
+        label: "Message",
+        confirm: "Send",
+      })
+      if (text) await act(feed, "messageAgent", { sessionID: agent.sessionID, text }, `Sent to ${agent.name}`, "Could not send the message")
+    }
+  }
+
+  const startAgent = async (feed: Feed) => {
+    // An older server has no templates: the task is then written from nothing.
+    const templates = await feed.run<{ templates: Template[] }>("templates", {}).then(
+      (result) => result.templates.filter((template) => !template.hidden),
+      () => [],
+    )
+    const picked = templates.length
+      ? await Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })
+      : ""
+    if (typeof picked !== "string") return
+    const template = templates.find((item) => item.id === picked)
+    const values: Record<string, string> = {}
+    for (const blank of blanksOf(template?.task ?? "")) {
+      const value = await Dialog.PromptAsync({ title: template!.name, body: blank, placeholder: blank, confirmLabel: "Continue" })
+      if (typeof value !== "string") return
+      if (value.trim()) values[blank] = value.trim()
+    }
+    const text = await compose({
+      title: template?.name ?? "Start agent",
+      hint: `It works in ${feed.directory}, in a session of its own.`,
+      placeholder: "What should the agent do?",
+      label: "Task",
+      initial: template ? fillBlanks(template.task, values) : "",
+      confirm: "Start agent",
+    })
+    if (!text) return
+    try {
+      const { name } = await feed.run<{ name: string }>("startAgent", { task: text })
+      Toast.Success(`Started ${name}`)
+    } catch (error) {
+      Toast.Error("Could not start the agent", reason(error))
+    }
+    await load(feed)
+  }
+
+  const restart = async (feed: Feed, action: "idle" | "cancel" | "now") => {
+    if (action === "now") {
+      const agents = feed.snapshot().queue.restart?.agents ?? []
+      const sure = await Dialog.ConfirmAsync({ title: "Restart now?", body: agents.length ? `This cuts off ${agents.join(", ")}.` : "OpenCode restarts at once.", confirmLabel: "Restart now", destructive: true })
+      if (!sure) return
+    }
+    try {
+      await feed.run("restart", { action })
+    } catch (error) {
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason(error))
+    }
+    await load(feed)
+  }
+
+  const review = createReview(ctx, ui, {
+    session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
+    browser: openUrl,
+    merged: (feed) => void load(feed),
+  })
+
+  /** Opens what an item is about, and the agent's session when that is gone from the board. */
+  const openItem = (feed: Feed, item: ActivityItem, anchorKey: string) => {
+    const { tasks, entries, agents, queue } = feed.snapshot()
+    if (item.kind === "command" && item.job) {
+      const known = [...queue.jobs, ...queue.recent].find((job) => job.id === item.job)
+      return output(feed, { id: item.job, description: known?.description ?? item.text, sessionID: item.session })
+    }
+    if (item.kind === "question" && openQuestions(feed.snapshot()).some((question) => question.id === item.question)) {
+      choose(item.question!)
+      return actionsFor(feed).tab("questions")
+    }
+    if (item.kind === "pr" && item.url) {
+      const entry = entries.find((candidate) => candidate.url === item.url)
+      return entry ? review(feed, entry) : openUrl(item.url)
+    }
+    const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined
+    if (about) return void taskMenu(feed, about, anchorKey)
+    const agent = item.kind === "agent" ? agents.find((candidate) => candidate.sessionID === item.session) : undefined
+    if (agent) return void agentMenu(feed, agent, anchorKey)
+    openSession(feed, item.session, item.agent ?? "This item")
   }
 
   const actionsFor = (feed: Feed): Actions => ({
@@ -341,7 +444,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
     taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
-    prMenu: (entry, anchorKey) => void prMenu(feed, entry, anchorKey),
+    review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived
       changed.Fire()
@@ -358,6 +461,11 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     retry: () => void load(feed),
     settings: () => Layout.OpenSettings(SETTINGS),
+    output: (job) => output(feed, job),
+    agentMenu: (agent, anchorKey) => void agentMenu(feed, agent, anchorKey),
+    startAgent: () => void startAgent(feed),
+    restart: (action) => void restart(feed, action),
+    item: (item, anchorKey) => openItem(feed, item, anchorKey),
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -373,7 +481,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddPanel({
     id: PANEL,
     title: "Board",
-    description: "Questions, roadmap, PRs, agents and queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
     icon: "checklist",
     tabTitle: (sessionId) => {
       const session = Sessions.Get(sessionId)
@@ -398,7 +506,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         })
       const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), props.width, feed.server, feed.directory].join("|")
       return view.Memo("board", version, () => {
-        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, answer, side }
+        const state: PanelState = { tab: tab(), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), answer, side }
         return drawPanel(ui, view, props, feed, state, actionsFor(feed))
       })
     },
@@ -407,8 +515,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   ctx.AddCommand({
     id: "open",
     title: "Toggle board",
-    description: "Questions, roadmap, PRs, agents and queue",
-    keywords: "questions roadmap tasks pull requests agents queue",
+    description: "Questions, roadmap, PRs, agents, queue and activity",
+    keywords: "questions roadmap tasks pull requests agents queue activity usage",
     group: "Board",
     slash: { name: "board" },
     requiresSession: true,
