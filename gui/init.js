@@ -66,6 +66,11 @@ module.exports = __toCommonJS(exports_init);
 var import_plugin = __toESM(require("@opencode/plugin"), 1);
 var import_ui = __toESM(require("@opencode/ui"), 1);
 
+// src/role-marks.ts
+var MARKS = { Coordinator: "◆", Worker: "■", Reviewer: "◎", Investigator: "△", Challenger: "✕" };
+var OWN = "○";
+var markedName = (name, role) => role ? `${Object.hasOwn(MARKS, role) && MARKS[role] || OWN} ${name}` : name;
+
 // src/tasks.ts
 var TASK_STATUSES = [
   { id: "waiting_human", label: "Needs you", description: "Waiting for the human: an answer, an approval or something only they can do.", urgency: 0, tone: "warning" },
@@ -1587,11 +1592,6 @@ function createOutput(ctx, ui, act) {
   };
 }
 
-// src/role-marks.ts
-var MARKS = { Coordinator: "◆", Worker: "■", Reviewer: "◎", Investigator: "△", Challenger: "✕" };
-var OWN = "○";
-var markedName = (name, role) => role ? `${Object.hasOwn(MARKS, role) && MARKS[role] || OWN} ${name}` : name;
-
 // src/gui/projects.ts
 var MISSING_MS = 60000;
 function createProjects(now, onChange) {
@@ -2193,7 +2193,7 @@ var SETTINGS = "board";
 var TEMPLATE_DIALOG = "template";
 var ROLE_DIALOG = "role";
 var SAME_MODEL = "Same as whoever starts it";
-var ACCESS_WORDS = { full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
+var ACCESS_WORDS = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" };
 var AWAY_MS = 1e4;
 var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
@@ -3581,6 +3581,15 @@ function setup(ctx, ui) {
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
     closed: back
   });
+  const label = async (feed, agent) => {
+    const roles = await feed.run("roles", {}).then((result) => result.roles.filter((role) => !role.hidden)).catch(() => []);
+    const options = [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: markedName(role.name, role.name) }))];
+    const picked = await answered(Dialog.SelectAsync({ title: `Show ${agent.name} as`, options }));
+    if (typeof picked !== "string")
+      return;
+    const role = roles.find((item) => item.id === picked);
+    await act(feed, "labelAgent", { sessionID: agent.sessionID, ...role ? { role: role.id } : {} }, `${markedName(agent.name, role?.name)} is shown ${role ? `as ${role.name}` : "without a role"}`, "Could not change how the agent is shown");
+  };
   const agentMenu = async (feed, agent, place) => {
     const choice = await menus.open(place, {
       minWidth: 200,
@@ -3588,6 +3597,7 @@ function setup(ctx, ui) {
         { id: "session", title: "Go to session", icon: "speech-bubble" },
         { id: "message", title: "Send message", icon: "pencil-line" },
         { id: "changes", title: "View changes", icon: "review" },
+        ...!agent.role || agent.shownAs ? [{ id: "label", title: "Show as", icon: "brain" }] : [],
         { kind: "separator" },
         { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy }
       ]
@@ -3596,6 +3606,8 @@ function setup(ctx, ui) {
       openSession(feed, agent.sessionID, agent.name);
     else if (choice === "changes")
       changes(feed, agent);
+    else if (choice === "label")
+      await label(feed, agent);
     else if (choice === "stop")
       await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent");
     else if (choice === "message") {
@@ -3618,7 +3630,7 @@ function setup(ctx, ui) {
     const choice = {
       label: "Role",
       value: "",
-      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" ? undefined : copied }))]
+      options: [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: role.name, note: ACCESS_WORDS[role.access], hint: role.access === "plan" || role.access === "lead" ? undefined : copied }))]
     };
     return { folder, choice };
   };
