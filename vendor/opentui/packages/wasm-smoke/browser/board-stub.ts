@@ -119,9 +119,15 @@ export function createStubApi() {
       if (input.token.length < 8) throw new Error(`${input.kind === "github" ? "GitHub" : "GitLab"} (${input.host}) refused the token (401). Check the token.`)
       const login = input.kind === "github" ? "alma-dev" : "alma"
       const id = `${input.kind}:${input.host}:${login}`
-      if (!accounts.some((a) => a.id === id)) accounts.push({ id, kind: input.kind, host: input.host, login, addedAt: Date.now(), default: !accounts.some((a) => a.host === input.host), pinned: false, source: "saved", refused: false })
+      if (!accounts.some((a) => a.id === id)) accounts.push({ id, kind: input.kind, host: input.host, login, addedAt: Date.now(), default: !accounts.some((a) => a.host === input.host), pinned: false, source: "saved", refused: false, ...(input.http ? { http: true } : {}) })
       notify()
       return { id, login }
+    },
+    setSshHost: async (input) => {
+      calls.push({ method: "setSshHost", input })
+      const host = accounts.find((a) => a.id === input.id)?.host
+      accounts = accounts.map((a) => (a.host === host ? { ...a, sshHost: input.sshHost || undefined } : a))
+      notify()
     },
     removeAccount: async (input) => {
       calls.push({ method: "removeAccount", input })

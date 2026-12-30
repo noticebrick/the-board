@@ -2,8 +2,12 @@ import type { ForgeApi } from "./forge/http.js"
 import { checkState } from "./pr-watcher.js"
 import type { StateID } from "./states.js"
 
-/** `kind` says which host the pull request (GitHub) or merge request (GitLab) lives on. `owner` is the whole namespace, which on GitLab may have subgroups. */
-export type PrRef = { kind: "github" | "gitlab"; host: string; owner: string; repo: string; number: number; url: string }
+/**
+ * `kind` says which host the pull request (GitHub, Gitea or Forgejo) or merge request (GitLab) lives on. "gitea" stands for both
+ * Gitea and Forgejo, which a URL does not tell apart. `owner` is the whole namespace, which on GitLab may have subgroups, and
+ * `host` includes the sub-path of a Gitea or Forgejo served under one.
+ */
+export type PrRef = { kind: "github" | "gitlab" | "gitea"; host: string; owner: string; repo: string; number: number; url: string }
 
 export type PrInfo = {
   url: string

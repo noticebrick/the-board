@@ -46,6 +46,7 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     accounts: () => raw.accounts({}, where()) as ReturnType<BoardApi["accounts"]>,
     projectAccounts: (input) => raw.projectAccounts(input, where()) as ReturnType<BoardApi["projectAccounts"]>,
     addAccount: (input) => raw.addAccount(input, where()) as ReturnType<BoardApi["addAccount"]>,
+    setSshHost: (input) => raw.setSshHost(input, where()),
     removeAccount: (input) => raw.removeAccount(input, where()),
     setDefaultAccount: (input) => raw.setDefaultAccount(input, where()),
     pinAccount: (input) => raw.pinAccount(input, where()),

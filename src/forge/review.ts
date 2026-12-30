@@ -1,8 +1,10 @@
-import { apiOf, parsePr, type Context } from "../forge.js"
+import { apiOf, kindOf, parsePr, type Context } from "../forge.js"
+import * as gitea from "../gitea.js"
 import { readPrInfo, type PrRef } from "../github.js"
 import { readChecks, readDecision } from "../gitlab.js"
 import { checkState, type CheckState } from "../pr-watcher.js"
 import { ForgeError, type ForgeApi } from "./http.js"
+import { NAMES } from "./instance.js"
 
 /**
  * What the board's review window reads of a pull or merge request, and the merge a person starts from it. Read on demand and
@@ -39,8 +41,8 @@ export type Review = {
 
 export type FileDiff = { patch: string; cut: boolean; note: string }
 
-type Header = Omit<Review, "files" | "omitted">
-type LoadedFile = ReviewFile & FileDiff
+export type Header = Omit<Review, "files" | "omitted">
+export type LoadedFile = ReviewFile & FileDiff
 type Raw = Record<string, any>
 
 export const MAX_FILES = 300
@@ -254,6 +256,12 @@ const cacheKey = (context: Context, ref: PrRef, head: string) => `${context.proj
 async function load(context: Context, ref: PrRef): Promise<{ header: Header; files: LoadedFile[] }> {
   const api = apiOf(context, ref)
   // The head is read before the files: a push in between leaves an older head, which the merge then refuses.
+  if (ref.kind === "gitea") {
+    const name = NAMES[kindOf(context, ref)]
+    const header = await gitea.header(ref, api, name)
+    const files = await gitea.files(ref, MAX_FILES, api, name)
+    return { header, files: files.map((file) => ({ ...file, ...cutPatch(file.patch) })) }
+  }
   if (ref.kind === "gitlab") {
     const { header, stats } = await gitlabHeader(ref, api)
     return { header, files: await gitlabFiles(ref, stats, api) }
@@ -289,16 +297,19 @@ export async function readDiff(context: Context, url: string, path: string, head
 export async function mergeRequest(context: Context, url: string, input: { sha: string; method: MergeMethod }): Promise<void> {
   const ref = parsePr(url)
   const api = apiOf(context, ref)
-  const now = ref.kind === "gitlab" ? (await gitlabHeader(ref, api)).header : await githubHeader(ref, api)
+  const name = NAMES[kindOf(context, ref)]
+  const now = ref.kind === "gitlab" ? (await gitlabHeader(ref, api)).header : ref.kind === "gitea" ? await gitea.header(ref, api, name) : await githubHeader(ref, api)
   if (now.state !== "OPEN") throw new Error(`It is already ${now.state.toLowerCase()}.`)
   if (!input.sha || now.head !== input.sha) throw new Error(CHANGED)
   if (now.blocked) throw new Error(now.blocked)
   if (!now.methods.some((m) => m.id === input.method)) throw new Error("The repository does not allow this merge method.")
   try {
     if (ref.kind === "gitlab") await api.rest("PUT", `${mrPath(ref)}/merge`, { sha: input.sha, squash: input.method === "squash" })
+    else if (ref.kind === "gitea") await gitea.merge(ref, input, api, name)
     else await api.rest("PUT", `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/merge`, { sha: input.sha, merge_method: input.method })
   } catch (error) {
-    if (error instanceof ForgeError && error.status === 409) throw new Error(CHANGED)
+    // Gitea and Forgejo also answer 409 when the merge itself fails, and then say why.
+    if (error instanceof ForgeError && error.status === 409 && (ref.kind !== "gitea" || /head out of date/i.test(error.message))) throw new Error(CHANGED)
     throw error
   }
 }

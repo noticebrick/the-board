@@ -153,3 +153,25 @@ different `logDir` for each.
 | `<logDir>/state.json`                      | Queued and running jobs, recent results, undelivered wakes. |
 | `<logDir>/queue.lock`                      | The pid of the server that runs the queue (see below).      |
 | `<logDir>/<time>-<id>.log` and `.exit`     | A job's output and exit code.                               |
+
+## Git hosts
+
+Accounts are added on the board (press `a`). A host is named `host[:port]`, plus the sub-path for a Gitea or Forgejo served under
+one, such as `example.com/gitea`.
+
+| Platform | Token                                                                        | Pull request URL                         |
+| -------- | ---------------------------------------------------------------------------- | ---------------------------------------- |
+| GitHub   | Fine-grained: Pull requests (write); Contents, Commit statuses, Checks, Metadata (read) | `/owner/repo/pull/N`                     |
+| GitLab   | `api`                                                                        | `/group/project/-/merge_requests/N`      |
+| Gitea    | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |
+| Forgejo  | `read:user`, `write:repository`, `write:issue`                               | `[/sub-path]/owner/repo/pulls/N`         |
+
+- **Which platform a remote is.** The account on its host decides. A host with no account is GitLab by its name or `gitlabHosts`,
+  and is otherwise asked for its version, without a token, to tell Gitea and Forgejo from GitHub Enterprise.
+- **SSH remotes.** When they use another host name or port than the web address (`ssh://git@ssh.example.com:2222/owner/repo.git`),
+  set it as the account's SSH host, from the account's menu.
+- **Plain http.** Type the host with `http://` and confirm. The token is then sent unencrypted.
+- **Environment variables.** `THE_BOARD_TOKEN_<HOST>` works for every platform, over https: `git.lan:3000` is
+  `THE_BOARD_TOKEN_GIT_LAN_3000`.
+- **Gitea and Forgejo differences.** Forgejo has no API for resolving a review thread: `pr_reply` posts the reply and says the
+  thread stays open. A reply there is a review comment on the same line. Logins are pasted as tokens; there is no `tea` import.

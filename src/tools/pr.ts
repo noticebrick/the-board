@@ -16,7 +16,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     name: "pr_create",
     options: { codemode: false },
     description: [
-      "Open a pull request (a merge request on GitLab) on the host of the git remote, as this project's account for that host, and put it on this project's board. Use this instead of `gh pr create` and `glab mr create`.",
+      "Open a pull request (a merge request on GitLab) on the host of the git remote (GitHub, GitLab, Gitea or Forgejo), as this project's account for that host, and put it on this project's board. Use this instead of `gh pr create` and `glab mr create`.",
       "Push the branch first. Every PR belongs to a task: create the task with task_update first and pass its id.",
       "The board reads the PR's title and state from the host itself and keeps them in sync by itself: you do not report them.",
       "Give `note` a short description for the board (one or two sentences: what the PR does, or what you are waiting on); it stays empty otherwise.",
@@ -243,7 +243,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       const reply = await replyToThread(forge, args.url, args.thread, args.body, args.resolve === true)
       const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
       return text(
-        [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, "", describe(info, state)].join("\n") + untracked(tracked),
+        [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : []), "", describe(info, state)].join("\n") + untracked(tracked),
       )
     },
   })

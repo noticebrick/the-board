@@ -28,7 +28,7 @@ export type ProjectAccount = {
 
 export const NO_ACCOUNT: ProjectAccount = { host: null, kind: null, login: null, state: "no-remote", choices: [] }
 
-const MAIN_HOST: Record<Kind, string> = { github: "github.com", gitlab: "gitlab.com" }
+const MAIN_HOST: Record<Kind, string> = { github: "github.com", gitlab: "gitlab.com", gitea: "gitea.com", forgejo: "codeberg.org" }
 
 /** The text at the right of the project's row: short, because the row also has the project's name and path. */
 export function projectAccountLabel(row: ProjectAccountRow | undefined): string | undefined {

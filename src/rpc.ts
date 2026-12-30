@@ -245,13 +245,15 @@ const restart = {
   additionalProperties: false,
 } as const
 
+const kinds = ["github", "gitlab", "gitea", "forgejo"] as const
+
 // The accounts the board signs in to git hosts with. A token goes in with `addAccount` and never comes back out: nothing here, and
 // nothing in the snapshot, carries one.
 const account = {
   type: "object",
   properties: {
     id: { type: "string" },
-    kind: { enum: ["github", "gitlab"] },
+    kind: { enum: kinds },
     host: { type: "string" },
     login: { type: "string" },
     addedAt: { type: "number" },
@@ -259,6 +261,8 @@ const account = {
     pinned: { type: "boolean" },
     source: { enum: ["saved", "env"] },
     refused: { type: "boolean" },
+    http: { type: "boolean" },
+    sshHost: { type: "string" },
   },
   required: ["id", "kind", "host", "login", "addedAt", "default", "pinned", "source", "refused"],
   additionalProperties: false,
@@ -269,7 +273,7 @@ const projectAccount = {
   type: "object",
   properties: {
     host: { type: ["string", "null"] },
-    kind: { enum: ["github", "gitlab", null] },
+    kind: { enum: [...kinds, null] },
     login: { type: ["string", "null"] },
     state: { enum: ["account", "none", "no-remote"] },
     choices: { type: "array", items: account },
@@ -437,7 +441,7 @@ const projectAccountRow = {
   properties: {
     directory: { type: "string" },
     host: { type: ["string", "null"] },
-    kind: { enum: ["github", "gitlab", null] },
+    kind: { enum: [...kinds, null] },
     login: { type: ["string", "null"] },
     state: { enum: ["account", "none", "no-remote"] },
   },
@@ -538,7 +542,8 @@ export const TheBoard = Rpc.define({
     addAccount: {
       input: {
         type: "object",
-        properties: { kind: { enum: ["github", "gitlab"] }, host: { type: "string" }, token: { type: "string" } },
+        // `host` is host[:port][/sub-path] (a sub-path for Gitea and Forgejo); `http` allows sending the token over plain http.
+        properties: { kind: { enum: kinds }, host: { type: "string" }, token: { type: "string" }, http: { type: "boolean" }, sshHost: { type: "string" } },
         required: ["kind", "host", "token"],
         additionalProperties: false,
       },
@@ -554,6 +559,11 @@ export const TheBoard = Rpc.define({
       },
       output: { type: "object", properties: { rows: { type: "array", items: projectAccountRow } }, required: ["rows"], additionalProperties: false },
     },
+    // The host name of the SSH remotes of the account's instance, when it differs from its web address. "" forgets it.
+    setSshHost: {
+      input: { type: "object", properties: { id: { type: "string" }, sshHost: { type: "string" } }, required: ["id", "sshHost"], additionalProperties: false },
+      output: none,
+    },
     removeAccount: { input: accountId, output: none },
     setDefaultAccount: { input: accountId, output: none },
     // This project uses the account on its host. An empty id goes back to the host's default; `host` says which one then.
@@ -563,11 +573,11 @@ export const TheBoard = Rpc.define({
     },
     // The token an installed gh or glab holds for a host, only as a yes or no: whether there is one to import.
     importable: {
-      input: { type: "object", properties: { kind: { enum: ["github", "gitlab"] }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
+      input: { type: "object", properties: { kind: { enum: kinds }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
       output: { type: "object", properties: { available: { type: "boolean" } }, required: ["available"], additionalProperties: false },
     },
     importAccount: {
-      input: { type: "object", properties: { kind: { enum: ["github", "gitlab"] }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
+      input: { type: "object", properties: { kind: { enum: kinds }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
       output: { type: "object", properties: { id: { type: "string" }, login: { type: "string" } }, required: ["id", "login"], additionalProperties: false },
     },
     // A command's output: from `offset` on, or its end when no offset is given. `next` is the offset to ask for afterwards.

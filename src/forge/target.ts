@@ -28,6 +28,8 @@ export type TargetInput = {
   pushedTo?: string[]
   /** "owner/name": open the request on this repository instead. The host is the one of the preferred remote. */
   repo?: string
+  /** Reads a remote url. The default knows nothing about the accounts, so nothing about ports, sub-paths or SSH host names. */
+  place?: (url: string) => { host: string; path: string } | undefined
 }
 
 const ORDER = ["upstream", "github", "origin"]
@@ -35,9 +37,9 @@ const ORDER = ["upstream", "github", "origin"]
 /** The remote names in the order they are tried. */
 export const remoteOrder = (names: string[]) => [...ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !ORDER.includes(n)).toSorted()]
 
-const place = (remotes: Record<string, string>, name: string) => (remotes[name] !== undefined ? remotePath(remotes[name]) : undefined)
-
 export function chooseTarget(input: TargetInput): { target: Target; head: { branch: string; owner?: string } | undefined; notes: string[] } {
+  const read = input.place ?? remotePath
+  const place = (remotes: Record<string, string>, name: string) => (remotes[name] !== undefined ? read(remotes[name]) : undefined)
   const names = remoteOrder(Object.keys(input.remotes)).filter((name) => place(input.remotes, name))
   const first = names[0]
   if (!first) throw new Error(`No git remote of this folder points at a repository (${Object.keys(input.remotes).join(", ") || "it has none"}). Pass the repository's folder as \`directory\`, or add a remote.`)

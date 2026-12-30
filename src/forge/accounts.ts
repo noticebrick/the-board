@@ -5,14 +5,26 @@ import { dirname, join } from "node:path"
 import { replaceFile } from "../proc.js"
 import { ownerOnly, WINDOWS } from "../windows.js"
 import type { Kind } from "./http.js"
+import { family, normalizeInstance, normalizeSshHost } from "./instance.js"
 
 /**
- * The accounts a person has added to the board, one list for the whole machine. An account is a platform (GitHub, GitLab), a
- * host, and a token that works there. A project uses one account per host: the one it was pinned to, else the host's default.
+ * The accounts a person has added to the board, one list for the whole machine. An account is a platform (GitHub, GitLab,
+ * Gitea, Forgejo), a host (see forge/instance.ts), and a token that works there. A project uses one account per host: the one it was pinned to, else the host's default.
  * The token never leaves this file except to the API of its own host, and is never part of anything shown to agents or the model.
  */
 
-export type Account = { id: string; kind: Kind; host: string; login: string; token: string; addedAt: number }
+export type Account = {
+  id: string
+  kind: Kind
+  host: string
+  login: string
+  token: string
+  addedAt: number
+  /** The host is reached over plain http. A person chooses it when adding the account. */
+  http?: boolean
+  /** The host name of its SSH remotes, when it differs from the web address. */
+  sshHost?: string
+}
 
 /** An account as the board shows it. No token. */
 export type PublicAccount = {
@@ -29,6 +41,8 @@ export type PublicAccount = {
   source: "saved" | "env"
   /** The host refused the token. It needs replacing. */
   refused: boolean
+  http?: boolean
+  sshHost?: string
 }
 
 type File = {
@@ -40,7 +54,10 @@ type File = {
   pins: Record<string, Record<string, string>>
 }
 
-export const DEFAULT_HOSTS: Record<Kind, string> = { github: "github.com", gitlab: "gitlab.com" }
+export const DEFAULT_HOSTS: Record<Kind, string> = { github: "github.com", gitlab: "gitlab.com", gitea: "gitea.com", forgejo: "codeberg.org" }
+const KINDS = Object.keys(DEFAULT_HOSTS) as Kind[]
+// A GITEA_TOKEN or FORGEJO_TOKEN usually belongs to a self-hosted instance, so no general name is read for those.
+const GENERAL: Record<Kind, string[]> = { github: ["GITHUB_TOKEN", "GH_TOKEN"], gitlab: ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN"], gitea: [], forgejo: [] }
 
 export const defaultAccountsFile = () => join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "the-board", "accounts.json")
 
@@ -50,7 +67,7 @@ export const hostEnvName = (host: string) => `THE_BOARD_TOKEN_${host.toUpperCase
 /** The variables read for a host. The general ones only for the host they are about: one host's token is never sent to another. */
 export function envNames(host: string, kind: Kind): string[] {
   const names = [hostEnvName(host)]
-  if (host === DEFAULT_HOSTS[kind]) names.push(...(kind === "github" ? ["GITHUB_TOKEN", "GH_TOKEN"] : ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN"]))
+  if (host === DEFAULT_HOSTS[kind]) names.push(...GENERAL[kind])
   return names
 }
 
@@ -64,7 +81,12 @@ const run = (file: string, args: string[]) =>
     ),
   )
 
-export const cliToken: CliToken = (host, kind) => (kind === "github" ? run("gh", ["auth", "token", "--hostname", host]) : run("glab", ["config", "get", "token", "--host", host]))
+export const cliToken: CliToken = async (host, kind) => {
+  if (kind === "github") return run("gh", ["auth", "token", "--hostname", host])
+  if (kind === "gitlab") return run("glab", ["config", "get", "token", "--host", host])
+  // `tea` has no command that only prints a stored token.
+  return undefined
+}
 
 export type AccountStoreOptions = {
   file?: string
@@ -137,16 +159,16 @@ export class AccountStore {
   }
 
   /** The account a project uses on a host, with its token. Nothing when there is none: someone has to add one. */
-  resolve(projectID: string | undefined, host: string, kind: Kind): { id: string; login: string; token: string; source: "saved" | "env" } | undefined {
+  resolve(projectID: string | undefined, host: string, kind: Kind): { id: string; kind: Kind; login: string; token: string; http: boolean; source: "saved" | "env" } | undefined {
     const data = this.read()
-    const onHost = data.accounts.filter((a) => a.host === host && a.kind === kind)
+    const onHost = data.accounts.filter((a) => a.host === host && family(a.kind) === family(kind))
     const usable = (a: Account | undefined) => (a && !this.refused.has(`${a.id}:${a.token}`) ? a : undefined)
     const pinned = projectID ? usable(onHost.find((a) => a.id === data.pins[projectID]?.[host])) : undefined
     // The pin, then the default, then any account on the host that still works: a refused token must not hide a good one.
     const chosen = pinned ?? usable(onHost.find((a) => a.id === data.defaults[host])) ?? onHost.find((a) => usable(a))
-    if (chosen) return { id: chosen.id, login: chosen.login, token: chosen.token, source: "saved" }
+    if (chosen) return { id: chosen.id, kind: chosen.kind, login: chosen.login, token: chosen.token, http: chosen.http === true, source: "saved" }
     const env = this.fromEnv(host, kind)
-    if (env && !this.refused.has(`${env.id}:${env.token}`)) return { id: env.id, login: this.envLogins.get(env.id) ?? "", token: env.token, source: "env" }
+    if (env && !this.refused.has(`${env.id}:${env.token}`)) return { id: env.id, kind, login: this.envLogins.get(env.id) ?? "", token: env.token, http: false, source: "env" }
     return undefined
   }
 
@@ -174,8 +196,10 @@ export class AccountStore {
       pinned: !!projectID && data.pins[projectID]?.[a.host] === a.id,
       source: "saved",
       refused: this.refused.has(`${a.id}:${a.token}`),
+      ...(a.http ? { http: true } : {}),
+      ...(a.sshHost ? { sshHost: a.sshHost } : {}),
     }))
-    for (const kind of ["github", "gitlab"] as Kind[]) {
+    for (const kind of KINDS) {
       const host = DEFAULT_HOSTS[kind]
       const env = this.fromEnv(host, kind)
       if (env && !out.some((a) => a.host === host)) {
@@ -186,25 +210,26 @@ export class AccountStore {
   }
 
   /** Adds an account, or replaces the token of the one that has the same login on the same host. Returns its id. */
-  add(input: { kind: Kind; host: string; login: string; token: string }): string {
+  add(input: { kind: Kind; host: string; login: string; token: string; http?: boolean; sshHost?: string }): string {
     const token = input.token.trim()
     if (!token) throw new Error("The token is empty.")
     if (/\s/.test(token)) throw new Error("A token has no spaces or line breaks: copy only the token.")
-    const host = input.host.trim().toLowerCase()
-    if (!/^[a-z0-9.-]+(:\d+)?$/.test(host)) throw new Error(`"${input.host}" is not a host name.`)
+    const host = normalizeInstance(input.host, input.kind, input.http)
+    const sshHost = input.sshHost === undefined ? undefined : normalizeSshHost(input.sshHost)
     const login = input.login.trim()
     if (!login) throw new Error("The account has no login.")
     const data = this.read()
     const existing = data.accounts.find((a) => a.host === host && a.login.toLowerCase() === login.toLowerCase())
-    let id: string
-    if (existing) {
-      existing.token = token
-      existing.kind = input.kind
-      id = existing.id
-    } else {
-      id = `${input.kind}:${host}:${login}`
-      data.accounts.push({ id, kind: input.kind, host, login, token, addedAt: this.now() })
-    }
+    const account: Account = existing ?? { id: `${input.kind}:${host}:${login}`, kind: input.kind, host, login, token, addedAt: this.now() }
+    if (!existing) data.accounts.push(account)
+    account.token = token
+    account.kind = input.kind
+    if (input.http) account.http = true
+    else delete account.http
+    // Left out, the SSH host that was saved stays.
+    if (sshHost) account.sshHost = sshHost
+    else if (sshHost === "") delete account.sshHost
+    const id = account.id
     if (!data.defaults[host]) data.defaults[host] = id
     this.write(data)
     this.refused = new Set([...this.refused].filter((item) => !item.startsWith(`${id}:`)))
@@ -235,6 +260,26 @@ export class AccountStore {
     data.defaults[account.host] = id
     this.write(data)
     this.changed()
+  }
+
+  /** Names the SSH host of the remotes that belong to this account's instance; "" forgets it. */
+  setSshHost(id: string, sshHost: string) {
+    const data = this.read()
+    const account = data.accounts.find((a) => a.id === id)
+    if (!account) throw new Error("No such account.")
+    const clean = normalizeSshHost(sshHost)
+    // The SSH host belongs to the instance, so every account on it has the same one.
+    for (const other of data.accounts.filter((a) => a.host === account.host)) {
+      if (clean) other.sshHost = clean
+      else delete other.sshHost
+    }
+    this.write(data)
+    this.changed()
+  }
+
+  /** The instances that have an account, with what is needed to recognize a git remote of one. No tokens. */
+  instances(): { kind: Kind; host: string; sshHost?: string; http?: boolean }[] {
+    return this.read().accounts.map(({ kind, host, sshHost, http }) => ({ kind, host, ...(sshHost ? { sshHost } : {}), ...(http ? { http } : {}) }))
   }
 
   /** The project uses this account on its host. `null` goes back to the host's default. */

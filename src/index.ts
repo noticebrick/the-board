@@ -33,7 +33,9 @@ import { splitSnapshot } from "./sync.js"
 import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
-import { gitOrigin, verifyToken } from "./forge.js"
+import { addAccount, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import type { Kind } from "./forge/http.js"
+import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
@@ -123,7 +125,7 @@ export default Plugin.define({
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
         questions: await questions.list(),
         agents: (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark),
-        account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts }),
+        account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts, detect: detectHost }),
         queue: {
           ...queueSnapshot,
           restart: restart.state(),
@@ -263,17 +265,19 @@ export default Plugin.define({
       },
       accounts: async () => ({ accounts: accounts.list(projectID) }),
       addAccount: async (input) => {
-        const { kind, host, token } = input as { kind: "github" | "gitlab"; host: string; token: string }
-        const clean = host.trim().toLowerCase()
         // The host says who the token belongs to, or refuses it: a token that does not work is never saved.
-        const login = await verifyToken(kind, clean, token.trim())
-        return { id: accounts.add({ kind, host: clean, login, token }), login }
+        return addAccount(accounts, input as { kind: Kind; host: string; token: string; http?: boolean; sshHost?: string })
       },
       projectAccounts: async (input) => {
         const { projects } = input as { projects: { id: string; directory: string }[] }
         // Only folders that exist are asked about: git runs in them, and nothing else is read.
         const known = projects.filter((p) => isAbsolute(p.directory) && existsSync(p.directory)).slice(0, 200)
-        return { rows: await accountsForProjects({ accounts, projects: known, originOf, gitlabHosts: options.gitlabHosts }) }
+        return { rows: await accountsForProjects({ accounts, projects: known, originOf, gitlabHosts: options.gitlabHosts, detect: detectHost }) }
+      },
+      setSshHost: async (input) => {
+        const { id, sshHost } = input as { id: string; sshHost: string }
+        accounts.setSshHost(id, sshHost)
+        return {}
       },
       removeAccount: async (input) => {
         accounts.remove((input as { id: string }).id)
@@ -289,11 +293,12 @@ export default Plugin.define({
         return {}
       },
       importable: async (input) => {
-        const { kind, host } = input as { kind: "github" | "gitlab"; host: string }
+        const { kind, host } = input as { kind: Kind; host: string }
         return { available: !!(await accounts.importable(host.trim().toLowerCase(), kind)) }
       },
       importAccount: async (input) => {
-        const { kind, host } = input as { kind: "github" | "gitlab"; host: string }
+        const { kind, host } = input as { kind: Kind; host: string }
+        if (family(kind) === "gitea") throw new Error("Importing a login is for GitHub and GitLab: paste a token.")
         const clean = host.trim().toLowerCase()
         const token = await accounts.importable(clean, kind)
         if (!token) throw new Error(`There is no gh or glab login for ${clean} to import.`)

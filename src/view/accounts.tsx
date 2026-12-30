@@ -4,14 +4,14 @@ import { TextAttributes } from "@opentui/core"
 import { createSignal, For } from "solid-js"
 import type { PublicAccount } from "../forge/accounts.js"
 import type { BoardHost, SelectOption } from "./host.js"
-import { hostOf, PLATFORMS, tokenHelp, usedHere, type Kind } from "./platforms.js"
+import { hostOf, isPlainHttp, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "./platforms.js"
 import type { ProjectAccount } from "./project-accounts.js"
 
 export { tokenHelp, usedHere }
 
 /** The row for an account in the list. Short: it has to fit a phone. The marker in front of the row says which account this project uses. */
 export function describeAccount(account: PublicAccount, hostKnown = false) {
-  return [hostKnown ? "" : account.host, account.default ? "default" : "", account.pinned ? "pinned" : "", account.source === "env" ? "env" : "", account.refused ? "refused" : ""].filter(Boolean).join(" · ")
+  return [hostKnown ? "" : account.host, account.http ? "http" : "", account.default ? "default" : "", account.pinned ? "pinned" : "", account.source === "env" ? "env" : "", account.refused ? "refused" : ""].filter(Boolean).join(" · ")
 }
 
 /**
@@ -130,10 +130,10 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
   const toast = host.toast
 
   /** Checks the token with the host, saves the account, and says whose it is. */
-  const addWith = async (kind: Kind, hostName: string, token: string) => {
+  const addWith = async (kind: Kind, hostName: string, token: string, http: boolean) => {
     toast("Checking", "info")
     try {
-      const added = await api.addAccount({ kind, host: hostName, token })
+      const added = await api.addAccount({ kind, host: hostName, token, ...(http ? { http } : {}) })
       toast(`Signed in as ${added.login}`, "success")
       return true
     } catch (error) {
@@ -143,16 +143,14 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
   }
 
   /** Adds an account, or replaces a token: the platform, the host, then an import or a token. Resolves when it is over. */
-  const addFlow = async (fixed?: { kind: Kind; host: string }) => {
+  const addFlow = async (fixed?: { kind: Kind; host: string; http?: boolean }) => {
     let kind = fixed?.kind
     let hostName = fixed?.host
+    let http = fixed?.http === true
     if (!kind) {
       kind = await host.dialogs.select<Kind>({
         title: "Platform",
-        options: [
-          { title: "GitHub", value: "github" },
-          { title: "GitLab", value: "gitlab" },
-        ],
+        options: (Object.keys(PLATFORMS) as Kind[]).map((value) => ({ title: PLATFORMS[value].name, value })),
       })
       if (!kind) return
     }
@@ -167,9 +165,20 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       if (picked === undefined) return
       hostName = picked
       if (!hostName) {
-        const typed = await askLine("Host name", "Without https://", "code.corp.com")
+        const typed = await askLine("Host name", "Without https://. A port and a sub-path are kept.", "code.corp.com")
         if (!typed) return
-        hostName = hostOf(typed)
+        hostName = hostOf(typed, kind)
+        if (isPlainHttp(typed)) {
+          const go = await host.dialogs.select<"go" | "stop">({
+            title: "Use plain http?",
+            options: [
+              { title: "Stop", value: "stop" },
+              { title: "Use plain http", value: "go", description: "Sends the token unencrypted" },
+            ],
+          })
+          if (go !== "go") return
+          http = true
+        }
       }
     }
     const importable = await api.importable({ kind, host: hostName }).then((r) => r.available, () => false)
@@ -193,7 +202,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       }
       return
     }
-    const help = tokenHelp(kind, hostName)
+    const help = tokenHelp(kind, hostName, http)
     if (host.insecure?.()) {
       const go = await host.dialogs.select<"go" | "stop">({
         title: "Not a private connection",
@@ -207,17 +216,19 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
     if (way === "open") host.navigation.openUrl(help.url)
     const token = await askSecret("Token", [`${PLATFORMS[kind].name} · ${hostName}`, ...help.lines, ...(way === "open" ? [] : [help.url])])
     if (!token) return
-    await addWith(kind, hostName, token)
+    await addWith(kind, hostName, token, http)
   }
 
   const accountMenu = async (account: PublicAccount, here: boolean) => {
-    const choice = await host.dialogs.select<"use" | "default" | "unpin" | "token" | "remove">({
+    const choice = await host.dialogs.select<"use" | "default" | "unpin" | "token" | "ssh" | "forget-ssh" | "remove">({
       title: `${account.login}@${account.host}`,
       options: [
         { title: "Use in project", value: "use", disabled: here && account.pinned },
         { title: "Use default", value: "unpin", disabled: !account.pinned },
         { title: "Make default", value: "default", disabled: account.default || account.source === "env" },
         { title: "Replace token", value: "token", disabled: account.source === "env" },
+        { title: "Set SSH host", value: "ssh", disabled: account.source === "env", description: account.sshHost },
+        ...(account.sshHost ? [{ title: "Forget SSH host", value: "forget-ssh" } as const] : []),
         { title: "Remove account", value: "remove", disabled: account.source === "env" },
       ],
     })
@@ -230,7 +241,11 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
       else if (choice === "remove") {
         await api.removeAccount({ id: account.id })
         toast(`Removed ${account.login}`, "success")
-      } else await addFlow({ kind: account.kind, host: account.host })
+      } else if (choice === "ssh") {
+        const typed = await askLine("SSH host", SSH_HOST_HINT, account.sshHost ?? "ssh.example.com:2222")
+        if (typed) await api.setSshHost({ id: account.id, sshHost: typed })
+      } else if (choice === "forget-ssh") await api.setSshHost({ id: account.id, sshHost: "" })
+      else await addFlow({ kind: account.kind, host: account.host, http: account.http })
     } catch (error) {
       toast(message(error), "error")
     }
@@ -301,7 +316,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
     if (!picked) return
     try {
       if (picked === "+all") return await open()
-      if (picked === "+add") return await addFlow(current.kind ? { kind: current.kind, host: current.host } : undefined)
+      if (picked === "+add") return await addFlow(current.kind ? { kind: current.kind, host: current.host, http: current.choices.some((a) => a.http) } : undefined)
       if (picked === "+default") await api.pinAccount({ id: "", host: current.host })
       else await api.pinAccount({ id: picked })
     } catch (error) {

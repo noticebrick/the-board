@@ -44,14 +44,15 @@ export interface BoardApi {
   /** The accounts the board signs in to git hosts with, as this project sees them. Never a token. */
   accounts(): Promise<{ accounts: AccountRow[] }>
   /** Adds an account: the host checks the token and says whose it is. A token that does not work is refused with the host's reason. */
-  addAccount(input: { kind: "github" | "gitlab"; host: string; token: string }): Promise<{ id: string; login: string }>
+  addAccount(input: { kind: AccountRow["kind"]; host: string; token: string; http?: boolean; sshHost?: string }): Promise<{ id: string; login: string }>
+  setSshHost(input: { id: string; sshHost: string }): Promise<unknown>
   removeAccount(input: { id: string }): Promise<unknown>
   setDefaultAccount(input: { id: string }): Promise<unknown>
   /** This project uses the account on its host. An empty `id` and a `host` go back to the host's default. */
   pinAccount(input: { id: string; host?: string }): Promise<unknown>
   /** Whether an installed gh or glab is signed in to the host, so its login can be imported. */
-  importable(input: { kind: "github" | "gitlab"; host: string }): Promise<{ available: boolean }>
-  importAccount(input: { kind: "github" | "gitlab"; host: string }): Promise<{ id: string; login: string }>
+  importable(input: { kind: AccountRow["kind"]; host: string }): Promise<{ available: boolean }>
+  importAccount(input: { kind: AccountRow["kind"]; host: string }): Promise<{ id: string; login: string }>
   /** For each project, the account it signs in to its git host with, shown at the right of its row in the project switcher. Never a token. */
   projectAccounts(input: { projects: { id: string; directory: string }[] }): Promise<{ rows: ProjectAccountRow[] }>
   /** What agents and tasks used; `data` is left out when `have` is the current version. Left out by a source without usage. */

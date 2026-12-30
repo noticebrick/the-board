@@ -321,6 +321,7 @@ export function createHttpApi(
     accounts: () => call("accounts"),
     projectAccounts: (input) => call("projectAccounts", input),
     addAccount: (input) => call("addAccount", input),
+    setSshHost: (input) => call("setSshHost", input),
     removeAccount: (input) => call("removeAccount", input),
     setDefaultAccount: (input) => call("setDefaultAccount", input),
     pinAccount: (input) => call("pinAccount", input),
