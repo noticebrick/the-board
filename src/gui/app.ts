@@ -2,7 +2,7 @@ import type { ActivityItem } from "../activity.js"
 import type { Question } from "../questions.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
-import { isActive, type AgentInfo } from "../agents.js"
+import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import { createCompose } from "./compose.js"
 import { createExtras } from "./extras.js"
@@ -372,7 +372,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice === "message") {
       const text = await compose({
         title: `Message ${agent.name}`,
-        hint: isActive(agent) ? "It reads the message during its current turn." : "It starts working on the message at once.",
+        hint: agent.busy ? "It reads the message during its current turn." : "It starts working on the message at once.",
         placeholder: "What should it do?",
         label: "Message",
         confirm: "Send",

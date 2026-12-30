@@ -1,4 +1,4 @@
-import { turnEnded, type AgentInfo, type SessionTimes } from "./agents.js"
+import { isActive, turnEnded, type AgentInfo, type SessionTimes } from "./agents.js"
 import type { ActivityLog, Ended, Observed } from "./activity.js"
 import { firstSight, type Stop } from "./dispatches.js"
 import { globalState } from "./json-store.js"
@@ -37,6 +37,10 @@ export function createRecorder(deps: RecorderDeps) {
   let pending: ReturnType<typeof setTimeout> | undefined
   let stopped = false
 
+  /** An agent it started is still at work. */
+  const startedOne = (board: Awaited<ReturnType<RecorderDeps["read"]>>, id: string) =>
+    board.agents.some((other) => board.startedBy[other.sessionID] === id && (isActive(other) || deps.willWake(other.sessionID)))
+
   const observe = async () => {
     let moved = false
     const added = await deps.log.observe(async () => {
@@ -54,7 +58,7 @@ export function createRecorder(deps: RecorderDeps) {
           waiting:
             deps.willWake(id) ||
             board.questions.some((q) => q.sessionID === id && q.status === "pending") ||
-            board.agents.some((other) => board.startedBy[other.sessionID] === id && (other.busy || other.running > 0 || deps.willWake(other.sessionID))),
+            startedOne(board, id),
           runs,
           now,
           quietMs: quietMs(),
@@ -92,7 +96,7 @@ export function createRecorder(deps: RecorderDeps) {
     /** The agent with its warning, when it has one. */
     mark(agent: AgentInfo): AgentInfo {
       const flag = shared.flags[agent.sessionID]
-      if (!flag || (flag.kind === "quiet" && (agent.busy || agent.running > 0))) return agent
+      if (!flag || (flag.kind === "quiet" && isActive(agent))) return agent
       return { ...agent, stuck: { kind: flag.kind, reason: flag.reason, since: flag.since } }
     },
     prEnded(url: string, how: Ended) {
@@ -105,6 +109,7 @@ export function createRecorder(deps: RecorderDeps) {
       if (stop.how === "finished") {
         await new Promise<void>((resolve) => void setTimeout(resolve, deps.settleMs ?? 2000).unref?.())
         if (!turnEnded((await deps.sessionTimes(stop.sessionID)) ?? undefined) || deps.willWake(stop.sessionID)) return
+        if ((await deps.hasHelp(stop.sessionID)) || startedOne(await deps.read(), stop.sessionID)) return
       }
       const text = { finished: "Stopped", failed: "Failed", interrupted: "Was interrupted" }[stop.how]
       await deps.log.record({

@@ -106,12 +106,14 @@ var deletionScope = (all, entries, id) => {
 // src/agents.ts
 var STUCK_MS = 10 * 60000;
 var RECENT_MS = 24 * 60 * 60000;
-var isActive = (agent) => agent.busy || agent.running > 0;
+var isActive = (agent) => agent.busy || agent.running > 0 || !!agent.helpers;
 function lastSeen(agent, now) {
   if (agent.busy)
     return "working now";
   if (agent.running > 0)
     return agent.running === 1 ? "running a command" : `running ${agent.running} commands`;
+  if (agent.helpers)
+    return agent.helpers === 1 ? "1 subagent working" : `${agent.helpers} subagents working`;
   if (agent.lastActive === null)
     return "activity unknown";
   const s = Math.max(0, Math.round((now - agent.lastActive) / 1000));
@@ -2142,7 +2144,7 @@ function setup(ctx, ui) {
     else if (choice === "message") {
       const text = await compose({
         title: `Message ${agent.name}`,
-        hint: isActive(agent) ? "It reads the message during its current turn." : "It starts working on the message at once.",
+        hint: agent.busy ? "It reads the message during its current turn." : "It starts working on the message at once.",
         placeholder: "What should it do?",
         label: "Message",
         confirm: "Send"

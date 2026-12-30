@@ -199,6 +199,16 @@ describe("recorder", () => {
     expect(await hasHelp(unique(), at({ busy: 2, idle: 1 }), () => true)).toBe(false)
   })
 
+  test("an agent that waits for its subagents or an agent it started has not stopped", async () => {
+    const stop = () => ({ id: unique(), sessionID: "s", how: "finished" as const })
+    for (const over of [{ hasHelp: true }, { startedBy: { c: "s" }, agents: () => [info(), info({ sessionID: "c", busy: true })] }]) {
+      const { recorder, log } = setup(over)
+      await recorder.stopped(stop())
+      expect((await log.list()).filter((i) => i.text === "Stopped")).toEqual([])
+      recorder.dispose()
+    }
+  })
+
   test("records an agent that stopped, and not one that will be woken", async () => {
     const { recorder, log } = setup()
     await recorder.stopped({ id: unique(), sessionID: "s", how: "failed", detail: "no model" })
