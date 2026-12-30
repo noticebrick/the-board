@@ -64,6 +64,8 @@ import { createGoalCommands } from "./goal-commands.js"
 import { registerGoalTools } from "./tools/goals.js"
 import type { GoalDecision, GoalKind } from "./goals.js"
 import { sweepCopies } from "./copy-sweep.js"
+import { wishStore } from "./wish-store.js"
+import { WISH_EVERYWHERE, WISH_HERE, wishText } from "./wishes.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 
@@ -207,6 +209,9 @@ export default Plugin.define({
     const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
     const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
+    // The human's standing wishes, and which of them are "this project's" here.
+    const wishes = wishStore()
+    const wishScope = ruleScope
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
@@ -228,6 +233,12 @@ export default Plugin.define({
       hideTemplate: async (input) => {
         const { id, hidden } = input as { id: string; hidden: boolean }
         templates.hide(id, hidden)
+        return {}
+      },
+      wishes: async () => ({ wishes: wishes.list(wishScope) }),
+      saveWish: async (input) => ({ id: wishes.save(wishScope, input as { id?: string; text: string; project: boolean }) }),
+      removeWish: async (input) => {
+        wishes.remove((input as { id: string }).id)
         return {}
       },
       roles: async () => ({ roles: roles.list(), folder: startsIn() }),
@@ -301,7 +312,11 @@ export default Plugin.define({
       },
       answer: async (input) => {
         const { id, answer } = input as { id: string; answer: string }
-        const closed = await questions.close(id, { status: "answered", answer })
+        // The human's yes to a proposed wish adds it. One that no longer fits fails here, and the question stays open.
+        const question = await questions.get(id)
+        const wished = question?.status === "pending" && !!question.wish && (answer === WISH_HERE || answer === WISH_EVERYWHERE)
+        if (wished) wishes.save(wishScope, { text: question.wish!, project: answer === WISH_HERE })
+        const closed = await questions.close(id, { status: "answered", answer, wished })
         notify()
         if (closed) await deliver(closed.question.id)
         return {}
@@ -752,6 +767,16 @@ export default Plugin.define({
             event.system.push({ type: "text", text: AGENTS })
           })
 
+    // The human's standing wishes, for every agent and subagent. Read with every request, so a change reaches running ones.
+    const wishRules = await ctx.session.hook("context", (event) => {
+      try {
+        const text = wishText(wishes.list(wishScope))
+        if (text) event.system.push({ type: "text", text })
+      } catch {
+        // A list that cannot be read is reported on the board's settings page, not by failing every request.
+      }
+    })
+
     // With every request, and not in the first prompt, so that a summary of a long session does not lose it.
     const roleRules = await ctx.session.hook("context", async (event) => {
       const role = await agentRoles.get(event.sessionID)
@@ -799,7 +824,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
+    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope }
     await ctx.tool.transform((editor) => {
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)
@@ -845,6 +870,7 @@ export default Plugin.define({
       for (const guard of rawGuards) void guard.dispose()
       void rules?.dispose()
       void roleRules.dispose()
+      void wishRules.dispose()
       for (const hook of toolTracking) void hook.dispose()
       void naming?.dispose()
       void keepName?.dispose()

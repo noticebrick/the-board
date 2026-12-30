@@ -728,6 +728,59 @@ describe("news while the human waits for a reply", () => {
   })
 })
 
+describe("standing wishes", () => {
+  let before: string | undefined
+  beforeAll(() => {
+    before = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), "board-data-"))
+  })
+  afterAll(() => {
+    if (before === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = before
+    // The store is one for the process and keeps the folder it began with.
+    delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("the-board.wish-store")]
+  })
+
+  test("reach every agent and subagent, and an agent's proposal is added only by the human's yes", async () => {
+    delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("the-board.wish-store")]
+    const w = world()
+    const alma = w.session("alma")
+    const sub = w.session("sub", { parentID: alma, title: "Look around" })
+    const board = await w.boot()
+    expect(await board.request(alma)).not.toContain("standing wishes")
+    await board.rpc("saveWish", { text: "Work in parallel", project: false })
+    for (const session of [alma, sub]) expect(await board.request(session)).toContain("- Work in parallel")
+
+    const propose = async (wish: string, answer: string) => {
+      await board.call("board_ask", alma, { question: "Keep this?", context: "You said it twice.", wish })
+      const question = (await board.rpc("list")).questions.find((q: { wish?: string; status: string }) => q.wish === wish && q.status === "pending")
+      expect(question.options.map((o: { label: string }) => o.label)).toEqual(["Add for this project", "Add for every project", "No"])
+      await board.rpc("answer", { id: question.id, answer })
+    }
+    await propose("Test it yourself", "No")
+    await propose("Ask less", "Add for every project, but shorter")
+    expect((await board.rpc("wishes")).wishes.map((wish: { text: string }) => wish.text)).toEqual(["Work in parallel"])
+    await propose("Keep answers short", "Add for this project")
+    expect((await board.rpc("wishes")).wishes.map((wish: { text: string; project: boolean }) => [wish.text, wish.project])).toEqual([["Work in parallel", false], ["Keep answers short", true]])
+    expect(await board.request(alma)).toContain("- Keep answers short")
+
+    const [first] = (await board.rpc("wishes")).wishes
+    await board.rpc("removeWish", { id: first.id })
+    expect(await board.request(alma)).not.toContain("Work in parallel")
+  })
+
+  test("a proposal the list has no room for stays open", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    await board.call("board_ask", alma, { question: "Keep this?", context: "", wish: "One too many" })
+    const [question] = (await board.rpc("list")).questions
+    for (let i = 0; i < 5; i++) await board.rpc("saveWish", { text: `Wish ${i}`, project: true })
+    await expect(board.rpc("answer", { id: question.id, answer: "Add for this project" })).rejects.toThrow("already 5 wishes")
+    expect((await board.rpc("list")).questions[0].status).toBe("pending")
+  })
+})
+
 describe("comments on an agent's changes", () => {
   const comments = [{ file: "src/a.txt", line: 1, quote: "new", text: "Name it." }]
 

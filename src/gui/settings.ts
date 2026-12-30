@@ -2,6 +2,7 @@ import type { PublicAccount } from "../forge/accounts.js"
 import type { Access, Role } from "../roles.js"
 import type { SettingsInUse } from "../settings.js"
 import type { Template } from "../templates.js"
+import { MAX_PROJECT_WISHES, MAX_WISH_CHARS, MAX_WISHES, type Wish } from "../wishes.js"
 import { hostOf, isPlainHttp, PLAIN_HTTP, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
 import { lacksMethod, type Feed } from "./feed.js"
 import { dots } from "./format.js"
@@ -10,6 +11,7 @@ import { createRuleSettings } from "./rules.js"
 export const SETTINGS = "board"
 const TEMPLATE_DIALOG = "template"
 const ROLE_DIALOG = "role"
+const WISH_DIALOG = "wish"
 const SAME_MODEL = "Same as whoever starts it"
 /** What a role may do to the project, in the order they are offered. */
 export const ACCESS_WORDS: Record<Access, string> = { lead: "Works in the project itself", full: "Edits in its own copy", check: "Runs checks, edits nothing", plan: "Reads and plans" }
@@ -27,7 +29,7 @@ const shorten = (value: string, max = 110) => {
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The Board page in the app's Settings: git accounts, notifications, agent roles, task templates and rules. */
+/** The Board page in the app's Settings: git accounts, notifications, standing wishes, agent roles, task templates and rules. */
 export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: () => Feed | undefined; notify: { Get(): boolean; Set(on: boolean): void }; session: (feed: Feed, sessionID: string, agent: string) => void }) {
   const Dialog = ctx.GetService("Dialog")
   const Menu = ctx.GetService("Menu")
@@ -40,8 +42,13 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   const text = ctx.CreateEditor()
   const roleName = ctx.CreateEditor()
   const instructions = ctx.CreateEditor()
+  const wishText = ctx.CreateEditor()
 
   let accounts: PublicAccount[] | undefined
+  /** Left out by a server whose board has no wishes. */
+  let wishes: Wish[] | undefined
+  let wishesFailed = ""
+  let wishDraft: { id?: string; project: boolean } = { project: false }
   /** Left out by a server whose board has no roles. */
   let roles: Role[] | undefined
   let rolesFailed = ""
@@ -73,7 +80,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   const load = async (feed: Feed) => {
     void rules.load(feed)
     try {
-      const [first, second, third, fourth] = await Promise.all([
+      const [first, second, third, fourth, fifth] = await Promise.all([
         feed.run<{ accounts: PublicAccount[] }>("accounts", {}),
         feed.run<{ templates: Template[] }>("templates", {}),
         feed.run<SettingsInUse>("settings", {}).catch(() => undefined),
@@ -81,8 +88,14 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
           (result) => result.roles,
           (error) => (lacksMethod(error) ? undefined : reason(error)),
         ),
+        feed.run<{ wishes: Wish[] }>("wishes", {}).then(
+          (result) => result.wishes,
+          (error) => (lacksMethod(error) ? undefined : reason(error)),
+        ),
       ])
       if (from !== feed) return
+      wishes = Array.isArray(fifth) ? fifth : undefined
+      wishesFailed = typeof fifth === "string" ? fifth : ""
       accounts = first.accounts
       templates = second.templates
       options = third
@@ -308,6 +321,73 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     },
   })
 
+  // Standing wishes
+
+  const editWish = (wish?: Wish) => {
+    wishDraft = wish ? { id: wish.id, project: wish.project } : { project: false }
+    wishText.SetText(wish?.text ?? "")
+    Dialog.Open(WISH_DIALOG)
+  }
+
+  const saveWish = async () => {
+    const feed = input.feed()
+    const told = wishText.Text().trim()
+    if (!feed || saving || !told || told.length > MAX_WISH_CHARS) return
+    saving = true
+    changed.Fire()
+    const saved = await act(feed, "saveWish", { ...wishDraft, text: told }, "Wish saved", "Could not save the wish")
+    saving = false
+    if (saved) Dialog.Close()
+    changed.Fire()
+  }
+
+  const wishMenu = async (feed: Feed, wish: Wish) => {
+    const choice = await Menu.OpenAsync({
+      anchorKey: `wish:${wish.id}`,
+      align: "end",
+      minWidth: 160,
+      items: [
+        { id: "edit", title: "Edit" },
+        { id: "delete", title: "Delete", icon: "trash", danger: true },
+      ],
+    })
+    if (choice === "edit") editWish(wish)
+    else if (choice === "delete" && (await Dialog.ConfirmAsync({ title: "Delete this wish?", body: wish.text, confirmLabel: "Delete wish", destructive: true })))
+      await act(feed, "removeWish", { id: wish.id }, "Wish deleted", "Could not delete the wish")
+  }
+
+  // A wish is one line: Enter saves it.
+  wishText.KeyPressed.Connect((key) => {
+    if (key === "Enter") void saveWish()
+  })
+
+  ctx.AddDialog({
+    id: WISH_DIALOG,
+    title: "Standing wish",
+    render: (view) => {
+      changed.Version()
+      const length = wishText.Text().trim().length
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.text(wishDraft.id ? "Edit wish" : "Add wish", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
+        ui.field({ key: "wish-text", w: "full", minH: 72, maxH: 160, editor: wishText, multiline: true, placeholder: "Test it yourself", label: "Wish", keys: ["Enter"], onSubmit: view.Handler(() => void saveWish()) }),
+        ui.text(`${length} of ${MAX_WISH_CHARS} characters`, { size: 12, lineHeight: 16, color: length > MAX_WISH_CHARS ? "status-danger" : "text-muted" }),
+        ui.checkbox({
+          key: "wish-project",
+          text: "Only this project",
+          checked: wishDraft.project,
+          onChange: (event) => {
+            wishDraft.project = !!event.checked
+            changed.Fire()
+          },
+        }),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "wish-cancel", text: "Cancel", variant: "ghost", onPress: () => Dialog.Close() }),
+          ui.button({ key: "wish-save", text: "Save", variant: "primary", disabled: !length || length > MAX_WISH_CHARS, loading: saving, onPress: () => void saveWish() }),
+        ]),
+      ])
+    },
+  })
+
   // Templates
 
   const edit = (template?: Template) => {
@@ -369,11 +449,12 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
   ctx.AddSettingsPage({
     id: SETTINGS,
     title: "Board",
-    description: "Git accounts, notifications, agents, roles, task templates and rules",
+    description: "Git accounts, notifications, standing wishes, agents, roles, task templates and rules",
     icon: "checklist",
     entries: [
       { id: "accounts", title: "Board accounts", description: "Sign in to git hosts", keywords: "github gitlab gitea forgejo codeberg token login git" },
       { id: "notifications", title: "Board notifications", description: "Tell me about new questions", keywords: "alert question" },
+      { id: "wishes", title: "Standing wishes", description: "What every agent is told you want", keywords: "preferences instructions always parallel test" },
       { id: "capacity", title: "Commands at once", description: "How many queued commands run together", keywords: "queue capacity parallel" },
       { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
@@ -388,8 +469,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       const now = System.Now()
       if (feed && (feed !== from || now - drawnAt > AWAY_MS)) {
         if (feed !== from) {
-          accounts = templates = options = roles = undefined
-          rolesFailed = ""
+          accounts = templates = options = roles = wishes = undefined
+          rolesFailed = wishesFailed = ""
           rules.reset()
         }
         from = feed
@@ -434,6 +515,20 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
             } }),
           ),
         ]),
+        wishes || wishesFailed
+          ? ui.settingsList({ key: "wishes", title: "Standing wishes" }, [
+              ...(wishes ?? []).map((wish) =>
+                ui.settingsRow(
+                  { key: `row:${wish.id}`, id: `wish:${wish.id}`, title: wish.text, description: wish.project ? "This project" : "Every project" },
+                  more(`wish:${wish.id}`, `Options for ${shorten(wish.text, 60)}`, () => void wishMenu(feed!, wish)),
+                ),
+              ),
+              ui.settingsRow(
+                { key: "row:wishes", id: "wishes", title: "Add wish", description: wishesFailed || `Every agent is told these. Up to ${MAX_WISHES} for every project and ${MAX_PROJECT_WISHES} for this one.` },
+                ui.button({ key: "add-wish", text: "Add wish", variant: "neutral", disabled: !wishes, onPress: () => editWish() }),
+              ),
+            ])
+          : null,
         options
           ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
               ui.settingsRow(

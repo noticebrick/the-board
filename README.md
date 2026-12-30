@@ -57,6 +57,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   reports. What cannot wait arrives at once: a failed command or CI run, your answer to a question, a subagent's message and the
   results of commands the turn started. An interrupt ends the wait; if it left your message unsent to the model, the wait ends
   after a minute.
+- **Standing wishes.** Short lines such as "Test it yourself" that you write once and every agent is told, for every
+  project or for one. See [Standing wishes](#standing-wishes).
 - **Agent names.** Every root session gets a unique name (Alma, Arlo, Cleo, ...), freed when the session is deleted,
   so you can tell agents apart on the board.
 - **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to
@@ -137,6 +139,19 @@ started it. Selecting an agent lets you go to its session, send it a message or 
 
 Agents write to each other with `board_agent_send` while they work: main agents by name, a subagent to its main agent as `main`, and subagents of
 the same main agent by title. `board_agent_status` lists the subagents at work.
+
+### Standing wishes
+
+The **Board** page in Settings keeps a list of what you want from every agent, for example "Work in parallel" or "Test it
+yourself". Each wish is one line of up to 200 characters, and counts for every project (up to 10) or for the project you
+add it in (up to 5). Every agent and subagent reads them with each request, as part of its instructions and as your wishes:
+a change reaches running agents with their next request, without a restart.
+
+An agent may propose a wish with `board_ask`. The card shows the wish as it would be added, with **Add for this
+project**, **Add for every project** and **No**; picking one of the first two adds it, and an answer in your own words
+adds nothing. The list is yours: a command or script an agent runs to change it through the board is refused.
+
+Wishes are kept in `~/.local/share/opencode/the-board/wishes.json` (or under `XDG_DATA_HOME`).
 
 ### Roles
 
@@ -298,7 +313,7 @@ A symbol before an agent's name shows its role, here and in the list of sessions
 **Show as** in an agent's menu gives the symbol to an agent you started without a role. It changes how the agent is shown, not what
 it may do.
 
-The **Board** page in Settings adds and edits agent roles, hides the built-in ones, sets how many agents started by
+The **Board** page in Settings keeps your [standing wishes](#standing-wishes), adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
 
 ### Restart when idle
@@ -337,7 +352,7 @@ starts with one line that says what was done. A permission rule that allows or d
 | `board_pr_create`, `board_pr_edit`, `board_pr_close`, `board_pr_view`                     | Open, change, close and read a PR.                                   |
 | `board_pr_comment`, `board_pr_conversations`, `board_pr_reply`                      | Comment, read review threads, answer and resolve them.               |
 | `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
-| `board_ask`                                                       | Ask the human a question with options; the answer arrives as a message. |
+| `board_ask`                                                       | Ask the human a question with options, or propose a [standing wish](#standing-wishes); the answer arrives as a message. |
 | `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
 | `board_agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
 | `board_agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |

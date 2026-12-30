@@ -16,6 +16,9 @@ export type Question = {
   options: Option[]
   /** The human may pick several options, not only one. */
   multiple?: boolean
+  /** A standing wish the agent proposes (see wishes.ts), and whether the answer added it. */
+  wish?: string
+  wished?: boolean
   status: "pending" | "answered" | "dismissed" | "lost"
   answer: string | null
   askedAt: number
@@ -25,7 +28,7 @@ export type Question = {
   thread: Message[]
 }
 
-export type Outcome = { status: "answered"; answer: string } | { status: "dismissed" }
+export type Outcome = { status: "answered"; answer: string; wished?: boolean } | { status: "dismissed" }
 
 const KEEP = 100
 
@@ -33,8 +36,10 @@ const thinkingSet = () => globalState("question-thinking", () => new Set<string>
 
 export function wakeText(question: Question) {
   const asked = `Your board_ask question "${question.question}"`
+  // A yes to a proposed wish adds it only as one of the board's own options, so anything else says that nothing was added.
+  const unadded = question.wish && !question.wished && question.answer !== "No" ? "The board added nothing to the human's standing wishes: only one of its yes options, picked on its own, adds it.\n\n" : ""
   if (question.status === "answered")
-    return forSubagent(`# Question Answered\n\n${asked} was answered by the human.\n\n## Answer\n\n${question.answer}\n\nContinue from here; do not ask again.`, question.subagent?.title)
+    return forSubagent(`# Question Answered\n\n${asked} was answered by the human.\n\n## Answer\n\n${question.answer}\n\n${unadded}Continue from here; do not ask again.`, question.subagent?.title)
   return forSubagent(`# Question Dismissed\n\n${asked} was dismissed by the human without an answer. Decide yourself or ask differently.`, question.subagent?.title)
 }
 
@@ -79,7 +84,7 @@ export class QuestionStore extends JsonStore<Question[]> {
   }
 
   /** Stores a question and returns it at once. The answer reaches the agent as a message (see `index.ts`), not as a result of this call. */
-  async ask(input: Pick<Question, "sessionID" | "agent" | "subagent" | "branch" | "question" | "context" | "options" | "multiple">): Promise<Question> {
+  async ask(input: Pick<Question, "sessionID" | "agent" | "subagent" | "branch" | "question" | "context" | "options" | "multiple" | "wish">): Promise<Question> {
     const question: Question = {
       ...input,
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -110,6 +115,7 @@ export class QuestionStore extends JsonStore<Question[]> {
       if (!question || question.status !== "pending") return undefined
       question.status = outcome.status
       question.answer = outcome.status === "answered" ? outcome.answer : null
+      if (outcome.status === "answered" && outcome.wished) question.wished = true
       question.answeredAt = Date.now()
       question.thinking = false
       question.delivered = false

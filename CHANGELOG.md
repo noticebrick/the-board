@@ -28,6 +28,8 @@ First public release.
 - Your messages come first. While something you asked has no finished reply, good news (a command or watcher that ended well, passing
   CI, other agents' messages and reports) waits for the end of that turn and then arrives together. A failed command, your answer to a
   question, a subagent's message and the results of commands the turn itself started arrive at once.
+- Standing wishes, on the Board page in Settings: short lines such as "Test it yourself" that every agent and subagent reads with
+  each request, for every project or for one. An agent may propose one through `board_ask`; your yes adds it.
 - **View changes** in an agent's menu on the desktop panel shows what it changed, file by file, before there is a pull request.
   Comments on its lines are collected and sent to the agent as one message.
 - A message from the panel to an agent whose copy of the repository has been removed is refused.
