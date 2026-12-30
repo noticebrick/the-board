@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto"
 import { MAX_MESSAGE_CHARS } from "./agent-messages.js"
 import { turnEnded } from "./agents.js"
-import { createGoalBranch, repoTop, uncommitted } from "./goal-branches.js"
-import { MAX_BRIEF_CHARS, MAX_RETRIES, money, planSteps, type PlanStep, type StepMark } from "./goal-engine.js"
+import { changedFiles, createGoalBranch, repoTop, uncommitted } from "./goal-branches.js"
+import { MAX_BRIEF_CHARS, MAX_RETRIES, MAX_STEPS, money, planSteps, settled, type PlanStep, type StepMark } from "./goal-engine.js"
+import { causeOf, INVESTIGATOR, planFor, strays } from "./goal-kinds.js"
 import { changeText, coordinatorPrompt, goalRole, retryText } from "./goal-prompts.js"
 import type { GoalDeps, GoalRunner } from "./goal-runner.js"
 import { viewOf, type Member, type StoredGoal } from "./goal-store.js"
-import type { GoalDecision, GoalStep, GoalView } from "./goals.js"
+import { THEORY_VERDICTS, type GoalDecision, type GoalKind, type GoalStep, type GoalView, type TheoryVerdict } from "./goals.js"
 import type { Question } from "./questions.js"
 import { findRole } from "./roles.js"
 import { startWithRole } from "./tools/agents.js"
@@ -97,7 +98,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
   const startCoordinator = async (id: string, change?: string) => {
     const goal = await goals.get(id)
     const role = roles.list().find((item) => item.id === COORDINATOR_ROLE)!
-    const started = await startWithRole(deps, { directory: goal.directory, role: goalRole(role, "coordinator"), goal: id })
+    const started = await startWithRole(deps, { directory: goal.directory, role: goalRole(role, "coordinator", goal.kind), goal: id })
     const fresh = await goals.update(id, (g) => {
       g.coordinator = started.sessionID
       g.sessions.push(started.sessionID)
@@ -121,7 +122,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       return Promise.all(all.map(async (goal) => viewOf(goal, await runner.used(goal), named)))
     },
 
-    async start(input: { text: string; title?: string; budget?: number; directory: string }) {
+    async start(input: { text: string; title?: string; budget?: number; kind?: GoalKind; directory: string }) {
       const text = words("goal", input.text, MAX_MESSAGE_CHARS)
       checkBudget(input.budget)
       const title = input.title?.trim() || text.split("\n")[0]!.slice(0, 60).trim()
@@ -131,6 +132,7 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         id,
         title,
         text,
+        ...(input.kind ? { kind: input.kind } : {}),
         status: "planning",
         ...(input.budget !== undefined ? { budget: input.budget } : {}),
         steps: [],
@@ -344,30 +346,72 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
     return { ...member, sessionID: main }
   }
 
+  /** Takes new steps in, to be approved. Returns the steps with a task that the plan no longer has. */
+  const replan = (goal: StoredGoal, steps: GoalStep[]) => {
+    const left = goal.steps.filter((step) => step.taskID && !steps.some((other) => other.id === step.id))
+    for (const step of steps) if (!goal.steps.includes(step)) delete goal.marks[step.id]
+    goal.steps = steps
+    goal.version++
+    if (goal.status === "paused") goal.resume = "awaiting_approval"
+    else {
+      goal.status = "awaiting_approval"
+      delete goal.reason
+    }
+    return left
+  }
+
+  const dropTasks = async (steps: GoalStep[]) => {
+    for (const step of steps) await tasks.setStatus(step.taskID!, "cancelled", ["pending", "blocked", "waiting_human"])
+  }
+
   const agent = {
-    async plan(sessionID: string, plan: PlanStep[]) {
+    async plan(sessionID: string, plan: PlanStep[], recipe?: string) {
       const { goal } = await as(sessionID, "coordinator", "Only the coordinator of a goal hands in its plan.")
-      const shape = (steps: GoalStep[]) => JSON.stringify(steps.map((step) => [step.id, step.title, step.brief, step.role, [...step.after].sort(), step.review]).sort())
+      const shape = (steps: GoalStep[]) => JSON.stringify(steps.map((step) => [step.id, step.title, step.brief, step.role, [...step.after].sort(), step.review, [...(step.files ?? [])].sort()]).sort())
       const dropped = await goals.update(goal.id, (g) => {
         requireGoing(g)
-        const steps = planSteps(g.steps, plan, roles.list())
+        const steps = planFor(g, plan, roles.list())
+        const shared = g.kind !== "split" ? undefined : recipe?.trim() ? words("recipe", recipe, MAX_BRIEF_CHARS) : g.recipe
+        if (g.kind === "split" && !shared) throw new Error("A split takes a `recipe`: what every part gets.")
         runner.told(g, sessionID)
-        if (g.status === "running" && shape(steps) === shape(g.steps)) return undefined
-        const left = g.steps.filter((step) => step.taskID && !steps.some((other) => other.id === step.id))
-        for (const step of steps) if (!g.steps.includes(step)) delete g.marks[step.id]
-        g.steps = steps
-        g.version++
-        if (g.status === "paused") g.resume = "awaiting_approval"
-        else {
-          g.status = "awaiting_approval"
-          delete g.reason
-        }
-        return left
+        if (g.status === "running" && shape(steps) === shape(g.steps) && shared === g.recipe) return undefined
+        if (shared) g.recipe = shared
+        return replan(g, steps)
       })
       if (!dropped) return "Nothing changed: the plan is the approved one. End your turn."
-      for (const step of dropped) await tasks.setStatus(step.taskID!, "cancelled", ["pending", "blocked", "waiting_human"])
+      await dropTasks(dropped)
       changed()
       return "The plan is with the human. End your turn: the board starts the steps once it is approved, and tells you when something needs you."
+    },
+
+    async conclude(sessionID: string, input: { theory?: string; conclusion?: string; fix?: PlanStep[] }) {
+      const { goal } = await as(sessionID, "coordinator", "Only the coordinator of a goal names its cause.")
+      if (goal.kind !== "bug") throw new Error("goal_conclude is for a goal that finds a bug.")
+      const found = words("conclusion", input.conclusion, MAX_MESSAGE_CHARS)
+      const fix = input.fix ?? []
+      if (fix.length > MAX_STEPS) throw new Error(`A plan has at most ${MAX_STEPS} steps.`)
+      const dropped = await goals.update(goal.id, (g) => {
+        requireGoing(g)
+        const theories = g.steps.filter((step) => step.theory)
+        if (!g.approved || !theories.every(settled)) throw new Error("The theories are still being checked. The board tells you when to name the cause.")
+        if (g.status === "awaiting_approval") throw new Error("The plan waits for the human.")
+        if (g.steps.some((step) => !step.theory && (step.worker || step.state === "done"))) throw new Error("The fix has started: change it with goal_plan.")
+        const cause = causeOf(theories, input.theory)
+        if (!cause && fix.length) throw new Error("No theory holds, so there is nothing to fix yet.")
+        const steps = fix.length ? planSteps(theories, fix, roles.list()) : theories
+        g.conclusion = { ...(cause ? { theory: cause } : {}), text: found }
+        runner.told(g, sessionID)
+        if (fix.length) return replan(g, steps)
+        const left = g.steps.filter((step) => step.taskID && !step.theory)
+        g.steps = steps
+        if (g.status === "paused") g.resume = "running"
+        else g.status = "running"
+        delete g.reason
+        return left
+      })
+      await dropTasks(dropped)
+      changed()
+      return fix.length ? "The cause and the fix are with the human. End your turn: the board starts the fix once it is approved." : "Recorded. End your turn: the board closes the goal and asks for your reply."
     },
 
     async report(sessionID: string, result: unknown) {
@@ -378,6 +422,13 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       if (mine.branch && mark?.tree) {
         const dirty = await uncommitted(mark.tree)
         if (dirty.length) throw new Error(`Commit your work first. Not committed: ${dirty.slice(0, 10).join(", ")}${dirty.length > 10 ? ` and ${dirty.length - 10} more` : ""}.`)
+      }
+      if (mine.files && mine.branch && mine.directory) {
+        const wrong = strays(mine, member.goal.steps, await changedFiles(mine.directory, member.goal.id))
+        if (wrong.length)
+          throw new Error(
+            `You changed files of other parts: ${wrong.slice(0, 10).join(", ")}${wrong.length > 10 ? ` and ${wrong.length - 10} more` : ""}. Undo your changes to them (compare with \`git diff ${member.goal.branch}...HEAD\`), commit, and say in your report what they need: the last step checks the whole.`,
+          )
       }
       const review = await goals.update(member.goal.id, (g) => {
         requireGoing(g)
@@ -405,8 +456,10 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
 
     async verdict(sessionID: string, verdict: unknown, findings: unknown) {
       const member = await as(sessionID, "reviewer", "Only the reviewer of a step gives its verdict.")
-      if (verdict !== "pass" && verdict !== "changes") throw new Error('The verdict is "pass" or "changes".')
-      const found = verdict === "changes" ? words("list of changes", findings, MAX_MESSAGE_CHARS) : ""
+      const theory = stepOf(member.goal, member.step!).theory
+      if (theory && !THEORY_VERDICTS.includes(verdict as TheoryVerdict)) throw new Error('The verdict of a theory is "holds", "ruled_out" or "unclear".')
+      if (!theory && verdict !== "pass" && verdict !== "changes") throw new Error('The verdict is "pass" or "changes".')
+      const found = theory ? words("findings", findings, MAX_MESSAGE_CHARS) : verdict === "changes" ? words("list of changes", findings, MAX_MESSAGE_CHARS) : ""
       await goals.update(member.goal.id, (g) => {
         requireGoing(g)
         const step = stepOf(g, member.step!)
@@ -418,7 +471,12 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         delete mark.failed
         mark.verdict = true
         step.state = "reviewing"
-        if (verdict === "pass") {
+        // A theory is challenged once: whatever comes of it, the step is done.
+        if (theory) {
+          step.verdict = verdict as TheoryVerdict
+          step.challenge = found
+        }
+        if (theory || verdict === "pass") {
           mark.passed = true
           delete step.reason
         } else {
@@ -449,7 +507,11 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
         changed()
         return `Cancelled step "${step.id}". End your turn.`
       }
-      const role = input.role?.trim() ? findRole(roles.list(), input.role).name : undefined
+      const given = input.role?.trim()
+      if (step.theory && given && given.toLowerCase() !== INVESTIGATOR.name.toLowerCase()) throw new Error("A theory is checked by an Investigator.")
+      const other = given && !step.theory ? findRole(roles.list(), given) : undefined
+      if (step.files && other && other.access !== "full") throw new Error(`Step "${step.id}" is a part, so it takes a role that edits: ${other.name} does not.`)
+      const role = other?.name
       const brief = input.brief?.trim() ? words("brief", input.brief, MAX_BRIEF_CHARS) : undefined
       // A changed brief or role is about the work, so it goes to a worker.
       const who = brief || role ? "worker" : (mark.failed ?? "worker")
@@ -500,16 +562,19 @@ export function createGoalCommands(deps: GoalDeps, runner: GoalRunner) {
       const steps = goal.steps.map((step) => {
         const who = [step.worker && `worker ${name(step.worker)}`, step.reviewer && `reviewer ${name(step.reviewer)}`].filter(Boolean).join(", ")
         return [
-          `- \`${step.id}\` ${step.title} [${step.state}] ${step.role}${step.after.length ? `, after ${step.after.join(", ")}` : ""}${who ? `: ${who}` : ""}${step.rounds ? `, ${step.rounds} rounds` : ""}`,
+          `- \`${step.id}\` ${step.title} [${step.state}${step.verdict ? `, ${step.verdict}` : ""}] ${step.role}${step.files ? `, files ${step.files.join(", ")}` : step.after.length ? `, after ${step.after.join(", ")}` : ""}${who ? `: ${who}` : ""}${step.rounds ? `, ${step.rounds} rounds` : ""}`,
           ...(step.ask ? [`  Waits for the human: ${step.ask}`] : []),
           ...(step.reason ? [`  ${step.reason.slice(0, 300)}`] : []),
-          ...(step.result ? [`  Reported: ${step.result.slice(0, 600)}`] : []),
+          ...(step.result ? [`  Reported: ${step.result.slice(0, step.theory ? 2000 : 600)}`] : []),
+          ...(step.challenge ? [`  Challenged: ${step.challenge.slice(0, 2000)}`] : []),
         ].join("\n")
       })
       return [
         `# ${goal.title} [${goal.status}]`,
         goal.text,
         ...(goal.reason ? [goal.reason] : []),
+        ...(goal.recipe ? [`## Recipe\n\n${goal.recipe}`] : []),
+        ...(goal.conclusion ? [`## Cause\n\n${goal.conclusion.theory ? `Theory \`${goal.conclusion.theory}\`. ` : "No theory survived. "}${goal.conclusion.text}`] : []),
         ...(goal.branch ? [`Branch: \`${goal.branch}\``] : []),
         `Used ${money(spent)}${goal.budget !== undefined ? ` of ${money(goal.budget)}` : ""}${unpriced ? ", and some work on a model without a known price" : ""}.`,
         steps.length ? `## Steps\n\n${steps.join("\n")}` : "No plan yet.",

@@ -1,4 +1,4 @@
-import type { Goal, GoalStep } from "./goals.js"
+import { awaitsCause, type Goal, type GoalStep } from "./goals.js"
 import type { Role } from "./roles.js"
 
 // What moves a goal on. Everything here is pure: the runner (goal-runner.ts) gathers the facts and carries out the actions.
@@ -15,7 +15,7 @@ export const UNHEARD_MS = 2 * 60_000
 /** A stuck flag counts once the agent has had this long to act on what it was told. */
 export const STUCK_GRACE_MS = 10 * 60_000
 
-export type PlanStep = { id: string; title: string; brief: string; role: string; after?: string[]; review?: boolean }
+export type PlanStep = { id: string; title: string; brief: string; role: string; after?: string[]; review?: boolean; files?: string[] }
 
 /** What the board keeps about one agent of a goal. */
 export type AgentMark = {
@@ -93,6 +93,7 @@ export type Action =
   | { type: "fail"; step: string; by: "worker" | "reviewer"; reason: string }
   | { type: "ask"; step: string; why: "rounds" | "attempts"; reason: string; by?: "worker" | "reviewer" }
   | { type: "stall"; reason: string }
+  | { type: "conclude" }
   | { type: "finish" }
 
 export const isStarted = (step: GoalStep) => !!step.worker || step.attempts > 0 || step.state === "working" || step.state === "reviewing" || step.state === "done" || step.state === "failed"
@@ -224,10 +225,13 @@ export function next(goal: EngineGoal, facts: Facts): Action[] {
   const { status } = goal
   if (status === "done" || status === "cancelled") return cleanups(goal, facts)
   const finished = !!goal.approved && goal.steps.length > 0 && goal.steps.every(settled)
-  if (finished && (status === "running" || status === "paused")) return [{ type: "finish" }, ...cleanups(goal, facts)]
+  // A bug hunt ends with the cause its coordinator names, not with its last theory.
+  const undecided = !!goal.approved && awaitsCause(goal)
+  if (finished && !undecided && (status === "running" || status === "paused")) return [{ type: "finish" }, ...cleanups(goal, facts)]
 
   const actions: Action[] = []
   const spentOut = goal.budget !== undefined && facts.spent >= goal.budget
+  if (undecided && status === "running" && !spentOut) actions.push({ type: "conclude" })
   if (spentOut && status !== "paused") actions.push({ type: "pause", reason: `The spending limit of ${money(goal.budget!)} is reached: ${money(facts.spent)} used.` })
   const halted = status === "paused" || spentOut
   if (status === "awaiting_approval" && !spentOut && goal.askedPlan !== goal.version) actions.push({ type: "askPlan" })
@@ -238,7 +242,7 @@ export function next(goal: EngineGoal, facts: Facts): Action[] {
   if (status === "planning" && coordinatorTrouble) {
     if (coordinatorTrouble === "cut") actions.push({ type: "nudge", to: goal.coordinator!, counted: false })
     else if (coordinatorTrouble !== "gone" && !coordinatorMark?.nudged) actions.push({ type: "nudge", to: goal.coordinator!, counted: true })
-    else actions.push({ type: "stall", reason: coordinatorTrouble === "gone" ? "The coordinator's session is gone. Ask for changes to start a new one, or cancel the goal." : "The coordinator stopped without a plan. Ask for changes to say what to do, or cancel the goal." })
+    else actions.push({ type: "stall", reason: coordinatorTrouble === "gone" ? "The coordinator's session is gone. Ask for changes to start a new one, or cancel the goal." : `The coordinator stopped without ${undecided ? "naming the cause" : "a plan"}. Ask for changes to say what to do, or cancel the goal.` })
   }
 
   // Steps that have started go on while a change of the plan waits for approval. New ones wait.

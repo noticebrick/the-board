@@ -5,6 +5,14 @@ export type GoalStatus = (typeof GOAL_STATUSES)[number]
 export const STEP_STATES = ["waiting", "ready", "working", "reviewing", "done", "failed", "blocked", "cancelled"] as const
 export type StepState = (typeof STEP_STATES)[number]
 
+/** Special kinds of goals, on the same engine. `bug`: rival theories of its cause. `split`: one large change in parts that share no file. */
+export const GOAL_KINDS = ["bug", "split"] as const
+export type GoalKind = (typeof GOAL_KINDS)[number]
+
+/** What the challenge of a theory came to. */
+export const THEORY_VERDICTS = ["holds", "ruled_out", "unclear"] as const
+export type TheoryVerdict = (typeof THEORY_VERDICTS)[number]
+
 export type GoalNote = { id: string; at: number; /** The agent that wrote it. */ agent?: string; text: string }
 
 export type GoalStep = {
@@ -36,6 +44,13 @@ export type GoalStep = {
   reason?: string
   /** What the human has to decide, set only while the step waits for decideStep. */
   ask?: string
+  /** It investigates a theory of a bug's cause, and its review is the challenge. */
+  theory?: boolean
+  verdict?: TheoryVerdict
+  /** What the challenger found. */
+  challenge?: string
+  /** The files of a part of a split, from the project's folder. */
+  files?: string[]
 }
 
 export type Goal = {
@@ -43,6 +58,12 @@ export type Goal = {
   title: string
   /** What the human asked for. */
   text: string
+  /** Without one, a plan of any steps. */
+  kind?: GoalKind
+  /** What every part of a split gets. */
+  recipe?: string
+  /** The cause a bug hunt came to. Without `theory`, none survived. */
+  conclusion?: { theory?: string; text: string }
   status: GoalStatus
   /** The session that leads it. */
   coordinator?: string
@@ -72,7 +93,7 @@ export type GoalView = Goal & {
 /**
  * What a person does to a goal, as RPC methods. Agents have no tool for these.
  * goals {} -> { goals: GoalView[] }
- * startGoal { text, title?, budget? } -> { id, name }          starts a Coordinator
+ * startGoal { text, title?, budget?, kind? } -> { id, name }   starts a Coordinator
  * approveGoal { id } -> {}                                      the plan, or the changed plan
  * changeGoal { id, text } -> {}                                 sends the plan back with what to change
  * pauseGoal { id, paused } -> {}
@@ -81,3 +102,7 @@ export type GoalView = Goal & {
  * decideStep { id, step, decision: "accept" | "again" | "stop" } -> {}   after three failed reviews or two failed attempts
  */
 export type GoalDecision = "accept" | "again" | "stop"
+
+/** A bug hunt whose theories are all checked and whose cause is not named yet. */
+export const awaitsCause = (goal: Pick<Goal, "kind" | "conclusion" | "steps">) =>
+  goal.kind === "bug" && !goal.conclusion && goal.steps.length > 0 && goal.steps.every((step) => step.state === "done" || step.state === "cancelled")

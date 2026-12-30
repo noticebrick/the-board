@@ -3,7 +3,8 @@ import { inheritModel } from "./agent-messages.js"
 import type { Stop } from "./dispatches.js"
 import { mergeStep, removeStepWorktree, removeThrowaway, repoTop, reviewRange, stepBranch, stepWorktree, throwaway, type Tree } from "./goal-branches.js"
 import { next, removable, type Action, type AgentFact, type Facts } from "./goal-engine.js"
-import { conflictMessage, conflictText, doneText, failedText, feedbackText, goalRole, limitQuestion, nudgeText, orphanText, reviewAgainText, reviewerPrompt, workerPrompt, type GoalPart } from "./goal-prompts.js"
+import { CHALLENGER, INVESTIGATOR } from "./goal-kinds.js"
+import { concludeText, conflictMessage, conflictText, doneText, failedText, feedbackText, goalRole, limitQuestion, nudgeText, orphanText, planSummary, reviewAgainText, reviewerPrompt, workerPrompt, type GoalPart } from "./goal-prompts.js"
 import type { GoalStore, StoredGoal } from "./goal-store.js"
 import type { GoalStep, StepState } from "./goals.js"
 import { globalState } from "./json-store.js"
@@ -108,7 +109,10 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     return step
   }
 
-  const reviewerRole = () => roles.list().find((role) => role.id === "builtin:reviewer")!
+  const builtin = (name: "worker" | "reviewer") => roles.list().find((role) => role.id === `builtin:${name}`)!
+  // A theory is investigated and challenged by the roles of a bug hunt, on the models of the Worker and the Reviewer.
+  const workerRole = (step: GoalStep) => (step.theory ? { ...INVESTIGATOR, model: builtin("worker").model } : findRole(roles.list(), step.role))
+  const reviewerRole = (step: GoalStep) => (step.theory ? { ...CHALLENGER, model: builtin("reviewer").model } : builtin("reviewer"))
 
   /**
    * Starts an agent for a step, when there is room: counting, starting, recording and the first prompt are one step for
@@ -137,7 +141,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
   const coordinatorModel = async (goal: StoredGoal) => inheritModel(goal.coordinator ? (await sessionInfo(goal.coordinator))?.model : undefined)
 
   const startWorker = async (goal: StoredGoal, step: GoalStep) => {
-    const role = findRole(roles.list(), step.role)
+    const role = workerRole(step)
     const repo = await repoTop(goal.directory)
     const mark = goal.marks[step.id]
     const again = step.worker || step.attempts > 0 ? (step.reason ?? "It did not finish.") : undefined
@@ -217,7 +221,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
       async () => {
         const copy = await makeCopy()
         const directory = copy?.inside ?? step.directory ?? goal.directory
-        return { directory, role: goalRole(reviewerRole(), "reviewer"), model: await coordinatorModel(goal), ...(copy ? { copy: { directory: copy.directory, base: copy.base } } : {}) }
+        return { directory, role: goalRole(reviewerRole(step), "reviewer"), model: await coordinatorModel(goal), ...(copy ? { copy: { directory: copy.directory, base: copy.base } } : {}) }
       },
       record,
       (g) => reviewerPrompt(g, stepOf(g, step.id), range),
@@ -229,8 +233,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     const goal = await goals.get(id)
     switch (action.type) {
       case "askPlan": {
-        const list = goal.steps.map((step) => step.title).join("; ")
-        const question = await ask(goal, `Approve the plan of "${short(goal.title, 40)}"?`, short(`${goal.steps.length} steps: ${list}. Approve it, or write what to change.`, 400), [
+        const question = await ask(goal, `Approve the plan of "${short(goal.title, 40)}"?`, short(`${planSummary(goal)} Approve it, or write what to change.`, 400), [
           { label: "Approve", recommended: true },
           { label: "Cancel the goal" },
         ])
@@ -366,6 +369,18 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
       case "stall":
         await goals.update(id, (g) => void (g.reason = action.reason))
         return true
+      case "conclude": {
+        // The coordinator is planning again, so it is reminded and stalls as for a plan.
+        const fresh = await goals.update(id, (g) => {
+          if (g.status !== "running" || g.conclusion) return undefined
+          g.status = "planning"
+          delete g.reason
+          if (g.coordinator) told(g, g.coordinator)
+          return g
+        })
+        if (fresh?.coordinator) send(fresh, fresh.coordinator, concludeText(fresh))
+        return !!fresh
+      }
       case "finish": {
         const fresh = await goals.update(id, (g) => {
           if (g.status !== "running" && g.status !== "paused") return undefined

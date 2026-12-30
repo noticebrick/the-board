@@ -35,12 +35,15 @@ const claimer = () => globalState("goal-claimer", () => randomUUID())
 const over = (goal: StoredGoal) => goal.status === "done" || goal.status === "cancelled"
 
 export function viewOf(goal: StoredGoal, used: { spent: number; unpriced: boolean }, names: Record<string, string>): GoalView {
-  const { id, title, text, status, coordinator, taskID, branch, budget, steps, notes, reason, createdAt, updatedAt } = goal
+  const { id, title, text, kind, recipe, conclusion, status, coordinator, taskID, branch, budget, steps, notes, reason, createdAt, updatedAt } = goal
   const sessions = [coordinator, ...steps.flatMap((step) => [step.worker, step.reviewer]), ...notes.map((note) => note.agent)]
   return {
     id,
     title,
     text,
+    ...(kind ? { kind } : {}),
+    ...(recipe ? { recipe } : {}),
+    ...(conclusion ? { conclusion } : {}),
     status,
     ...(coordinator ? { coordinator } : {}),
     ...(taskID ? { taskID } : {}),

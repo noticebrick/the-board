@@ -7,6 +7,9 @@ First public release.
 - Goals. Give the board a larger piece of work and a Coordinator splits it into steps. Once you approve the plan, the board starts an agent
   for each step, has the work reviewed and merges it into a branch of the goal, which is yours to merge. It asks you when a step keeps
   failing, and pauses the goal at its spending limit.
+- Two more kinds of goals. **Find a bug** has two to four rival theories of the cause investigated side by side and each one challenged
+  by another agent, then names the cause that survived, or says that none did. **One big change** splits a change into up to 30 parts
+  that share no file, with one recipe for all of them, and ends with a check of the whole.
 - The desktop and web panel lists the agents of every project on the server: **All projects** on the Agents tab, with the
   ones that need you first. A press opens the agent's session, and its question or goal in that project's board.
 - Agent roles. `agent_dispatch` and the start of an agent take a role: Coordinator, Worker, Reviewer or one of your own, each with

@@ -584,6 +584,163 @@ describe("a goal", () => {
     await until(async () => (await open()).length === 0, "the step question to close")
   }, 30_000)
 
+  const theory = (id: string) => ({ id, title: `The ${id}`, brief: `Is it the ${id}?`, role: "Investigator" })
+
+  /** A bug hunt whose theories are approved. */
+  async function hunting(w: World, board: Board, ids: string[]) {
+    const { id } = await board.rpc("startGoal", { text: "The list is empty after a reload", kind: "bug" })
+    const coordinator = (await board.goal(id)).coordinator!
+    await w.told(coordinator, "Hand in the plan with goal_plan")
+    await board.call("goal_plan", coordinator, { steps: ids.map(theory) })
+    w.end(coordinator)
+    await board.rpc("approveGoal", { id })
+    return { id, coordinator }
+  }
+
+  async function investigate(w: World, board: Board, goal: string, id: string) {
+    const { worker } = await when(board, goal, id, (s) => s.state === "working" && s.worker)
+    await w.told(worker!, "Call goal_report with evidence for")
+    await board.call("goal_report", worker!, { result: `Evidence about the ${id}` })
+    w.end(worker!)
+    return worker!
+  }
+
+  async function challenge(w: World, board: Board, goal: string, id: string, verdict: "holds" | "ruled_out" | "unclear") {
+    const { reviewer } = await when(board, goal, id, (s) => s.state === "reviewing" && s.reviewer)
+    await w.told(reviewer!, "Challenge step")
+    await board.call("goal_verdict", reviewer!, { verdict, findings: `Tried the ${id}` })
+    w.end(reviewer!)
+    return reviewer!
+  }
+
+  test("finds a bug: theories side by side, each challenged, a cause named and its fix approved", async () => {
+    const w = world()
+    const board = await w.boot()
+    const { id, coordinator } = await hunting(w, board, ["cache", "clock", "race"])
+    const running = await Promise.all(["cache", "clock", "race"].map((theory) => when(board, id, theory, (s) => s.state === "working" && s.worker)))
+    for (const item of running) {
+      expect([item.theory, item.branch]).toEqual([true, undefined])
+      expect(w.permissions.get(item.worker!)).toContainEqual({ action: "edit", resource: "*", effect: "deny" })
+      // A copy of its own, which is on no branch and is thrown away.
+      expect(git(item.directory!, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD")
+    }
+    const scratched = running[0]!.directory!
+    writeFileSync(join(scratched, "probe.txt"), "a probe\n")
+
+    const investigator = await investigate(w, board, id, "cache")
+    await expect(board.call("goal_verdict", investigator, { verdict: "holds", findings: "Mine" })).rejects.toThrow("Only the reviewer")
+    const { reviewer } = await when(board, id, "cache", (s) => s.state === "reviewing" && s.reviewer)
+    expect(reviewer).not.toBe(investigator)
+    expect(await w.told(reviewer!, "Challenge step")).toContain("Evidence about the cache")
+    await expect(board.call("goal_verdict", reviewer!, { verdict: "pass" })).rejects.toThrow('"holds", "ruled_out" or "unclear"')
+    await expect(board.call("goal_verdict", reviewer!, { verdict: "holds" })).rejects.toThrow("The findings is empty")
+    await expect(board.call("goal_conclude", coordinator, { theory: "cache", conclusion: "Early" })).rejects.toThrow("still being checked")
+    await board.call("goal_verdict", reviewer!, { verdict: "holds", findings: "Tried the cache" })
+    w.end(reviewer!)
+    await when(board, id, "cache", (s) => s.state === "done" && !s.directory)
+    expect(existsSync(scratched)).toBe(false)
+
+    await investigate(w, board, id, "clock")
+    await challenge(w, board, id, "clock", "ruled_out")
+    await investigate(w, board, id, "race")
+    await challenge(w, board, id, "race", "unclear")
+
+    const asked = await w.told(coordinator, "are checked")
+    for (const part of ["The cache: holds", "The clock: ruled out", "The race: unclear", "Tried the clock", "goal_conclude"]) expect(asked).toContain(part)
+    // It is reminded when it ends its turn without naming the cause.
+    w.end(coordinator)
+    await w.told(coordinator, "waits for the cause")
+    expect((await board.goal(id)).status).toBe("planning")
+
+    const fix = [{ id: "fix", title: "Fix the cache", brief: "Write fix.txt", role: "Worker" }]
+    await expect(board.call("goal_conclude", coordinator, { theory: "clock", conclusion: "No", fix })).rejects.toThrow("one that holds: cache")
+    await board.call("goal_conclude", coordinator, { theory: "cache", conclusion: "The cache is never cleared.", fix })
+    w.end(coordinator)
+    await until(async () => (await board.board()).questions.some((q) => q.status === "pending" && q.question.startsWith("Approve the plan")), "the question about the fix")
+    let goal = await board.goal(id)
+    expect([goal.status, goal.conclusion, step(goal, "fix").state]).toEqual(["awaiting_approval", { theory: "cache", text: "The cache is never cleared." }, "waiting"])
+    await sleep(300)
+    expect(step(await board.goal(id), "fix").state).toBe("waiting")
+
+    await board.rpc("approveGoal", { id })
+    const { worker } = await when(board, id, "fix", (s) => s.state === "working" && s.worker)
+    expect(await w.told(worker!, "Write fix.txt")).toContain("The cache is never cleared.")
+    await work(w, board, id, "fix")
+    await review(w, board, id, "fix", "pass")
+    await until(async () => (await board.goal(id)).status === "done", "the end")
+    expect(await w.told(coordinator, "is done")).toContain("The cache is never cleared.")
+    expect(git(w.root, "ls-tree", "--name-only", `goal/${id}`).split("\n")).toEqual(["fix.txt", "readme.txt"])
+    goal = await board.goal(id)
+    expect(misfits(TheBoard.methods.goals.output, { goals: [goal] }, "out")).toEqual([])
+    await until(async () => (await board.board()).tasks.every((t) => t.status === "completed"), "the tasks")
+    await until(() => git(w.root, "worktree", "list").split("\n").length === 1, () => git(w.root, "worktree", "list"))
+  }, 60_000)
+
+  test("finds a bug: says that no theory survived, and fixes nothing", async () => {
+    const w = world()
+    const board = await w.boot()
+    const { id, coordinator } = await hunting(w, board, ["cache", "clock"])
+    for (const theory of ["cache", "clock"]) {
+      await investigate(w, board, id, theory)
+      await challenge(w, board, id, theory, "ruled_out")
+    }
+    expect(await w.told(coordinator, "are checked")).toContain("No theory holds")
+    await expect(board.call("goal_conclude", coordinator, { theory: "clock", conclusion: "The clock, surely" })).rejects.toThrow("No theory holds")
+    await expect(board.call("goal_conclude", coordinator, { conclusion: "Neither", fix: [{ id: "fix", title: "Fix", brief: "Fix", role: "Worker" }] })).rejects.toThrow("nothing to fix yet")
+    await board.call("goal_conclude", coordinator, { conclusion: "Neither the cache nor the clock." })
+    w.end(coordinator)
+    await until(async () => (await board.goal(id)).status === "done", "the end")
+    expect((await board.goal(id)).conclusion).toEqual({ text: "Neither the cache nor the clock." })
+    expect(await w.told(coordinator, "is done")).toContain("No theory survived.")
+  }, 30_000)
+
+  test("makes one big change: parts that share no file, side by side, then a check of the whole", async () => {
+    const w = world()
+    const board = await w.boot()
+    const { id } = await board.rpc("startGoal", { text: "Rename every greeting", kind: "split" })
+    const coordinator = (await board.goal(id)).coordinator!
+    await w.told(coordinator, "Hand in the plan with goal_plan")
+    const part = (name: string, ...files: string[]) => ({ ...plan(name), files })
+    const all = { id: "check", title: "Check it all", brief: "Write check.txt", role: "Worker" }
+    await expect(board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", ".\\A.txt"), all], recipe: "Say hello" })).rejects.toThrow('"a" and "b" both name A.txt')
+    await expect(board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), all] })).rejects.toThrow("takes a `recipe`")
+    await board.call("goal_plan", coordinator, { steps: [part("a", "a.txt"), part("b", "b.txt"), all], recipe: "Say hello, not hi." })
+    w.end(coordinator)
+    await until(async () => (await board.board()).questions.some((q) => q.status === "pending"), "the plan question")
+    let goal = await board.goal(id)
+    expect([goal.recipe, step(goal, "check").after]).toEqual(["Say hello, not hi.", ["a", "b"]])
+
+    await board.rpc("approveGoal", { id })
+    const a = await when(board, id, "a", (s) => s.state === "working" && s.worker)
+    const b = await when(board, id, "b", (s) => s.state === "working" && s.worker)
+    expect(step(await board.goal(id), "check").state).toBe("waiting")
+    const told = await w.told(a.worker!, "Say hello, not hi.")
+    for (const words of ["Write a.txt", "- a.txt", "Change only the files of your part"]) expect(told).toContain(words)
+
+    // A file of the other part is refused until it is as it was.
+    await w.told(b.worker!, "Write b.txt")
+    commit(b.directory!, "a.txt", "from b\n")
+    commit(b.directory!, "b.txt", "b\n")
+    await expect(board.call("goal_report", b.worker!, { result: "Wrote both" })).rejects.toThrow('files of other parts: a.txt (part "a")')
+    git(b.directory!, "rm", "-q", "a.txt")
+    git(b.directory!, "commit", "-q", "-m", "leave a.txt")
+    await board.call("goal_report", b.worker!, { result: "Wrote b.txt" })
+    w.end(b.worker!)
+    await work(w, board, id, "a")
+    await review(w, board, id, "a", "pass")
+    await review(w, board, id, "b", "pass")
+
+    const last = await when(board, id, "check", (s) => s.state === "working" && s.worker)
+    expect(existsSync(join(last.directory!, "a.txt")) && existsSync(join(last.directory!, "b.txt"))).toBe(true)
+    expect(await w.told(last.worker!, "Write check.txt")).toContain("Say hello, not hi.")
+    await work(w, board, id, "check")
+    await review(w, board, id, "check", "pass")
+    await until(async () => (await board.goal(id)).status === "done", "the end")
+    goal = await board.goal(id)
+    expect(misfits(TheBoard.methods.goals.output, { goals: [goal] }, "out")).toEqual([])
+    expect(git(w.root, "ls-tree", "--name-only", `goal/${id}`).split("\n")).toEqual(["a.txt", "b.txt", "check.txt", "readme.txt"])
+  }, 60_000)
+
   test("runs one step after another in a folder without a repository", async () => {
     const w = world({ repository: false })
     const board = await w.boot()

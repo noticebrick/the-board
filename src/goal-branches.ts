@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
-import { copiesDir, git, headOf, type Copy } from "./copies.js"
+import { copiesDir, git, gitOutput, headOf, type Copy } from "./copies.js"
 
 // git cannot hold both `goal/x` and `goal/x/y`, so the steps of a goal have branches beside its own.
 export const goalBranch = (goal: string) => `goal/${goal}`
@@ -98,6 +98,10 @@ export const reviewRange = async (directory: string, goal: string, step: string)
   base: await git(directory, "merge-base", goalBranch(goal), stepBranch(goal, step)),
   head: await commitOf(directory, stepBranch(goal, step)),
 })
+
+/** The files changed in `folder` since its branch left the goal's, named from that folder. */
+export const changedFiles = async (folder: string, goal: string) =>
+  (await gitOutput(folder, ["diff", "--name-only", "--no-renames", "--relative", "-z", `${goalBranch(goal)}...HEAD`])).split("\0").filter(Boolean)
 
 /** What is not committed in a worktree, as git lists it. */
 export async function uncommitted(tree: string) {

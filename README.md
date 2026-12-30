@@ -187,6 +187,26 @@ When you decide about a step, you accept its work, give it one more try or stop 
 plan or cancel it. Cancelling interrupts its agents. The board removes worktrees it is done with and keeps those with
 uncommitted changes; the step branches stay. A model without a known price counts as $0 toward the limit.
 
+The start dialog also offers two kinds of goal. Approval, the limit, recovery, notes, pause and cancel work as above.
+
+**Find a bug.** You describe the bug.
+
+1. The Coordinator sets out two to four theories of its cause, and you approve them.
+2. An Investigator checks each theory, all at the same time, in a throwaway copy of the repository, and reports the
+   evidence for and against it, how to reproduce the bug and how sure it is.
+3. A Challenger, another agent, tries to prove each theory wrong: it holds, is ruled out or stays unclear.
+4. The Coordinator names the cause that survived, with its evidence, and may add steps that fix it, which you approve.
+   When no theory holds, the goal ends by saying so.
+
+**One big change.** You describe one large change, such as a migration over many files.
+
+1. The Coordinator writes a recipe that every part gets, and splits the work into up to 30 parts, each with the files it
+   changes. The board refuses a plan in which two parts name the same file.
+2. You approve the recipe and the list of parts.
+3. A Worker does each part in its own worktree and a Reviewer checks it. A part that changed another part's file can
+   hand in its work once that change is undone.
+4. A last step, which waits for every part, checks the whole.
+
 ### Usage
 
 The numbers are the totals OpenCode keeps for each session, so they include compaction and title requests. Reasoning tokens
@@ -248,7 +268,7 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | Tab       | What you can do                                                                                          |
 | --------- | -------------------------------------------------------------------------------------------------------- |
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
-| Goals     | Start a goal, approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. |
+| Goals     | Start a goal of any [kind](#goals), approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. A bug shows its theories with their verdicts, one big change how many parts are done. |
 | Roadmap   | Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it.               |
 | PRs       | Open a PR in the browser or go to its session. The ones that need you are first.                         |
 | Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
@@ -308,7 +328,7 @@ a watcher's message instead of polling. Set `context: false` to leave them out a
 | `agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |
 | `agent_dispatch`                                                  | Start a new agent with a task, with a [role](#roles) if wanted, on the role's model or the dispatcher's own. Its last reply is sent to the dispatcher when it stops. Agents are told not to use it unless asked or their role does. |
 | `agent_status`                                                    | Show what every agent is doing and has open, or one agent with its last reply. |
-| `goal_plan`, `goal_retry`                                         | For the Coordinator of a [goal](#goals): hand in the plan, and try a failed step again. |
+| `goal_plan`, `goal_retry`, `goal_conclude`                        | For the Coordinator of a [goal](#goals): hand in the plan, try a failed step again, and name the cause of a bug. |
 | `goal_report`, `goal_verdict`                                     | For the Worker and the Reviewer of a step: hand in the work or the review.             |
 | `goal_status`, `goal_note`                                        | Show a goal, and save a note for its agents.                                           |
 

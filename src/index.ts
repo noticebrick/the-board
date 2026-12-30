@@ -55,7 +55,7 @@ import { GoalStore } from "./goal-store.js"
 import { createGoalRunner, type GoalDeps } from "./goal-runner.js"
 import { createGoalCommands } from "./goal-commands.js"
 import { registerGoalTools } from "./tools/goals.js"
-import type { GoalDecision } from "./goals.js"
+import type { GoalDecision, GoalKind } from "./goals.js"
 import { sweepCopies } from "./copy-sweep.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
@@ -233,7 +233,7 @@ export default Plugin.define({
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       goals: async () => ({ goals: await goals.views() }),
-      startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number }), directory: ctx.location.directory }),
+      startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: ctx.location.directory }),
       approveGoal: async (input) => {
         await goals.approve((input as { id: string }).id)
         return {}

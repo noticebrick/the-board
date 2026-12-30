@@ -1,5 +1,7 @@
 import { MAX_BRIEF_CHARS, MAX_STEPS, MAX_TITLE_CHARS, type PlanStep } from "../goal-engine.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, type GoalCommands } from "../goal-commands.js"
+import { MAX_PARTS } from "../goal-kinds.js"
+import { THEORY_VERDICTS } from "../goals.js"
 import { text, type Editor, type Services } from "./context.js"
 
 const nothing = { type: "object" as const, properties: {}, additionalProperties: false }
@@ -11,6 +13,21 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
     .map((role) => role.name)
     .join(", ")
 
+  const stepSchema = {
+    type: "object" as const,
+    properties: {
+      id: { type: "string" as const, description: 'Short id, such as "parser".' },
+      title: { type: "string" as const, description: `What the step is, in a few words (at most ${MAX_TITLE_CHARS} characters).` },
+      brief: { type: "string" as const, description: `What its agent must do, written to stand alone (at most ${MAX_BRIEF_CHARS} characters).` },
+      role: { type: "string" as const, description: `Name of the role that does it: ${roleNames}. A theory of a bug hunt takes Investigator.` },
+      after: { type: "array" as const, items: { type: "string" as const }, description: "Ids of the steps that must be done first. Steps without one run at the same time." },
+      review: { type: "boolean" as const, description: "Whether a Reviewer checks it. Default true for a role that edits." },
+      files: { type: "array" as const, items: { type: "string" as const }, description: "In one big change: the files this part changes, from the project's folder. Left out for the last step, which checks the whole." },
+    },
+    required: ["id", "title", "brief", "role"],
+    additionalProperties: false,
+  }
+
   editor.add({
     name: "goal_plan",
     options: { codemode: false },
@@ -21,28 +38,34 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
     input: {
       type: "object",
       properties: {
-        steps: {
-          type: "array",
-          maxItems: MAX_STEPS,
-          items: {
-            type: "object",
-            properties: {
-              id: { type: "string", description: 'Short id, such as "parser".' },
-              title: { type: "string", description: `What the step is, in a few words (at most ${MAX_TITLE_CHARS} characters).` },
-              brief: { type: "string", description: `What its agent must do, written to stand alone (at most ${MAX_BRIEF_CHARS} characters).` },
-              role: { type: "string", description: `Name of the role that does it: ${roleNames}.` },
-              after: { type: "array", items: { type: "string" }, description: "Ids of the steps that must be done first. Steps without one run at the same time." },
-              review: { type: "boolean", description: "Whether a Reviewer checks it. Default true for a role that edits." },
-            },
-            required: ["id", "title", "brief", "role"],
-            additionalProperties: false,
-          },
-        },
+        // One more than the parts of a split, for the check of the whole.
+        steps: { type: "array", maxItems: MAX_PARTS + 1, items: stepSchema },
+        recipe: { type: "string", description: `In one big change: what every part gets (at most ${MAX_BRIEF_CHARS} characters). Left out in a change of the plan, it stays.` },
       },
       required: ["steps"],
       additionalProperties: false,
     },
-    execute: async (input, context) => text(await goals.plan(context.sessionID, (input as { steps: PlanStep[] }).steps)),
+    execute: async (input, context) => {
+      const args = input as { steps: PlanStep[]; recipe?: string }
+      return text(await goals.plan(context.sessionID, args.steps, args.recipe))
+    },
+  })
+
+  editor.add({
+    name: "goal_conclude",
+    options: { codemode: false },
+    description: "For the coordinator of a goal that finds a bug: name the cause once the theories are checked, then end your turn. When none holds, leave `theory` out and say that none survived.",
+    input: {
+      type: "object",
+      properties: {
+        theory: { type: "string", description: "Id of the theory that holds." },
+        conclusion: { type: "string", description: "The cause and the evidence for it, or what was ruled out." },
+        fix: { type: "array", maxItems: MAX_STEPS, items: stepSchema, description: "Steps that fix the bug. The human approves them before they start." },
+      },
+      required: ["conclusion"],
+      additionalProperties: false,
+    },
+    execute: async (input, context) => text(await goals.conclude(context.sessionID, input as Parameters<GoalCommands["conclude"]>[1])),
   })
 
   editor.add({
@@ -92,8 +115,8 @@ export function registerGoalTools(editor: Editor, { roles }: Pick<Services, "rol
     input: {
       type: "object",
       properties: {
-        verdict: { enum: ["pass", "changes"] },
-        findings: { type: "string", description: "With `changes`: each problem, the file and line, what happens and how to see it." },
+        verdict: { enum: ["pass", "changes", ...THEORY_VERDICTS], description: "`pass` or `changes` for a step; `holds`, `ruled_out` or `unclear` for a theory of a bug." },
+        findings: { type: "string", description: "With `changes`: each problem, the file and line, what happens and how to see it. For a theory: what you tried and saw." },
       },
       required: ["verdict"],
       additionalProperties: false,

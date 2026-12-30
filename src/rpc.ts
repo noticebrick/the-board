@@ -7,7 +7,7 @@ import { PARTS } from "./sync.js"
 import { STATE_IDS } from "./states.js"
 import { ACCESS } from "./roles.js"
 import { TASK_STATUS_IDS } from "./tasks.js"
-import { GOAL_STATUSES, STEP_STATES } from "./goals.js"
+import { GOAL_KINDS, GOAL_STATUSES, STEP_STATES, THEORY_VERDICTS } from "./goals.js"
 import { withRefusal } from "./refusal.js"
 
 const none = { type: "object", additionalProperties: false } as const
@@ -530,6 +530,10 @@ const goalStep = {
     result: { type: "string" },
     reason: { type: "string" },
     ask: { type: "string" },
+    theory: { type: "boolean" },
+    verdict: { enum: [...THEORY_VERDICTS] },
+    challenge: { type: "string" },
+    files: { type: "array", items: { type: "string" } },
   },
   required: ["id", "title", "brief", "role", "after", "review", "state", "attempts", "rounds"],
   additionalProperties: false,
@@ -542,6 +546,9 @@ const goal = {
     id: { type: "string" },
     title: { type: "string" },
     text: { type: "string" },
+    kind: { enum: [...GOAL_KINDS] },
+    recipe: { type: "string" },
+    conclusion: { type: "object", properties: { theory: { type: "string" }, text: { type: "string" } }, required: ["text"], additionalProperties: false },
     status: { enum: [...GOAL_STATUSES] },
     coordinator: { type: "string" },
     taskID: { type: "string" },
@@ -730,7 +737,7 @@ export const TheBoard = Rpc.define({
       output: { type: "object", properties: { goals: { type: "array", items: goal } }, required: ["goals"], additionalProperties: false },
     },
     startGoal: {
-      input: { type: "object", properties: { text: { type: "string" }, title: { type: "string" }, budget: { type: "number" } }, required: ["text"], additionalProperties: false },
+      input: { type: "object", properties: { text: { type: "string" }, title: { type: "string" }, budget: { type: "number" }, kind: { enum: [...GOAL_KINDS] } }, required: ["text"], additionalProperties: false },
       output: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"], additionalProperties: false },
     },
     approveGoal: { input: idOnly, output: none },
