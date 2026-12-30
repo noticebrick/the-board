@@ -244,12 +244,13 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         const words = limitQuestion(goal, facts.spent)
         const question = await ask(goal, words.question, words.context, [{ label: `Raise the limit to $${Math.ceil(Math.max(goal.budget! * 2, facts.spent * 1.5))}`, recommended: true }, { label: "Stop the goal" }])
         await goals.update(id, (g) => {
+          // Recorded either way, so that a question the goal has overtaken is closed.
+          g.asks[question] = { what: "limit" }
           if (over(g) || g.status === "paused") return
           g.resume = g.status
           g.status = "paused"
           g.limited = true
           g.reason = action.reason
-          g.asks[question] = { what: "limit" }
         })
         return true
       }
@@ -392,6 +393,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         : [{ label: "Try once more", recommended: true }, { label: "Accept the work" }, { label: "Stop the step" }]
     const question = await ask(goal, `${short(step.title, 50)}: what now?`, short([step.reason, words].filter(Boolean).join(" "), 600), options)
     await goals.update(id, (g) => {
+      g.asks[question] = { what: "step", step: stepID }
       const current = stepOf(g, stepID)
       if (over(g) || current.state === "done" || current.state === "cancelled") return
       current.state = "blocked"
@@ -399,7 +401,6 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
       const mark = (g.marks[stepID] ??= {})
       mark.asked = why
       if (by) mark.failed = by
-      g.asks[question] = { what: "step", step: stepID }
     })
   }
 

@@ -54,9 +54,14 @@ function world({ repository = true, maxAgents = 3 } = {}) {
     commit(root, "readme.txt", "a project\n")
   }
   const data = new Map<string, string>()
+  /** Runs right after a write, to do something between two steps of the board. */
+  const writes: { onSet?: (value: string) => Promise<void> } = {}
   const storage = {
     get: async (key: string) => (data.has(key) ? JSON.parse(data.get(key)!) : undefined),
-    set: async (key: string, value: unknown) => void data.set(key, JSON.stringify(value)),
+    set: async (key: string, value: unknown) => {
+      data.set(key, JSON.stringify(value))
+      await writes.onSet?.(data.get(key)!)
+    },
   }
   const sessions = new Map<string, Session>()
   const prompts: { sessionID: string; text: string }[] = []
@@ -181,7 +186,7 @@ function world({ repository = true, maxAgents = 3 } = {}) {
     return found[times - 1]!
   }
 
-  return { projectID, root, sessions, prompts, permissions, interrupted, emit, end, boot, to, told }
+  return { writes, projectID, root, sessions, prompts, permissions, interrupted, emit, end, boot, to, told }
 }
 
 async function until(ready: () => unknown, what: string | (() => string) = "it", ms = 8_000) {
@@ -546,6 +551,38 @@ describe("a goal", () => {
     await until(async () => (await board.board()).tasks.find((t) => t.id === `goal-${id}-c`)?.status === "cancelled", "the task")
     await expect(board.call("goal_note", coordinator, { note: "Too late" })).rejects.toThrow("cancelled")
   }, 60_000)
+
+  test("leaves no question open when the goal is cancelled while one is being asked", async () => {
+    const w = world()
+    const board = await w.boot()
+    const cancelOn = (id: string, words: string) => {
+      w.writes.onSet = async (value) => {
+        if (!value.includes(words)) return
+        w.writes.onSet = undefined
+        await board.rpc("cancelGoal", { id })
+      }
+    }
+    const open = async () => (await board.board()).questions.filter((q) => q.status === "pending")
+
+    const limit = await approved(w, board, [plan("a")], 10)
+    const { worker } = await when(board, limit.id, "a", (s) => s.state === "working")
+    cancelOn(limit.id, "Spending limit reached")
+    w.sessions.get(worker!)!.cost = 12
+    w.emit("session.usage.updated", { sessionID: worker! })
+    await until(async () => !w.writes.onSet && (await board.goal(limit.id)).status === "cancelled", "the cancel")
+    await until(async () => (await open()).length === 0, "the limit question to close")
+
+    const step = await approved(w, board, [plan("a")])
+    const second = (await when(board, step.id, "a", (s) => s.state === "working")).worker!
+    await w.told(second, "Write a.txt")
+    w.sessions.delete(step.coordinator)
+    cancelOn(step.id, "what now?")
+    w.end(second)
+    await w.told(second, "Go on with")
+    w.end(second)
+    await until(async () => !w.writes.onSet && (await board.goal(step.id)).status === "cancelled", "the cancel")
+    await until(async () => (await open()).length === 0, "the step question to close")
+  }, 30_000)
 
   test("runs one step after another in a folder without a repository", async () => {
     const w = world({ repository: false })
