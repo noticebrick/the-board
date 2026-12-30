@@ -327,7 +327,7 @@ describe.each(WIDTHS)("goals, %s", (_name, width) => {
       ["Find a bug", false],
       ["One big change", false],
     ])
-    for (const kind of ["steps", "bug", "split"]) expect(radio(kind).description.length).toBeGreaterThan(20)
+    for (const does of ["A plan of steps", "Rival theories", "One recipe"]) expect(words(dialog())).toContain(does)
     radio("bug").onChange()
     expect(radio("bug").checked).toBe(true)
     expect(byKey(dialog(), "goal-text")!.props.placeholder).toBe("What goes wrong, and when?")

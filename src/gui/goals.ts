@@ -304,17 +304,20 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ]),
         ui.col(
           { w: "full", gap: 6, role: "group", label: "Kind" },
+          // The description is a text of its own: the one of a radio does not wrap, and a phone cuts it off.
           KINDS.map((item) =>
-            ui.radio({
-              key: `goal-kind:${item.kind ?? "steps"}`,
-              text: item.name,
-              description: item.does,
-              checked: kind === item.kind,
-              onChange: view.Handler(() => {
-                kind = item.kind
-                picked.Fire()
+            ui.col({ key: `goal-kind-row:${item.kind ?? "steps"}`, w: "full" }, [
+              ui.radio({
+                key: `goal-kind:${item.kind ?? "steps"}`,
+                text: item.name,
+                checked: kind === item.kind,
+                onChange: view.Handler(() => {
+                  kind = item.kind
+                  picked.Fire()
+                }),
               }),
-            }),
+              ui.row({ w: "full", pl: 24 }, [ui.text(item.does, { size: 13, lineHeight: 18, color: "text-muted", wrap: true, grow: 1, minW: 0 })]),
+            ]),
           ),
         ),
         ui.field({ key: "goal-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: KINDS.find((item) => item.kind === kind)!.ask, label: "Goal", onSubmit: view.Handler(() => void submit()) }),
