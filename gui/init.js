@@ -1643,7 +1643,12 @@ function drawPanel(ui, view, props, feed, state, act) {
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 44,
       version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
-      rowKey: (index) => index === divider ? "archived" : rows[index > divider && divider >= 0 ? index - 1 : index].key,
+      rowKey: (index) => {
+        if (index === divider)
+          return "archived";
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
+        return row.kind === "task" ? `task:${row.task.id}` : row.key;
+      },
       renderRow: (index) => {
         if (index === divider)
           return listHeading("Archived", archived.length, { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) }, null, ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }));
@@ -1784,7 +1789,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index];
-        return "span" in row ? row.span : row.id;
+        return "span" in row ? row.span : `activity:${row.id}`;
       },
       renderRow: (index) => {
         const row = rows[index];

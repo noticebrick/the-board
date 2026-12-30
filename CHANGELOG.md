@@ -7,7 +7,7 @@ First public release.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.
-- In the panel, the menu of a task or an agent opens where you click, and with a right click too.
+- In the panel, the menu of a task or an agent opens where you click, and with a right click too. On the Roadmap and Activity tabs it did not open at all.
 - An archived session leaves the Agents tab, and an agent whose subagents are at work counts as working.
 - The Board panel works in OpenCode Web too, as in OpenCode Desktop. On Home and in a new session, the Board button and `/board` open the board in a window.
 - Gitea and Forgejo work like GitHub and GitLab: accounts, the PR tools, the watcher and review and merge. Any number of
