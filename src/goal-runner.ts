@@ -28,6 +28,7 @@ export type GoalDeps = Pick<Services, "ctx" | "projectID" | "queue" | "questions
 
 /** Starts of one step that failed this often in a row go to the human. */
 const START_FAILURES = 3
+const STOPPED = "The human stopped its agent."
 
 const notFound = (error: unknown) =>
   /not.?found/i.test(`${(error as { _tag?: string })?._tag ?? ""} ${(error as { name?: string })?.name ?? ""} ${error instanceof Error ? error.message : ""}`)
@@ -113,16 +114,21 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
    * Starts an agent for a step, when there is room: counting, starting, recording and the first prompt are one step for
    * every start of the project (see startsOf).
    */
-  const start = (goal: StoredGoal, prepare: () => Promise<Parameters<typeof startWithRole>[1]>, record: (goal: StoredGoal, sessionID: string) => void, prompt: (goal: StoredGoal) => string) =>
+  const start = (goal: StoredGoal, prepare: () => Promise<Parameters<typeof startWithRole>[1]>, record: (goal: StoredGoal, sessionID: string) => boolean, prompt: (goal: StoredGoal) => string) =>
     startsOf(projectID).run(async () => {
       if (deps.holding() || (await atWork(deps)).length >= maxAgents()) return false
       const { sessionID } = await startWithRole(deps, { ...(await prepare()), goal: goal.id })
       const fresh = await goals.update(goal.id, (g) => {
-        record(g, sessionID)
+        // The human may have cancelled or stopped it while the agent was being made.
+        if (!record(g, sessionID)) return undefined
         g.sessions.push(sessionID)
         told(g, sessionID)
         return g
       })
+      if (!fresh) {
+        await ctx.session.remove({ sessionID } as Parameters<typeof ctx.session.remove>[0]).catch(() => undefined)
+        return false
+      }
       await dispatches.add(sessionID, goal.coordinator ?? "board", await names.all(), { quiet: true })
       send(fresh, sessionID, prompt(fresh))
       return true
@@ -153,6 +159,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
       (g, sessionID) => {
         const current = stepOf(g, step.id)
         const kept = (g.marks[step.id] ??= {})
+        if (over(g) || current.state === "done" || current.state === "cancelled" || current.state === "blocked") return false
         if (current.worker) current.attempts++
         current.worker = sessionID
         current.state = "working"
@@ -166,6 +173,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         delete kept.feedback
         delete kept.passed
         delete kept.review
+        return true
       },
       (g) => workerPrompt(g, stepOf(g, step.id), { commit: !!tree?.branch, ...(again ? { again } : {}), ...(change ? { change } : {}) }),
     )
@@ -188,20 +196,21 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     }
     const record = (g: StoredGoal, sessionID: string) => {
       const current = stepOf(g, step.id)
+      if (over(g) || current.state !== "reviewing") return false
       current.reviewer = sessionID
-      current.state = "reviewing"
       delete g.marks[step.id]?.review
+      return true
     }
     const before = step.reviewer && facts.agents[step.reviewer] && facts.agents[step.reviewer]!.state !== "gone" ? step.reviewer : undefined
     if (before) {
       await makeCopy()
       const fresh = await goals.update(goal.id, (g) => {
-        record(g, before)
+        if (!record(g, before)) return undefined
         told(g, before)
         return g
       })
-      send(fresh, before, reviewAgainText(fresh, stepOf(fresh, step.id), range))
-      return true
+      if (fresh) send(fresh, before, reviewAgainText(fresh, stepOf(fresh, step.id), range))
+      return !!fresh
     }
     return start(
       goal,
@@ -235,6 +244,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         const words = limitQuestion(goal, facts.spent)
         const question = await ask(goal, words.question, words.context, [{ label: `Raise the limit to $${Math.ceil(Math.max(goal.budget! * 2, facts.spent * 1.5))}`, recommended: true }, { label: "Stop the goal" }])
         await goals.update(id, (g) => {
+          if (over(g) || g.status === "paused") return
           g.resume = g.status
           g.status = "paused"
           g.limited = true
@@ -286,6 +296,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
           const current = stepOf(g, step.id)
           const mark = (g.marks[step.id] ??= {})
           delete mark.passed
+          if (current.state !== "working" && current.state !== "reviewing") return
           if (conflicts) {
             mark.conflict = conflictText(g, current, g.branch!, conflicts)
             current.reason = `Does not merge: ${conflicts.join(", ")}`
@@ -336,14 +347,16 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         const last = agent ? await deps.reply(agent).catch(() => undefined) : undefined
         const fresh = await goals.update(id, (g) => {
           const current = stepOf(g, step.id)
+          // It may have been handed in this very moment.
+          if (current.state !== (action.by === "worker" ? "working" : "reviewing") || g.marks[step.id]?.passed) return undefined
           current.state = "failed"
           current.reason = action.reason
           ;(g.marks[step.id] ??= {}).failed = action.by
           told(g, g.coordinator!)
           return g
         })
-        send(fresh, fresh.coordinator!, failedText(fresh, stepOf(fresh, step.id), action.reason, fresh.marks[step.id]?.retries ?? 0, last))
-        return true
+        if (fresh) send(fresh, fresh.coordinator!, failedText(fresh, stepOf(fresh, step.id), action.reason, fresh.marks[step.id]?.retries ?? 0, last))
+        return !!fresh
       }
       case "ask": {
         await askAbout(id, action.step, action.why, action.reason, action.by)
@@ -354,12 +367,14 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         return true
       case "finish": {
         const fresh = await goals.update(id, (g) => {
+          if (g.status !== "running" && g.status !== "paused") return undefined
           g.status = "done"
           delete g.reason
           delete g.resume
           delete g.limited
           return g
         })
+        if (!fresh) return false
         const spent = (await used(fresh)).spent
         if (fresh.coordinator && (fresh.budget === undefined || spent < fresh.budget) && (await times(fresh.coordinator))) send(fresh, fresh.coordinator, doneText(fresh))
         return true
@@ -378,6 +393,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     const question = await ask(goal, `${short(step.title, 50)}: what now?`, short([step.reason, words].filter(Boolean).join(" "), 600), options)
     await goals.update(id, (g) => {
       const current = stepOf(g, stepID)
+      if (over(g) || current.state === "done" || current.state === "cancelled") return
       current.state = "blocked"
       current.ask = words
       const mark = (g.marks[stepID] ??= {})
@@ -511,13 +527,21 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
   const stopped = async (stop: Stop, reason?: string) => {
     const member = await goals.memberOf(stop.sessionID)
     if (!member || member.role === "former") return
-    if (stop.how !== "finished") {
+    if (stop.how === "finished") {
+      // A turn that ran to its end after the human stopped the agent: they took it up again, and so does the board.
+      if (member.goal.agents[stop.sessionID]?.stop?.how === "interrupted")
+        await goals.update(member.goal.id, (g) => {
+          delete g.agents[stop.sessionID]?.stop
+          const step = g.steps.find((item) => item.id === member.step)
+          if (step?.reason === STOPPED) delete step.reason
+        })
+    } else {
       const how = reason === "user" ? "interrupted" : reason === "shutdown" ? "shutdown" : "failed"
       await goals.update(member.goal.id, (g) => {
         const mark = (g.agents[stop.sessionID] ??= { told: 0 })
         mark.stop = { at: Date.now(), how, ...(stop.detail ? { detail: stop.detail } : {}) }
         const step = g.steps.find((item) => item.id === member.step)
-        if (how === "interrupted" && step && (step.state === "working" || step.state === "reviewing")) step.reason = "The human stopped its agent."
+        if (how === "interrupted" && step && (step.state === "working" || step.state === "reviewing")) step.reason = STOPPED
       })
       if (how === "interrupted") deps.notify()
     }

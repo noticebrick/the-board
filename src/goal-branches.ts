@@ -47,13 +47,15 @@ async function worktrees(directory: string) {
   })
 }
 
+/** Forgets one worktree whose folder was deleted by hand. `git worktree prune` would forget the human's missing ones too. */
+const forget = (directory: string, path: string) => git(directory, "worktree", "remove", "--force", path)
+
 async function place(directory: string, name: string) {
   const top = await git(directory, "rev-parse", "--show-toplevel")
   const prefix = await git(directory, "rev-parse", "--show-prefix")
   const path = join(copiesDir(top), name)
   mkdirSync(copiesDir(top), { recursive: true })
-  // Forgets the worktrees whose folder was deleted by hand, so that their place can be used again.
-  await git(directory, "worktree", "prune")
+  if (!existsSync(path) && (await worktrees(directory)).some((tree) => same(tree.path, path))) await forget(directory, path)
   return { path, at: (base: string, branch?: string): Tree => ({ directory: path, ...(branch ? { branch } : {}), base, inside: prefix && existsSync(join(path, prefix)) ? join(path, prefix) : path }) }
 }
 
@@ -134,7 +136,7 @@ export async function mergeStep(directory: string, goal: string, step: string, t
  */
 export async function removeStepWorktree(directory: string, goal: string, step: string, tree: string, { abandoned = false } = {}) {
   if (!existsSync(tree)) {
-    await git(directory, "worktree", "prune")
+    await forget(directory, tree).catch(() => undefined)
     return true
   }
   if (!abandoned && !(await contains(directory, goalBranch(goal), stepBranch(goal, step)))) return false
@@ -147,6 +149,8 @@ export async function removeStepWorktree(directory: string, goal: string, step: 
 }
 
 export async function removeThrowaway(directory: string, tree: string) {
-  await git(directory, "worktree", "remove", "--force", tree).catch(() => rmSync(tree, { recursive: true, force: true }))
-  await git(directory, "worktree", "prune")
+  await forget(directory, tree).catch(async () => {
+    rmSync(tree, { recursive: true, force: true })
+    await forget(directory, tree).catch(() => undefined)
+  })
 }

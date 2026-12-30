@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index.ts"
 import type { GoalStep, GoalView } from "../src/goals.ts"
+import { TheBoard } from "../src/rpc.ts"
 
 // Goals on the real setup, against a stand-in for OpenCode as in plugin.test.ts: a prompt starts a session's turn, the test
 // ends it, and the agents work with real commits in real worktrees.
@@ -41,7 +42,7 @@ afterEach(async () => {
 
 let worlds = 0
 
-function world({ repository = true } = {}) {
+function world({ repository = true, maxAgents = 3 } = {}) {
   const projectID = `goals-${++worlds}-${Date.now()}`
   const root = join(scratch, projectID)
   mkdirSync(root)
@@ -84,7 +85,7 @@ function world({ repository = true } = {}) {
     const mine: typeof listeners = []
     const ctx = {
       location: { directory: root, project: { id: projectID, canonical: root } },
-      options: { web: false, nix: false, logDir, batchMs: 20, goalTickMs: 100, goalSettleMs: 20 },
+      options: { web: false, nix: false, logDir, batchMs: 20, goalTickMs: 100, goalSettleMs: 20, maxAgents },
       storage,
       rpc: {
         register: async (_: unknown, given: typeof handlers) => {
@@ -180,7 +181,7 @@ function world({ repository = true } = {}) {
     return found[times - 1]!
   }
 
-  return { root, sessions, prompts, permissions, interrupted, emit, end, boot, to, told }
+  return { projectID, root, sessions, prompts, permissions, interrupted, emit, end, boot, to, told }
 }
 
 async function until(ready: () => unknown, what: string | (() => string) = "it", ms = 8_000) {
@@ -232,7 +233,87 @@ async function review(w: World, board: Board, goal: string, id: string, verdict:
   return reviewer!
 }
 
+/** Where `value` does not fit the strict schema, as OpenCode would refuse it. */
+function misfits(schema: any, value: any, path: string): string[] {
+  if (schema.enum) return schema.enum.includes(value) ? [] : [`${path}: ${value}`]
+  if (schema.type === "array") return value.flatMap((item: unknown, i: number) => misfits(schema.items, item, `${path}[${i}]`))
+  if (schema.type !== "object") return typeof value === schema.type ? [] : [`${path} is ${typeof value}`]
+  return [
+    ...(schema.required ?? []).filter((key: string) => value[key] === undefined).map((key: string) => `${path}.${key} is missing`),
+    ...Object.entries(value).flatMap(([key, item]) => {
+      const inner = schema.properties?.[key] ?? schema.additionalProperties
+      return inner ? misfits(inner, item, `${path}.${key}`) : [`${path}.${key} is not in the schema`]
+    }),
+  ]
+}
+
 describe("a goal", () => {
+  test("shares the places for started agents with agent_dispatch", async () => {
+    const w = world({ maxAgents: 1 })
+    const board = await w.boot()
+    const { id, coordinator } = await approved(w, board, [plan("a", { review: false }), plan("b", { review: false })])
+    const a = await when(board, id, "a", (s) => s.state === "working")
+    await sleep(400)
+    expect(step(await board.goal(id), "b").state).toBe("ready")
+    await expect(board.call("agent_dispatch", coordinator, { task: "A part" })).rejects.toThrow("you do not start agents")
+    w.sessions.set("other", { id: "other", projectID: w.projectID, location: { directory: w.root }, time: { created: 1, updated: 1 } })
+    await expect(board.call("agent_dispatch", "other", { task: "Something beside the goal" })).rejects.toThrow("allows 1 at once")
+    // Its place is free once a is handed in and its turn is over, and the next step takes it.
+    await work(w, board, id, "a")
+    await when(board, id, "b", (s) => s.state === "working")
+    expect(w.to(coordinator).some((text) => text.includes("Stopped"))).toBe(false)
+    expect(a.worker).toBeDefined()
+  }, 30_000)
+
+  test("takes what the human says about a plan, a pause and a stopped agent", async () => {
+    const w = world()
+    const board = await w.boot()
+    await expect(board.rpc("startGoal", { text: "  " })).rejects.toThrow("The goal is empty")
+    await expect(board.rpc("startGoal", { text: "Add it", budget: 0 })).rejects.toThrow("above 0")
+    const { id } = await board.rpc("startGoal", { text: "Add the features", title: "Features" })
+    const coordinator = (await board.goal(id)).coordinator!
+    await w.told(coordinator, "Hand in the plan")
+    await expect(board.rpc("approveGoal", { id })).rejects.toThrow("no plan waiting")
+    await board.call("goal_plan", coordinator, { steps: [plan("a")] })
+    w.end(coordinator)
+
+    // Written beside the question of the inbox, a change goes back to the coordinator.
+    const asked = async () => (await board.board()).questions.find((q) => q.status === "pending")
+    await until(asked, "the plan question")
+    await board.rpc("answer", { id: (await asked())!.id, answer: "Call it b instead" })
+    await w.told(coordinator, "Call it b instead")
+    expect((await board.goal(id)).status).toBe("planning")
+    await board.call("goal_plan", coordinator, { steps: [plan("b", { review: false })] })
+    w.end(coordinator)
+
+    await board.rpc("pauseGoal", { id, paused: true })
+    await board.rpc("approveGoal", { id })
+    await sleep(300)
+    expect([(await board.goal(id)).status, step(await board.goal(id), "b").state, w.sessions.size]).toEqual(["paused", "waiting", 1])
+    await board.rpc("pauseGoal", { id, paused: false })
+    const b = await when(board, id, "b", (s) => s.state === "working")
+    await w.told(b.worker!, "Write b.txt")
+
+    // An agent the human stopped is left alone until they take it up again.
+    w.emit("session.execution.interrupted", { sessionID: b.worker!, reason: "user" })
+    w.end(b.worker!)
+    await when(board, id, "b", (s) => s.reason === "The human stopped its agent.")
+    await sleep(400)
+    expect(w.to(b.worker!)).toHaveLength(1)
+    w.emit("session.execution.succeeded", { sessionID: b.worker! })
+    await w.told(b.worker!, "Go on with")
+
+    await board.call("goal_note", b.worker!, { note: "Mind the newline." })
+    await expect(board.call("goal_note", b.worker!, { note: "x".repeat(501) })).rejects.toThrow("the limit is 500")
+    for (let i = 1; i < 50; i++) await board.call("goal_note", coordinator, { note: `Note ${i}` })
+    await expect(board.call("goal_note", coordinator, { note: "One more" })).rejects.toThrow("most it holds")
+    expect(await board.call("goal_status", coordinator)).toContain("Mind the newline.")
+
+    const views = (await board.rpc("goals")).goals
+    expect(misfits(TheBoard.methods.goals.output, { goals: views }, "out")).toEqual([])
+    expect(Object.keys(views[0].names).toSorted()).toEqual([b.worker!, coordinator].toSorted())
+  }, 30_000)
+
   test("goes from a plan to merged work: parallel steps, a failed review, a failed agent, a restart and the limit", async () => {
     const w = world()
     let board = await w.boot()

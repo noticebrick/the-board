@@ -156,6 +156,23 @@ describe("goal branches", () => {
     expect(existsSync(next.directory)).toBe(false)
   })
 
+  test("makes a worktree deleted by hand again, and leaves the human's missing ones known", async () => {
+    const directory = repository()
+    const theirs = join(scratch, `theirs${repos}`)
+    git(directory, "worktree", "add", "-q", "-b", "theirs", theirs)
+    rmSync(theirs, { recursive: true, force: true })
+    await createGoalBranch(directory, "g")
+    const one = await stepWorktree(directory, "g", "one")
+    commit(one.directory, "one.txt", "1\n")
+    rmSync(one.directory, { recursive: true, force: true })
+    const again = await stepWorktree(directory, "g", "one")
+    expect(readFileSync(join(again.directory, "one.txt"), "utf8")).toBe("1\n")
+    const copy = await throwaway(directory, "goal-g-one-review", stepBranch("g", "one"))
+    await removeThrowaway(directory, copy.directory)
+    expect(git(directory, "worktree", "list")).toContain("[theirs]")
+    expect(git(directory, "worktree", "list")).not.toContain("goal-g-one-review")
+  })
+
   test("puts a goal started in a subfolder into the same folder of the copy", async () => {
     const directory = repository()
     mkdirSync(join(directory, "sub"))

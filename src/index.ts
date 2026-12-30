@@ -517,7 +517,9 @@ export default Plugin.define({
     const reminded = new Map<string, number>()
     const reminders = async (sessionID: string) => {
       const now = Date.now()
-      const stale = staleTasks(await tasks.list(), sessionID, now, STALE_TASK_MS).filter((t) => now - (reminded.get(t.id) ?? 0) > STALE_TASK_MS)
+      // The board keeps the tasks of goals itself.
+      const kept = new Set((await goalDeps.goals.list()).flatMap((goal) => goal.steps.map((step) => step.taskID)))
+      const stale = staleTasks(await tasks.list(), sessionID, now, STALE_TASK_MS).filter((t) => !kept.has(t.id) && now - (reminded.get(t.id) ?? 0) > STALE_TASK_MS)
       return { text: roadmapReminder(stale, now), mark: () => stale.forEach((t) => reminded.set(t.id, now)) }
     }
 
