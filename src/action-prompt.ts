@@ -1,4 +1,4 @@
-import { at, HUMAN, KINDS, openFindings, type Action, type Finding } from "./action-text.js"
+import { at, findingText, HUMAN, KINDS, openFindings, type Action, type Finding } from "./action-text.js"
 import { oneLine } from "./activity.js"
 import { MAX_BODY, NOTICE, quoted } from "./rules.js"
 
@@ -57,6 +57,55 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
 
 const startedBy = ({ by, asker }: Brief["action"], what: string) =>
   by === HUMAN ? "The human started this from the board." : asker ? `${asker} asked for this on the ${what}, and the rule "${by}" of the project's board started you.` : `${by} on the project's board started this.`
+
+type Audited = Pick<Action, "by" | "instruction" | "head" | "taskID">
+
+const intro = (title: string, { by, head }: Audited, task: string[], instruction: string | undefined) =>
+  [
+    `# ${title}`,
+    by === HUMAN ? "The human started this from the board." : `${by} on the project's board started this.`,
+    "## Your task",
+    ...task,
+    ...(instruction ? ["## The human's instruction", instruction] : []),
+  ].join("\n\n")
+
+const known = (finding: Finding) => {
+  const state = finding.state === "dismissed" ? `dismissed: ${oneLine(finding.dismissed ?? "", 200)}` : finding.issue ? `${finding.state}, issue #${finding.issue.number}` : finding.state
+  return `- ${finding.id} ${finding.priority} ${oneLine(finding.title, 200)}${at(finding)}: ${state}`
+}
+
+/** The first prompt of an audit of the whole codebase. `earlier` is what audits have reported before. */
+export function auditPrompt(action: Audited, earlier: Finding[]) {
+  return intro(
+    "Audit the codebase",
+    action,
+    [
+      `Read the whole repository in your copy${action.head ? `, at commit ${action.head.slice(0, 12)}` : ""}, and report what is wrong in it. Change nothing, in the repository or on the host.`,
+      "Report real problems that the code shows: bugs, security holes, data loss, broken error handling, races, leaks and broken builds. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and line, what happens and a suggested fix, and set `security` for a security hole.",
+      "For a large repository, list its areas first and go through them one at a time, the riskiest first. In board_result, `summary` is a short verdict on the codebase, and `checked` names the areas you covered and then what you did not cover.",
+      ...(earlier.length
+        ? [`Earlier audits reported these. Leave them out of \`findings\`, the dismissed ones too. List in \`fixed\` the ids of open ones that the code no longer has:\n${earlier.slice(-300).map(known).join("\n")}`]
+        : []),
+      HAND_IN,
+    ],
+    action.instruction,
+  )
+}
+
+/** The first prompt of the agent that fixes one finding of an audit. */
+export function findingPrompt(action: Audited, finding: Finding) {
+  const closes = finding.issue ? ` and holds the line "Closes #${finding.issue.number}"` : ""
+  return intro(
+    `Fix audit finding ${finding.id}`,
+    action,
+    [
+      `Fix the finding below in your copy of the repository. Commit on your branch, push it and open a pull request with board_pr_create, passing \`${action.taskID}\` as \`task\`. The description says what changed and why and how it was checked${closes}. It can be read publicly: name no other repository or project and no folder of this machine. If the finding is wrong, change nothing and say why in your reply.`,
+      `An audit of this repository reported it${finding.commit ? ` at commit ${finding.commit.slice(0, 12)}` : ""}:`,
+      quoted(findingText(finding)),
+    ],
+    action.instruction,
+  )
+}
 
 /** The first prompt of the agent, or the message to the one that has the pull request. */
 export function promptFor(brief: Brief) {

@@ -18,6 +18,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   let base = "http://host"
   /** The host refuses to say who may write. */
   let secretive = false
+  let hidden = false
 
   const at = () => `${base}/${owner}/${repo}`
   const day = (n: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + n * 3_600_000).toISOString()
@@ -30,11 +31,12 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     posted,
     writers,
     keepWritersSecret: () => void (secretive = true),
+    keepPrivate: () => void (hidden = true),
     checks,
     comments: (number: number) => comments.get(number) ?? [],
     reviews: (number: number) => reviews.get(number) ?? [],
-    issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][] } = {}) {
-      issues.push({ id: ++ids, number, title, body, user: { login: author }, labels: labels.map((name) => ({ name })), created_at: day(number), state: "open" })
+    issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][], created = day(number) } = {}) {
+      issues.push({ id: ++ids, number, title, body, user: { login: author }, labels: labels.map((name) => ({ name })), created_at: created, state: "open" })
       comments.set(number, said.map(([login, text]) => ({ id: ++ids, user: { login }, body: text, created_at: day(number + 1) })))
       return host
     },
@@ -76,7 +78,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
-      if (!rest) return json({ default_branch: "main", allow_merge_commits: true })
+      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, private: hidden })
       if (rest === "issues" && request.method === "GET") {
         const open = issues.filter((row) => row.state === "open").map(issueRow)
         // With `since` and no type it lists pull requests too, as Gitea does.
@@ -98,7 +100,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       if ((found = rest.match(/^issues\/(\d+)\/timeline$/))) return paged((timeline.get(Number(found[1])) ?? []).filter((row) => row.created_at >= (url.searchParams.get("since") ?? "")))
       if (rest === "issues") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
-        host.issue(number, body.title, { body: body.body, author: account })
+        host.issue(number, body.title, { body: body.body, author: account, created: new Date().toISOString() })
         return json(issueRow(issues.at(-1)!), 201)
       }
       if ((found = rest.match(/^issues\/(\d+)$/))) {

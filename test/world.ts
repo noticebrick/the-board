@@ -38,6 +38,7 @@ export async function world(options: object = {}) {
   const prompts: { sessionID: string; text: string }[] = []
   const listeners: { types: string[]; push: (event: unknown) => void }[] = []
   let ids = 0
+  const interrupted: string[] = []
   const session = (title: string, directory = root) => {
     const id = `${projectID}-${title}`
     sessions.set(id, { id, projectID, location: { directory }, model: { id: "claude-x", providerID: "anthropic" }, time: { created: 1, updated: Date.now() } })
@@ -82,7 +83,7 @@ export async function world(options: object = {}) {
       synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),
       context: async () => [],
       generate: async () => ({ text: "" }),
-      interrupt: async () => {},
+      interrupt: async ({ sessionID }: { sessionID: string }) => void interrupted.push(sessionID),
       wait: async () => {},
     },
   }
@@ -115,6 +116,11 @@ export async function world(options: object = {}) {
     sessions.get(sessionID).time.idle = Date.now()
     for (const listener of listeners) if (listener.types.includes(type)) listener.push({ id: `${projectID}-evt-${++ids}`, type, data: { sessionID } })
   }
+  /** What a session has cost by now, as OpenCode tells it. */
+  const used = (sessionID: string, cost: number) => {
+    sessions.get(sessionID).cost = cost
+    for (const listener of listeners) if (listener.types.includes("session.usage.updated")) listener.push({ id: `${projectID}-evt-${++ids}`, type: "session.usage.updated", data: { sessionID } })
+  }
   const task = async (id: string) => ((await storage.get(`tasks/${projectID}`)) as any[]).find((item) => item.id === id)
 
   /** A pull request with a commit of its own, which the stand-in serves as its head. */
@@ -135,5 +141,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }

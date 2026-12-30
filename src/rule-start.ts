@@ -42,6 +42,8 @@ export function ruleStarter(services: Starting, { store, directory, holding, rec
     return act({ kind, number: run.number!, by: rule.name, asker, post: rule.trigger.post, ...(words ? { instruction: words } : {}) })
   }
 
+  const audit = (rule: Rule) => act({ kind: "audit", by: rule.name, ...(rule.task ? { instruction: rule.task } : {}), ...(rule.budget === undefined ? {} : { budget: rule.budget }) })
+
   const carry = async (ruleID: string, runID: string, begin: (rule: Rule, run: Run) => Promise<Started>) => {
     if (holding() || (await atWork(services)).length >= maxAgents()) return "full" as const
     starting().add(runID)
@@ -67,9 +69,10 @@ export function ruleStarter(services: Starting, { store, directory, holding, rec
   }
 
   return async (ruleID: string, runID: string) => {
-    const { state } = await store.get(ruleID)
+    const { rule, state } = await store.get(ruleID)
     // An action takes its own turn among the starts.
     if (state.runs.find((run) => run.id === runID)?.ask) return carry(ruleID, runID, asked)
+    if (rule.audit) return carry(ruleID, runID, audit)
     return startsOf(projectID).run(() => carry(ruleID, runID, withRole))
   }
 }

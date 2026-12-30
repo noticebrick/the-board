@@ -3,10 +3,11 @@ import type { Role } from "../roles.js"
 import type { RuleInput, Run, Trigger } from "../rules.js"
 import { lacksMethod, type Feed } from "./feed.js"
 import { age, ago, dots } from "./format.js"
+import { parseLimit } from "./goals.js"
 
 /** The "Start agents on events" section of the Board settings page, and the dialog of one rule. */
 
-export type RuleRow = Required<RuleInput> & {
+export type RuleRow = Required<Omit<RuleInput, "audit" | "budget">> & Pick<RuleInput, "audit" | "budget"> & {
   enabled: boolean
   roleName: string
   next?: number
@@ -18,7 +19,7 @@ export type RuleRow = Required<RuleInput> & {
 }
 
 type Loaded = { rules: RuleRow[]; folder: string; repository?: string }
-type Draft = { id?: string; type: Trigger["type"]; days: number[]; hours: number; role: string; perDay: number; anyone: boolean; post: boolean }
+type Draft = { id?: string; type: Trigger["type"]; days: number[]; hours: number; role: string; perDay: number; anyone: boolean; post: boolean; audit: boolean }
 
 const RULE_DIALOG = "rule"
 /** Monday first, by `Date.getDay`. */
@@ -79,12 +80,13 @@ export function createRuleSettings(
   const time = ctx.CreateEditor()
   const text = ctx.CreateEditor()
   const people = ctx.CreateEditor()
+  const limit = ctx.CreateEditor()
   const labels = { implement: ctx.CreateEditor(), investigate: ctx.CreateEditor(), review: ctx.CreateEditor(), fix: ctx.CreateEditor() }
 
   /** Left out by a server whose board has no rules. */
   let loaded: Loaded | undefined
   let failed = ""
-  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: true }
+  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: true, audit: false }
   let saving = false
 
   const usable = () => input.roles().filter((role) => !role.hidden)
@@ -137,7 +139,9 @@ export function createRuleSettings(
       perDay: rule?.perDay ?? 5,
       anyone: rule?.anyone ?? false,
       post: trigger?.type === "asked" ? trigger.post : true,
+      audit: rule?.audit ?? false,
     }
+    limit.SetText(rule?.budget === undefined ? "" : String(rule.budget))
     people.SetText(trigger?.type === "asked" ? trigger.people.join(", ") : "")
     for (const kind of ASK_KINDS) labels[kind].SetText(trigger?.type === "asked" ? trigger.labels[kind] : ASK_LABELS[kind])
     name.SetText(rule?.name ?? "")
@@ -162,7 +166,12 @@ export function createRuleSettings(
   }
 
   const asked = () => draft.type === "asked"
-  const ready = () => !!name.Text().trim() && (asked() || (!!text.Text().trim() && !!draft.role)) && (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()))
+  const scheduled = () => draft.type === "daily" || draft.type === "hours"
+  const auditing = () => draft.audit && scheduled()
+  const ready = () =>
+    !!name.Text().trim() &&
+    (asked() || (auditing() ? !Number.isNaN(parseLimit(limit.Text())) : !!text.Text().trim() && !!draft.role)) &&
+    (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()))
 
   const save = async () => {
     const feed = input.feed()
@@ -170,7 +179,17 @@ export function createRuleSettings(
     saving = true
     input.changed()
     try {
-      await feed.run("saveRule", { ...(draft.id ? { id: draft.id } : {}), name: name.Text().trim(), trigger: trigger(), role: asked() ? "" : draft.role, task: asked() ? "" : text.Text().trim(), perDay: draft.perDay, anyone: draft.type === "issue" && draft.anyone })
+      const budget = auditing() ? parseLimit(limit.Text()) : undefined
+      await feed.run("saveRule", {
+        ...(draft.id ? { id: draft.id } : {}),
+        name: name.Text().trim(),
+        trigger: trigger(),
+        role: asked() || auditing() ? "" : draft.role,
+        task: asked() ? "" : text.Text().trim(),
+        perDay: draft.perDay,
+        anyone: draft.type === "issue" && draft.anyone,
+        ...(auditing() ? { audit: true, ...(budget === undefined ? {} : { budget }) } : {}),
+      })
       Toast.Success("Rule saved")
       Dialog.Close()
     } catch (error) {
@@ -255,8 +274,10 @@ export function createRuleSettings(
           change({ type: value as Trigger["type"] })
         }),
         ...eventFields(submit),
-        asked() ? null : choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
-        asked() ? null : ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: submit }),
+        scheduled() ? ui.checkbox({ key: "rule-audit", text: "Audit the codebase", checked: draft.audit, onChange: (event) => change({ audit: !!event.checked }) }) : null,
+        auditing() ? titled("Spending limit in dollars", ui.field({ key: "rule-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: submit })) : null,
+        asked() || auditing() ? null : choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
+        asked() ? null : ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: auditing() ? "Anything to add (optional)" : "What the agent should do", label: auditing() ? "Instruction" : "Task", onSubmit: submit }),
         HINTS[draft.type] ? ui.text(HINTS[draft.type], { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null,
         choice("rule-per-day", "Agents a day, at most", String(draft.perDay), numbers([1, 2, 3, 5, 10, 20, 50], draft.perDay), (value) => change({ perDay: Number(value) })),
         ui.row({ w: "full", gap: 8, justify: "end" }, [
@@ -296,7 +317,7 @@ export function createRuleSettings(
           title: rule.name,
           description: dots(
             whenWords(rule.trigger),
-            rule.roleName,
+            rule.audit ? "Codebase audit" : rule.roleName,
             rule.anyone && "Anyone's issues",
             rule.waiting > 0 && `${rule.waiting} waiting`,
             next,

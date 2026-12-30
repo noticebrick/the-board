@@ -28,9 +28,13 @@ export type RuleInput = {
   perDay: number
   /** Issues by people without write access start agents too. */
   anyone: boolean
+  /** A schedule that audits the codebase instead of starting a role's agent on a task. */
+  audit?: boolean
+  /** The spending limit of each audit, in dollars. */
+  budget?: number
 }
 
-export type Rule = Required<RuleInput> & {
+export type Rule = Required<Omit<RuleInput, "audit" | "budget">> & Pick<RuleInput, "audit" | "budget"> & {
   enabled: boolean
   /** When it was made or turned on. What happened before does not count. */
   since: number
@@ -138,11 +142,15 @@ export function cleanRule(input: RuleInput): Omit<Rule, "id" | "enabled" | "sinc
   const trigger = cleanTrigger(input.trigger)
   // What someone asks for brings its own task and role.
   const asked = trigger.type === "asked"
-  if (!asked && !task) throw new Error("The rule has no task.")
+  const audit = input.audit === true && isSchedule(trigger)
+  if (!asked && !audit && !task) throw new Error("The rule has no task.")
   if (task.length > MAX_TASK) throw new Error(`The task is longer than ${MAX_TASK} characters.`)
-  if (!asked && !input.role) throw new Error("The rule has no role.")
+  if (!asked && !audit && !input.role) throw new Error("The rule has no role.")
+  if (audit && input.budget !== undefined && !(Number.isFinite(input.budget) && input.budget > 0)) throw new Error("The spending limit is a number of dollars above 0.")
   if (!whole(input.perDay, 1, MAX_PER_DAY)) throw new Error(`Agents a day must be a whole number from 1 to ${MAX_PER_DAY}.`)
-  return { name, task: asked ? "" : task, role: asked ? "" : input.role, perDay: input.perDay, trigger, anyone: trigger.type === "issue" && input.anyone === true }
+  const anyone = trigger.type === "issue" && input.anyone === true
+  // Both are always there, so that changing a rule can take them off.
+  return { name, task: asked ? "" : task, role: asked || audit ? "" : input.role, perDay: input.perDay, trigger, anyone, audit, budget: audit ? input.budget : undefined }
 }
 
 export const isSchedule = (trigger: Trigger) => trigger.type === "daily" || trigger.type === "hours"

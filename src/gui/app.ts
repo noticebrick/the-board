@@ -15,6 +15,7 @@ import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { createGoals } from "./goals.js"
+import { createAudit } from "./audit.js"
 import { createItems, entryTarget, pullOf, pullTarget, workFor, type Target } from "./items.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
@@ -355,9 +356,13 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   }
 
   /** The issue or pull request the board started work on, from its task or its agent. */
-  const aboutItem = (action: Action) => ({ id: "about", title: `Open ${action.on === "issue" ? "issue" : "PR"} #${action.number}`, icon: (action.on === "issue" ? "info" : "branch") as IconName })
+  const aboutItem = (action: Action) =>
+    action.on === "project"
+      ? { id: "about", title: "Open audit", icon: "magnifying-glass" as IconName }
+      : { id: "about", title: `Open ${action.on === "issue" ? "issue" : "PR"} #${action.number}`, icon: (action.on === "issue" ? "info" : "branch") as IconName }
   const openAbout = (feed: Feed, action: Action) => {
-    if (action.on === "project" || !action.url || action.number === undefined) return
+    if (action.on === "project") return audit.open(feed)
+    if (!action.url || action.number === undefined) return
     const target: Target = { on: action.on, number: action.number, url: action.url, title: action.title }
     if (target.on === "issue") items.openIssue(feed, target)
     else openPull(feed, target)
@@ -565,7 +570,26 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     pull: (feed, target) => openPull(feed, target),
     goal: (feed, text) => goals.actions(feed).start(text),
+    audit: (feed) => audit.open(feed),
     signIn,
+    closed: back,
+  })
+  const audit = createAudit(ctx, ui, {
+    data: (feed) => extras.of(feed),
+    version: () => changed.Version() + items.version(),
+    seen,
+    reload: async (feed) => void (await Promise.all([extras.lists(feed), load(feed)])),
+    start: (feed, finding, back) => items.startProject(feed, finding, back),
+    issue: (feed, target) => items.openIssue(feed, { on: "issue", ...target }),
+    pull: (feed, target) => openPull(feed, { on: "pr", ...target }),
+    session: (feed, sessionID, agent) => openSession(feed, sessionID, agent),
+    task: (feed) => {
+      leaveWindow()
+      savedTab.Set("roadmap")
+      Layout.OpenPanel(PANEL)
+      changed.Fire()
+      void load(feed)
+    },
     closed: back,
   })
 

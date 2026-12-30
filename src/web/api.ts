@@ -357,6 +357,8 @@ export function createHttpApi(
     closeItem: (input) => call("closeItem", input),
     resultText: (input) => call("resultText", input),
     postResult: (input) => call("postResult", input),
+    createIssues: (input) => call("createIssues", input),
+    dismissFinding: (input) => call("dismissFinding", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

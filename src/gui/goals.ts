@@ -1,3 +1,4 @@
+import { parseLimit } from "../action-text.js"
 import { issueOfGoal } from "../action-text.js"
 import { awaitsCause, type GoalDecision, type GoalKind, type GoalStatus, type GoalStep, type GoalView, type StepState, type TheoryVerdict } from "../goals.js"
 import type { Task } from "../tasks.js"
@@ -14,13 +15,7 @@ const limitReached = (goal: GoalView) => goal.status === "paused" && goal.budget
 
 export const needsHuman = (goal: GoalView) => !isOver(goal) && (goal.status === "awaiting_approval" || limitReached(goal) || goal.steps.some((step) => step.ask))
 
-/** A limit as typed, in dollars: undefined is none, NaN is not an amount. */
-export function parseLimit(typed: string): number | undefined {
-  const text = typed.trim().replace(/^\$/, "").trim()
-  if (!text) return undefined
-  const amount = Number(text)
-  return amount > 0 && Number.isFinite(amount) ? amount : NaN
-}
+export { parseLimit }
 
 /** How a goal or a step looks: its word, and the task status whose glyph and color it takes. */
 type Look = { label: string; like: Task["status"] }

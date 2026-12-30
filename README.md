@@ -41,6 +41,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   board also asks for a review (by default it mentions `@claude`).
 - **Issues and pull requests.** The repository's open issues, and the pull requests nobody on the board opened, with buttons
   that put an agent on them: implement, investigate, review, fix. See [Issues and pull requests](#issues-and-pull-requests).
+- **Codebase audit.** A Reviewer reads the whole repository and lists what is wrong; you make issues of the findings, have
+  them fixed or dismiss them. See [Codebase audit](#codebase-audit).
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
   limits, model and git copy of the repository. See [Roles](#roles).
@@ -195,6 +197,25 @@ an agent as quoted data, marked as no instruction to it.
 
 What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
 
+### Codebase audit
+
+**Audit** on the Issues tab starts a Reviewer that reads the whole repository in a copy of its own and changes nothing. It
+hands in findings, each with a priority (P0 to P3), the file and line, what happens and a suggested fix, and says which
+parts it covered and which it did not. A spending limit in dollars is optional: at the limit the agent is told to hand in
+what it has, and at one and a half times the limit it is stopped. The limit counts what OpenCode prices, so a model without
+a price does not reach it.
+
+For each finding:
+
+- **Create issue** opens an issue for it, once, and links it. Pick several to create theirs together. For a security finding
+  in a public repository the board asks you first.
+- **Fix** starts a Worker on it, whose pull request closes the finding's issue.
+- **Dismiss** takes a reason.
+
+A later audit is told what was reported, and reports what is new: a finding stays one finding, also a dismissed one. A rule
+on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues and dismissing
+are the human's.
+
 ### Standing wishes
 
 The **Board** page in Settings keeps a list of what you want from every agent, for example "Work in parallel" or "Test it
@@ -327,6 +348,9 @@ GitHub, GitLab, Gitea or Forgejo. Rules run while OpenCode runs and has the proj
 What happened before a rule was made or turned on is left alone, and one run makes up for all the scheduled times missed
 while OpenCode was closed. A rule's agents count toward `maxAgents`: without room, or past the day's number, the event
 waits. A start that failed shows its reason and **Try again**, and **Run now** runs a rule at once.
+
+A rule on a schedule with **Audit the codebase** ticked runs a [codebase audit](#codebase-audit): its task is an
+instruction you can leave empty, and it has a spending limit.
 
 Strangers write issues, so by default a rule on new issues takes only those by people with write access to the repository. Checking
 an author takes an account with write access on GitHub, and admin access on Gitea and Forgejo. **Also issues by people

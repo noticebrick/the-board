@@ -28,6 +28,8 @@ const fields = {
   task: { type: "string" },
   perDay: { type: "number" },
   anyone: { type: "boolean" },
+  audit: { type: "boolean" },
+  budget: { type: "number" },
 } as const
 
 const run = {
