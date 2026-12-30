@@ -5,6 +5,7 @@ import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import type { Role } from "../roles.js"
+import { createChanges } from "./changes.js"
 import { createCompose, type Choice } from "./compose.js"
 import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
@@ -361,6 +362,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     closed: back,
   })
   const compose = createCompose(ctx, ui, back)
+  const changes = createChanges(ctx, ui, { sent: (feed) => void load(feed), closed: back })
   const output = createOutput(ctx, ui, {
     cancel: (feed, job) => act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command"),
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
@@ -375,11 +377,13 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble" },
         { id: "message", title: "Send message", icon: "pencil-line" },
+        { id: "changes", title: "View changes", icon: "review" },
         { kind: "separator" as const },
         { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy },
       ],
     })
     if (choice === "session") openSession(feed, agent.sessionID, agent.name)
+    else if (choice === "changes") changes(feed, agent)
     else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
     else if (choice === "message") {
       const text = await compose({

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { emptySnapshot } from "../src/board.js"
 import { setup } from "../src/gui/app.js"
-import { wholePatch } from "../src/gui/review.js"
+import { wholePatch } from "../src/patch.js"
 import { STATES } from "../src/states.js"
 import { byKey, fakeHost, fakeView, walk, words } from "./gui-host.js"
 
