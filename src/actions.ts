@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
-import { defused, findingText, HUMAN, KINDS, marker, message, patchLines, PRIORITIES, promptFor, tally, withoutFolders, type Action, type ActionKind, type Brief, type Finding } from "./action-text.js"
+import { promptFor, type Brief } from "./action-prompt.js"
+import { defused, findingText, HUMAN, KINDS, marker, message, patchLines, PRIORITIES, tally, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git } from "./copies.js"

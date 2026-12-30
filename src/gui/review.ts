@@ -18,16 +18,28 @@ const CHECKS = {
 } as const
 const STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" }
 
+/** The work on a pull request, which the window shows with the rest when the server has it. `outside`: nobody on the board opened it. */
+export type ReviewWork = {
+  work(view: View, at: At): UiNode[]
+  conversation(feed: Feed, entry: Entry): (UiNode | null)[]
+  /** `also` goes into their menu. */
+  buttons(view: View, at: At, broken: boolean, also: { id: string; title: string; icon: IconName; run(): void }[]): UiNode[]
+  load(feed: Feed, entry: Entry): void
+  version(): number
+}
+export type At = { feed: Feed; entry: Entry; narrow: boolean; back(): void; leave(): void }
+
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const mergeLabel = (method: Review["methods"][number]) =>
   method.id === "merge" ? "Merge" : method.id === "squash" ? "Squash and merge" : method.label === "Rebase" ? "Rebase and merge" : "Fast-forward merge"
 
 /** The review window of a PR: its state, checks, changed files and diffs, and the merge, which only a person starts. */
-export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(feed: Feed, entry: Entry): void; browser(url: string): void; merged(feed: Feed): void; closed(): void }) {
+export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(feed: Feed, entry: Entry): void; browser(url: string): void; merged(feed: Feed): void; closed(): void; seen(feed: Feed): void }, extra: ReviewWork) {
   const Dialog = ctx.GetService("Dialog")
   const Diff = ctx.GetService("Diff")
   const System = ctx.GetService("System")
+  const Layout = ctx.GetService("Layout")
   const Toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   const { muted, heading, counts, note, card, fileList, fileBar, diffBox } = fileParts(ui)
@@ -41,6 +53,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
     diff?: { answer: FileDiff; document?: DiffDocument } | { failed: string }
     method?: MergeMethod
     merging: boolean
+    outside: boolean
   }
   let shown: Shown | undefined
 
@@ -109,8 +122,20 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
     },
     render: (view) => {
       changed.Version()
+      extra.version()
       if (!shown) return null
       const mine = shown
+      act.seen(mine.feed)
+      const narrow = Layout.Narrow()
+      const at: At = {
+        feed: mine.feed,
+        entry: mine.entry,
+        narrow,
+        back: () => {
+          if (shown === mine) Dialog.Open(REVIEW)
+        },
+        leave: close,
+      }
       const { entry, review } = mine
       const on = (run: () => void) => view.Handler(run)
       const go = (next: Shown["view"]) => () => {
@@ -119,7 +144,8 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
       }
       const overview = (loaded: Review) =>
         ui.col({ key: "overview", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
-          loaded.blocked && loaded.state === "OPEN" ? note(`Cannot merge: ${loaded.blocked}`, "warning") : null,
+          loaded.blocked && loaded.state === "OPEN" && !mine.outside ? note(`Cannot merge: ${loaded.blocked}`, "warning") : null,
+          ...extra.work(view, at),
           heading(loaded.checks.length ? "Checks" : "No checks"),
           loaded.checks.length
             ? card(
@@ -137,6 +163,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
           heading(count(loaded.fileCount, "changed file"), counts(loaded)),
           fileList(loaded.files, (file) => on(() => void openFile(mine, file))),
           loaded.omitted ? muted(`${count(loaded.omitted, "more file")} not listed`) : null,
+          ...extra.conversation(mine.feed, entry),
         ])
 
       const fileView = (file: ReviewFile) => {
@@ -154,6 +181,20 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
           body,
         ])
       }
+
+      const toSession = () => {
+        close()
+        act.session(mine.feed, entry)
+      }
+
+      // On a narrow screen the links go into the menu of the other actions, when there is one.
+      const own = extra.buttons(view, at, !!review && (review.conflicts === "conflicting" || review.checks.some((check) => check.state === "fail")), narrow
+        ? [
+            { id: "browser", title: "Open in browser", icon: "arrow-up-right" as const, run: () => act.browser(entry.url) },
+            ...(entry.sessionID ? [{ id: "session", title: "Go to session", icon: "speech-bubble" as const, run: toSession }] : []),
+          ]
+        : [])
+      const folded = narrow && own.length > 0
 
       const method = review?.methods.find((item) => item.id === mine.method) ?? review?.methods[0]
       const mergeView = (loaded: Review) =>
@@ -201,20 +242,11 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
               ui.button({ key: "merge-confirm", text: mergeLabel(method), variant: "primary", loading: mine.merging, onPress: on(() => void merge(mine, method.id)) }),
             ]
           : [
-              ui.button({ key: "review-browser", text: "Open in browser", variant: "ghost", onPress: on(() => act.browser(entry.url)) }),
-              entry.sessionID
-                ? ui.button({
-                    key: "review-session",
-                    text: "Go to session",
-                    variant: "ghost",
-                    onPress: on(() => {
-                      close()
-                      act.session(mine.feed, entry)
-                    }),
-                  })
-                : null,
+              folded ? null : ui.button({ key: "review-browser", text: "Open in browser", variant: "ghost", onPress: on(() => act.browser(entry.url)) }),
+              entry.sessionID && !folded ? ui.button({ key: "review-session", text: "Go to session", variant: "ghost", onPress: on(toSession) }) : null,
               ui.button({ key: "review-close", text: "Close", variant: "neutral", onPress: on(close) }),
-              review?.state === "OPEN" && review.methods.length ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
+              ...own,
+              review?.state === "OPEN" && review.methods.length && !mine.outside ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null,
             ]
 
       return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
@@ -235,6 +267,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
               mine.problem = undefined
               mine.view = "overview"
               void read(mine)
+              extra.load(mine.feed, mine.entry)
             }),
           }),
         ]),
@@ -246,14 +279,15 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
               ? mergeView(review)
               : overview(review)
           : ui.col({ w: "full", grow: 1, center: true }, [mine.problem ? null : ui.loader({ size: 16 })]),
-        ui.row({ w: "full", gap: 8, justify: "end" }, footer),
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 8, justify: "end", align: "center" }, footer),
       ])
     },
   })
 
-  return (feed: Feed, entry: Entry) => {
-    shown = { feed, entry, view: "overview", merging: false }
+  return (feed: Feed, entry: Entry, outside = false) => {
+    shown = { feed, entry, view: "overview", merging: false, outside }
     Dialog.Open(REVIEW)
     void read(shown)
+    extra.load(feed, entry)
   }
 }

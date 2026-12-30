@@ -5,12 +5,12 @@ import { byKey, fakeHost, fakeView, words } from "./gui-host.js"
 
 const account = (over: object = {}) => ({ id: "a1", kind: "github", host: "github.com", login: "alma", addedAt: 1, default: true, pinned: false, source: "saved", refused: false, ...over })
 
-async function open(over: { accounts?: object[]; templates?: object[] } = {}) {
+async function open(over: { accounts?: object[]; templates?: object[]; madeWith?: boolean } = {}) {
   const host = fakeHost()
   Object.assign(host.server.outputs, {
     accounts: { accounts: over.accounts ?? [account(), account({ id: "a2", login: "riku", default: false })] },
     templates: { templates: over.templates ?? [{ id: "builtin:x", name: "Fix a test", task: "Fix it.", builtin: true, hidden: false }, { id: "t1", name: "Release", task: "Release {{version}}.", builtin: false, hidden: false }] },
-    settings: { capacity: 7, heavyCost: 3, stuckMinutes: 15, reviewRequest: "@claude review this pull request." },
+    settings: { capacity: 7, heavyCost: 3, stuckMinutes: 15, reviewRequest: "@claude review this pull request.", ...(over.madeWith === undefined ? {} : { madeWith: over.madeWith }) },
     importable: { available: true },
     addAccount: { id: "a3", login: "nora" },
     importAccount: { id: "a3", login: "nora" },
@@ -136,6 +136,15 @@ describe("board settings", () => {
     byKey(draw(), "review")!.props.onPress()
     await host.pass(100)
     expect(called("saveSettings")).toEqual([{ capacity: 4 }, { stuckMinutes: 30 }, { reviewRequest: "" }])
+  })
+
+  test("turns the line about what made a text off, on a server that has it", async () => {
+    const { host, draw, called } = await open({ madeWith: true })
+    expect(words(draw())).toContain("Say it was made with OpenCode and The Board")
+    byKey(draw(), "made-with")!.props.onChange({ checked: false })
+    await host.pass(100)
+    expect(called("saveSettings")).toEqual([{ madeWith: false }])
+    expect(byKey((await open()).draw(), "made-with")).toBeUndefined()
   })
 
   test("the panel opens it, and the notifications can be turned off", async () => {

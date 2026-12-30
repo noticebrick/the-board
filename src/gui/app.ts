@@ -7,12 +7,15 @@ import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import type { Role } from "../roles.js"
+import type { Action } from "../action-text.js"
+import type { Entry } from "../store.js"
 import { createChanges } from "./changes.js"
 import { createCompose, type Choice } from "./compose.js"
 import { createExtras } from "./extras.js"
 import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { createGoals } from "./goals.js"
+import { createItems, entryTarget, pullOf, pullTarget, type Target } from "./items.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
 import { createOutput } from "./output.js"
@@ -99,7 +102,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const projects = createProjects(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
   /** The tab on a board: a server without goals shows the questions in their place. */
-  const tabOf = (feed: Feed): Tab => (tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab())
+  const tabOf = (feed: Feed): Tab => (tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab() === "issues" && extras.of(feed).noIssues ? "prs" : tab())
   // The goals come on their own, and the queue needs nothing of its own either.
   const partsFor = (feed: Feed): Part[] => (isShown(feed) ? tabParts(tab() === "queue" || tab() === "goals" ? "questions" : tab()) : WATCHED)
 
@@ -351,13 +354,25 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     if (sure) await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task")
   }
 
+  /** The issue or pull request the board started work on, from its task or its agent. */
+  const aboutItem = (action: Action) => ({ id: "about", title: `Open ${action.on === "issue" ? "issue" : "PR"} #${action.number}`, icon: (action.on === "issue" ? "info" : "branch") as IconName })
+  const openAbout = (feed: Feed, action: Action) => {
+    if (action.on === "project" || !action.url || action.number === undefined) return
+    const target: Target = { on: action.on, number: action.number, url: action.url, title: action.title }
+    if (target.on === "issue") items.openIssue(feed, target)
+    else openPull(feed, target)
+  }
+
   const taskMenu = async (feed: Feed, item: Task, place: MenuPlace) => {
     const { tasks, entries } = feed.snapshot()
     const prs = entries.filter((entry) => entry.task === item.id)
+    const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? []
+    const about = worked[0]
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
+        ...(about ? [aboutItem(about)] : []),
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
         { id: "copy", title: "Copy title", icon: "copy" },
         { kind: "separator" as const },
@@ -366,6 +381,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       ],
     })
     if (choice === "session") openSession(feed, item.sessionID, "This task")
+    else if (choice === "about") openAbout(feed, about!)
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
     else if (choice === "delete") await deleteTask(feed, item)
@@ -399,10 +415,12 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   }
 
   const agentMenu = async (feed: Feed, agent: AgentInfo, place: MenuPlace) => {
+    const about = extras.of(feed).acts?.actions.find((action) => action.sessionID === agent.sessionID)
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble" },
+        ...(about ? [aboutItem(about)] : []),
         { id: "message", title: "Send message", icon: "pencil-line" },
         { id: "changes", title: "View changes", icon: "review" },
         ...(!agent.role || agent.shownAs ? [{ id: "label", title: "Show as", icon: "brain" as const }] : []),
@@ -411,6 +429,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       ],
     })
     if (choice === "session") openSession(feed, agent.sessionID, agent.name)
+    else if (choice === "about") openAbout(feed, about!)
     else if (choice === "changes") changes(feed, agent)
     else if (choice === "label") await label(feed, agent)
     else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
@@ -494,12 +513,78 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     await load(feed)
   }
 
-  const review = createReview(ctx, ui, {
-    session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
+  // Issues and pull requests
+
+  const seen = (feed: Feed) => {
+    shown = { feed, at: System.Now() }
+  }
+  const signIn = () => {
+    leaveWindow()
+    Layout.OpenSettings(SETTINGS)
+  }
+  const items = createItems(ctx, ui, {
+    data: (feed) => extras.of(feed),
+    version: () => changed.Version(),
+    seen,
+    reload: async (feed, fresh) => void (await Promise.all([extras.lists(feed, fresh), load(feed)])),
+    compose: (draft) => compose(draft),
+    menus,
+    session: (feed, sessionID, agent) => openSession(feed, sessionID, agent),
     browser: openUrl,
-    merged: (feed) => void load(feed),
+    task: (feed) => {
+      leaveWindow()
+      savedTab.Set("roadmap")
+      Layout.OpenPanel(PANEL)
+      changed.Fire()
+      void load(feed)
+    },
+    pull: (feed, target) => openPull(feed, target),
+    goal: (feed, text) => goals.actions(feed).start(text),
+    signIn,
     closed: back,
   })
+
+  /** The pull request of a row or of the repository, which the review window shows either way. */
+  const openPull = (feed: Feed, target: Target) => {
+    const entry = feed.snapshot().entries.find((candidate) => candidate.url.toLowerCase() === target.url.toLowerCase())
+    if (entry) return review(feed, entry)
+    review(feed, { url: target.url, pr: target.number, task: "", title: target.title, state: "working", note: "", sessionID: null, updatedAt: 0 }, true)
+  }
+
+  /** The window's pull request, when it is one of the repository's and the board can act on it. */
+  const offered = (feed: Feed, entry: Entry) => {
+    const item = pullOf(extras.of(feed).items, entry)
+    return item && pullTarget(item, entry)
+  }
+
+  const review = createReview(
+    ctx,
+    ui,
+    {
+      session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
+      browser: openUrl,
+      merged: (feed) => void load(feed),
+      closed: back,
+      seen,
+    },
+    {
+      work: (view, { feed, entry, back, leave }) => items.work(view, { feed, target: offered(feed, entry) ?? entryTarget(entry), back, leave }),
+      conversation: (feed, entry) => {
+        const target = offered(feed, entry)
+        return target ? items.conversation(feed, target) : []
+      },
+      buttons: (view, { feed, entry, back, leave }, broken, also) => {
+        const target = offered(feed, entry)
+        return target ? items.buttons(view, { feed, target, back, leave }, { broken }, also) : []
+      },
+      load: (feed, entry) =>
+        void extras.lists(feed).then(() => {
+          const target = offered(feed, entry)
+          if (target) void items.read(feed, target)
+        }),
+      version: items.version,
+    },
+  )
 
   /** Opens what an item is about, and the agent's session when that is gone from the board. */
   const openItem = (feed: Feed, item: ActivityItem, place: MenuPlace) => {
@@ -571,6 +656,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     browser: openUrl,
     taskMenu: (item, place) => void taskMenu(feed, item, place),
     review: (entry) => review(feed, entry),
+    items: items.rows(feed),
     toggleArchived() {
       showArchived = !showArchived
       changed.Fire()

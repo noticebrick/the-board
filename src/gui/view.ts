@@ -13,16 +13,18 @@ import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
 import { spotKey, type MenuPlace, type Menus } from "./menu.js"
+import { drawIssues, drawOtherPulls, entryTarget, itemRow, pullOf, pullTarget, type RowActions } from "./items.js"
 import type { OutputJob } from "./output.js"
 import { drawProjects, drawScope, showsAll, type ProjectsActions, type ProjectsState } from "./projects.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
 
-export type Tab = "questions" | "goals" | "roadmap" | "prs" | "agents" | "queue" | "activity"
+export type Tab = "questions" | "goals" | "roadmap" | "prs" | "issues" | "agents" | "queue" | "activity"
 export const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "questions", label: "Questions", icon: "speech-bubble" },
   { id: "goals", label: "Goals", icon: "task" },
   { id: "roadmap", label: "Roadmap", icon: "checklist" },
   { id: "prs", label: "PRs", icon: "branch" },
+  { id: "issues", label: "Issues", icon: "info" },
   { id: "agents", label: "Agents", icon: "brain" },
   { id: "queue", label: "Queue", icon: "console" },
   { id: "activity", label: "Activity", icon: "clock" },
@@ -34,6 +36,7 @@ const NEEDS: Record<Tab, Part[]> = {
   goals: [],
   roadmap: ["tasks"],
   prs: ["entries", "states"],
+  issues: [],
   agents: ["agents", "states"],
   queue: ["jobs", "recent", "usage"],
   activity: [],
@@ -77,6 +80,7 @@ export type Actions = {
   browser(url: string): void
   taskMenu(task: Task, place: MenuPlace): void
   review(entry: Entry): void
+  items: RowActions
   toggleArchived(): void
   fold(key: string): void
   filter(tone: TaskTone | undefined): void
@@ -545,23 +549,31 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const stateOf = (id: string) => snapshot.states.find((item) => item.id === id)
 
+  const context = (key: string, open: (place: MenuPlace) => void): UiFrameProps => ({
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+  })
+
   const prRow = (entry: Entry) => {
-    const key = `pr:${entry.url}`
-    return listRow(
-      { key, ...pressable(entry.title, () => act.review(entry)) },
-      icon("branch"),
+    const item = pullOf(state.extras.items, entry)
+    return itemRow(
+      { ...kit, context },
+      state.extras.acts,
+      item ? pullTarget(item, entry) : entryTarget(entry),
+      `pr:${entry.url}`,
       [
         title(entry.title, { maxLines: 2 }),
         small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
         entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null,
       ],
-      [ui.iconButton({ key: `browser:${entry.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: "Open PR in browser", help: "Open PR in browser", onPress: on(() => act.browser(entry.url)) })],
+      { ...act.items, open: () => act.review(entry) },
+      !!item,
     )
   }
 
   const prs = () => {
-    if (snapshot.entries.length === 0) return [message("branch", "No open PRs", "Pull requests your agents open appear here")]
-    return snapshot.states
+    const others = drawOtherPulls({ ...kit, context }, state.extras, snapshot.entries, act.items)
+    if (snapshot.entries.length === 0) return [others ?? message("branch", "No open PRs", "Pull requests your agents open appear here")]
+    const own = snapshot.states
       .slice()
       .sort((a, b) => a.urgency - b.urgency)
       .map((group) => ({ group, entries: snapshot.entries.filter((entry) => entry.state === group.id) }))
@@ -570,6 +582,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         const tone = stateTone(group.urgency)
         return ui.col({ key: `state:${group.id}`, w: "full" }, [listHeading(group.label, entries.length, {}, tone ? dot(tone) : null), ...entries.map(prRow)])
       })
+    return [...own, others]
   }
 
   // Agents
@@ -757,12 +770,13 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     goals: state.extras.goals?.filter(needsHuman).length ?? 0,
     roadmap: counts.roadmap,
     prs: counts.prs,
+    issues: state.extras.items?.issues.length ?? 0,
     agents: counts.agents,
     queue: snapshot.queue.jobs.length,
     activity: 0,
   }
   // A server without goals has no tab for them.
-  const offered = TABS.filter((item) => item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem)
+  const offered = TABS.filter((item) => (item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem) && (item.id !== "issues" || !state.extras.noIssues))
   // As the tabs of the app's Settings pages: `ui.tabs` draws a track around them, which the app does not.
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame(
@@ -829,6 +843,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()])
         : state.tab === "goals"
         ? goals()
+        : state.tab === "issues"
+        ? drawIssues({ ...kit, context }, state.extras, act.items)
         : ui.col(
           { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),

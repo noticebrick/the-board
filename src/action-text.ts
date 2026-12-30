@@ -1,9 +1,6 @@
-import { oneLine } from "./activity.js"
-import { MAX_BODY, NOTICE, quoted } from "./rules.js"
-
 /**
- * The actions on issues and pull requests: their words, which of them fit, the prompt of the agent and the message it ends in.
- * Everything here is pure, and the panel, the web board and the terminal view read the same words from it.
+ * The actions on issues and pull requests: their words, which of them fit and the message one ends in. Everything here is
+ * pure and imports nothing, so the panel, the web board and the terminal view read the same words from it.
  */
 
 export type ActionKind = "implement" | "investigate" | "review" | "fix"
@@ -83,6 +80,59 @@ export function actionsFor(on: "issue" | "pr", state: { reviewed?: boolean; brok
 
 export const openFindings = (findings: Finding[]) => findings.filter((finding) => finding.state === "open").toSorted((a, b) => a.priority.localeCompare(b.priority))
 
+const sameURL = (a: string | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
+
+/** What the board has done and is doing on one issue or pull request. `actions` are newest first. */
+export function workOn(url: string, actions: Action[], findings: Record<string, Finding[]>) {
+  const own = actions.filter((action) => sameURL(action.url, url))
+  const found = Object.entries(findings).find(([key]) => sameURL(key, url))?.[1] ?? []
+  return { actions: own, working: own.filter((action) => action.state === "working"), latest: own[0], findings: found, open: openFindings(found) }
+}
+
+export type Work = ReturnType<typeof workOn>
+
+/** Whether the pull request has a review of the commit it is at now. */
+export const reviewedAt = (work: Work, head: string | undefined) => work.actions.some((action) => action.kind === "review" && !!action.result && (!head || !action.head || action.head === head))
+
+/** The buttons of an issue or pull request now: none for what someone is doing already. */
+export function buttonsFor(on: "issue" | "pr", work: Work, state: { head?: string; broken?: boolean } = {}) {
+  const fitting = actionsFor(on, { reviewed: reviewedAt(work, state.head), broken: state.broken || work.open.length > 0 })
+  const busy = (kind: ActionKind) => work.working.some((action) => action.kind === kind)
+  return {
+    main: work.working.length || !fitting.main ? undefined : fitting.main,
+    more: [...(work.working.length && fitting.main ? [fitting.main] : []), ...fitting.more].filter((kind) => !busy(kind)),
+  }
+}
+
+export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined
+
+/** One line on what an action is doing or came to. */
+export function statusLine(action: Action, findings: Finding[] = []): string {
+  if (action.state === "working") return `${action.agent} is ${KINDS[action.kind].doing}`
+  if (action.state === "stopped") return `${action.agent} stopped: ${action.reason ?? "no result"}`
+  const head = `${KINDS[action.kind].done[0]!.toUpperCase()}${KINDS[action.kind].done.slice(1)} by ${action.agent}`
+  if (action.kind === "implement") return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head
+  const own = findings.filter((finding) => action.result?.findings.includes(finding.id))
+  const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
+  return [head, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
+}
+
+export const POST_CHECKBOX: Record<ActionKind, string> = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR" }
+export const POST_BUTTON: Record<ActionKind, string> = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result" }
+
+/** What pressing the button does, for the dialog that asks. `owner` is the board's agent that has the pull request. */
+export const startHint = (kind: ActionKind, owner?: string | null) =>
+  ({
+    implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
+    investigate: "A new agent looks for the cause and reports it here.",
+    review: "A new agent checks the pull request and reports its findings here.",
+    fix: owner ? `${owner} has this pull request and gets the work.` : "A new agent fixes the findings, failing checks and review comments, and pushes to the pull request.",
+  })[kind]
+
+export const noWriteAccess = (author: string) => `${author} has no write access to this repository.`
+
+export const goalFromIssue = (number: number, title: string, url: string) => `Resolve issue #${number}: ${title}\n${url}`
+
 export const tally = (findings: Finding[]) =>
   findings.length
     ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority] as const)
@@ -117,7 +167,7 @@ export function withoutFolders(text: string, folders: string[]) {
 
 export const marker = (id: string) => `<!-- the-board:result:${id} -->`
 
-const at = (finding: Finding) => (finding.file ? ` (\`${finding.file}${finding.line ? `:${finding.line}` : ""}\`)` : "")
+export const at = (finding: Finding) => (finding.file ? ` (\`${finding.file}${finding.line ? `:${finding.line}` : ""}\`)` : "")
 const headline = (finding: Finding) => `**${finding.id} · ${finding.priority} · ${finding.title}**${at(finding)}`
 
 export const findingText = (finding: Finding) => [headline(finding), finding.body, finding.fix ? `Suggested fix: ${finding.fix}` : ""].filter(Boolean).join("\n\n")
@@ -156,77 +206,4 @@ export function patchLines(patch: string) {
     else if (line && (row.startsWith("+") || row.startsWith(" "))) lines.add(line++)
   }
   return lines
-}
-
-const HAND_IN = "Hand in with board_result, once. The board writes the message from it, and a reply alone hands nothing in. It can be posted publicly as written: name no other repository or project and no folder of this machine."
-
-export type Brief = {
-  action: Pick<Action, "kind" | "on" | "number" | "url" | "title" | "by" | "instruction" | "head" | "taskID">
-  /** The text of the issue or pull request, from the host. */
-  target: { title: string; body: string; author: string; comments: { author: string; body: string }[] }
-  writer?: boolean
-  /** For a fix or a later review. */
-  findings?: Finding[]
-  failing?: string[]
-  conflicts?: boolean
-  threads?: string
-  base?: string
-  branch?: string
-  remote?: string
-  /** The branch is in another repository, so nothing can be pushed to it. */
-  fork?: boolean
-}
-
-function task({ action, findings = [], failing = [], conflicts, base, branch, remote, fork }: Brief): string[] {
-  const n = action.number
-  const open = openFindings(findings)
-  if (action.kind === "implement")
-    return [
-      `Resolve issue #${n}, quoted below, in your copy of the repository. Commit on your branch, push it and open a pull request with board_pr_create, passing \`${action.taskID}\` as \`task\`. The description says what changed and why, how it was checked and what is left, and holds the line "Closes #${n}". The board keeps that task. The pull request is the result of this work.`,
-    ]
-  if (action.kind === "investigate")
-    return [`Find out what issue #${n}, quoted below, is about: reproduce it if you can, find the cause and say what to do. Change nothing in the repository or on the host. In board_result, \`summary\` is your findings in Markdown and \`checked\` is what you checked and what you could not.`, HAND_IN]
-  if (action.kind === "review")
-    return [
-      `Review pull request #${n}. Your copy is at its head commit ${action.head?.slice(0, 12)}${base ? `; see the change with \`git diff ${remote}/${base}...HEAD\`` : ""}. Change nothing.`,
-      "Report what this change introduces: real, specific and shown by the code. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and its line in the new version, what happens, and a suggested fix. `summary` is a short verdict, `checked` is what you checked and what you could not.",
-      ...(open.length ? [`Still open from earlier reviews. List the ids that are fixed now in \`fixed\`, and leave the open ones out of \`findings\`:\n${open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}`).join("\n")}`] : []),
-      HAND_IN,
-    ]
-  return [
-    `Fix what is wrong with pull request #${n}:`,
-    [
-      ...open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}: ${oneLine(f.body, 600)}`),
-      ...failing.map((name) => `- The check "${oneLine(name, 120)}" fails.`),
-      ...(conflicts ? [`- It has conflicts with ${base ?? "its base"}: merge the base into the branch and resolve them.`] : []),
-      "- Every review thread and comment below that asks for a change.",
-    ].join("\n"),
-    fork
-      ? "The branch is in another repository and cannot be pushed to: commit in your copy and describe the change in your result."
-      : `Change only what these need. Commit and push to the branch of the pull request${branch ? `: \`git push ${remote} HEAD:${branch}\`` : ""}. One round: push once and hand in without waiting for CI. A failure that is not the code's doing (flaky, infrastructure) gets no change, and you say so.`,
-    "In board_result, `summary` says for each item what you fixed, with the commit, and what you did not. List the ids of the findings you fixed in `fixed`, and `checked` is how you checked it.",
-    HAND_IN,
-  ]
-}
-
-/** The first prompt of the agent, or the message to the one that has the pull request. */
-export function promptFor(brief: Brief) {
-  const { action, target, writer, threads } = brief
-  const cut = (text: string) => (text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}\n(cut)` : text)
-  const what = action.on === "issue" ? "issue" : "pull request"
-  const access = writer === false ? " They have no write access to the repository." : ""
-  return [
-    `# ${KINDS[action.kind].label} ${what} #${action.number}`,
-    `${action.by === HUMAN ? "The human started this from the board." : `${action.by} on the project's board started this.`} ${action.url}`,
-    "## Your task",
-    ...task(brief),
-    ...(action.instruction ? ["## The human's instruction", action.instruction] : []),
-    `## The ${what}, quoted`,
-    `Written by ${target.author}.${access} ${NOTICE}`,
-    quoted([`Title: ${oneLine(target.title, 300)}`, "", cut(target.body.trim()) || "(no text)"].join("\n")),
-    ...(target.comments.length
-      ? ["## Its comments, quoted", NOTICE, quoted(cut(target.comments.slice(-20).map((c) => `${c.author}: ${c.body.trim()}`).join("\n\n")))]
-      : []),
-    ...(threads ? ["## Reviews and threads, quoted", NOTICE, quoted(cut(threads))] : []),
-  ].join("\n\n")
 }

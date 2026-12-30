@@ -108,7 +108,8 @@ export type GoalActions = {
   toggleOver(): void
   toggleParts(): void
   toggleBriefs(): void
-  start(): void
+  /** `initial`: what the field starts with. */
+  start(initial?: string): void
   approve(goal: GoalView): void
   change(goal: GoalView): void
   pause(goal: GoalView, paused: boolean): void
@@ -208,7 +209,7 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
       showBriefs = !showBriefs
       host.changed()
     },
-    start() {
+    start(initial = "") {
       starting = feed
       startFolder = feed.directory
       // From the board of an agent's copy a goal starts in the project itself, which only the server knows.
@@ -221,7 +222,7 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
         () => undefined,
       )
       kind = undefined
-      text.SetText("")
+      text.SetText(initial)
       limit.SetText("")
       Dialog.Open(START)
     },

@@ -1,4 +1,6 @@
+import type { Action, ActionKind, Finding } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
+import type { Item } from "../forge/issues.js"
 import type { GoalView } from "../goals.js"
 import type { Spend } from "../usage.js"
 import { failureOfError, type Feed } from "./feed.js"
@@ -8,16 +10,21 @@ const SPEND_MS = 5000
 /** A server without goals is asked again this often: its plugin may have been updated. */
 const NO_GOALS_MS = 60_000
 
-/** `noGoals`: the server's board plugin has none, and the panel leaves the tab out. */
-export type Extras = { spend?: Spend; activity?: ActivityItem[]; problem?: string; goals?: GoalView[]; goalsProblem?: string; noGoals?: boolean }
+/** What the board did and does on issues and pull requests, and the roles that can be picked for more. */
+export type Acts = { actions: Action[]; findings: Record<string, Finding[]>; post: Partial<Record<ActionKind, boolean>>; roles: { kind: ActionKind; roles: string[]; standard?: string }[] }
+/** The open issues and pull requests of the project's repository, or why they could not be read. */
+export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[] }
+
+/** `noGoals`, `noIssues`: the server's board plugin has none, and the panel leaves the tab out. */
+export type Extras = { spend?: Spend; activity?: ActivityItem[]; problem?: string; goals?: GoalView[]; goalsProblem?: string; noGoals?: boolean; acts?: Acts; items?: HostItems; noIssues?: boolean }
 
 /** What the panel shows besides the board: what the agents used and did, and the goals. Each board keeps its own. */
 export function createExtras(now: () => number, onChange: () => void) {
-  type Held = Extras & { spendHash?: string; activityHash?: string; asked: number; goalsAsked: number; goalsStale: boolean; reading?: Promise<void> }
+  type Held = Extras & { spendHash?: string; activityHash?: string; asked: number; goalsAsked: number; goalsStale: boolean; issuesAsked: number; reading?: Promise<void>; listing?: Promise<void> }
   const held = new Map<Feed, Held>()
   const of = (feed: Feed) => {
     let mine = held.get(feed)
-    if (!mine) held.set(feed, (mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true }))
+    if (!mine) held.set(feed, (mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true, issuesAsked: -Infinity }))
     return mine
   }
 
@@ -77,8 +84,51 @@ export function createExtras(now: () => number, onChange: () => void) {
     onChange()
   }
 
+  const acts = async (feed: Feed) => {
+    const mine = of(feed)
+    if (mine.noIssues && now() - mine.issuesAsked < NO_GOALS_MS) return
+    mine.issuesAsked = now()
+    const before = JSON.stringify([mine.acts, mine.noIssues])
+    try {
+      const answer = await feed.run<Acts>("actions", {})
+      if (Array.isArray(answer.actions)) mine.acts = answer
+      mine.noIssues = false
+    } catch (error) {
+      if (failureOfError(error) === "no-method") {
+        mine.noIssues = true
+        mine.acts = mine.items = undefined
+      }
+    }
+    if (JSON.stringify([mine.acts, mine.noIssues]) !== before) onChange()
+  }
+
+  /** The server keeps what it read from the host for a minute; `fresh` reads it anew. */
+  const items = async (feed: Feed, fresh = false) => {
+    const mine = of(feed)
+    if (mine.noIssues) return
+    const before = JSON.stringify(mine.items)
+    try {
+      const answer = await feed.run<HostItems>("hostItems", fresh ? { fresh: true } : {})
+      if (Array.isArray(answer.issues) && Array.isArray(answer.pulls)) mine.items = answer
+    } catch (error) {
+      const failure = failureOfError(error)
+      if (failure === "error") mine.items = { issues: [], pulls: [], problem: (error as Error).message }
+    }
+    if (JSON.stringify(mine.items) !== before) onChange()
+  }
+
+  /** The issues and pull requests, when a list of them is on screen. */
+  const lists = (feed: Feed, fresh = false) => {
+    const mine = of(feed)
+    return (mine.listing = (mine.listing ?? Promise.resolve()).then(async () => {
+      await acts(feed)
+      await items(feed, fresh)
+    }))
+  }
+
   return {
     of: (feed: Feed): Extras => of(feed),
+    lists,
     goals,
     /** The board changed, so the goals are read with its next load. */
     changed: (feed: Feed) => {
@@ -88,6 +138,7 @@ export function createExtras(now: () => number, onChange: () => void) {
       await Promise.all([
         tab === "goals" || of(feed).goalsStale ? goals(feed) : undefined,
         tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : undefined,
+        tab === "issues" || tab === "prs" ? lists(feed) : tab === "agents" || tab === "roadmap" ? acts(feed) : undefined,
       ])
     },
   }
