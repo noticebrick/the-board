@@ -9,7 +9,9 @@ import type { PrWatchers } from "../pr-watchers.js"
 
 const stateHelp = STATES.map((s) => `- ${s.id}: ${s.description}`).join("\n")
 
-export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, options, forge }: Services, syncPr: SyncPr, watchers: PrWatchers) {
+export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, forge }: Services, sync: SyncPr, watchers: PrWatchers) {
+  // A subagent's PR belongs to its main agent, which is there when the review arrives.
+  const syncPr: SyncPr = async (url, sessionID, opts) => sync(url, (await owner(sessionID)).sessionID, opts)
   const reviewRequest = options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest
   const asksForReview = typeof reviewRequest === "string" && reviewRequest.trim() !== ""
   editor.add({

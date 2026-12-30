@@ -105,7 +105,7 @@ export function registerDispatchTool(editor: Editor, services: Services) {
 }
 
 export function registerStatusTool(editor: Editor, services: Services) {
-  const { queue, projectID, names, questions, dispatches, agents, reply } = services
+  const { queue, projectID, names, questions, dispatches, agents, reply, owner } = services
 
   editor.add({
     name: "agent_status",
@@ -130,11 +130,12 @@ export function registerStatusTool(editor: Editor, services: Services) {
       if (wanted && !target) throw new Error(`No agent named "${wanted}". Agents: ${Object.values(all).toSorted().join(", ") || "none yet"}.`)
       const [infos, startedBy, asked] = await Promise.all([agents(), dispatches.all(), questions.list()])
       const { jobs } = queue.snapshot(projectID)
+      const mine = (await owner(context.sessionID)).sessionID
       const status = (sessionID: string) =>
         formatStatus(
           {
             name: all[sessionID],
-            me: sessionID === context.sessionID,
+            me: sessionID === mine,
             startedBy: all[startedBy[sessionID]],
             agent: infos.find((a) => a.sessionID === sessionID),
             jobs: jobs.filter((j) => j.sessionID === sessionID),

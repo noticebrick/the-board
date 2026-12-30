@@ -36,6 +36,14 @@ function describeResult(r: JobResult) {
   return { tier, stats, advice }
 }
 
+/** A message about something a subagent started, for the main agent that reads it. The line goes under the heading. */
+export function forSubagent(text: string, title: string | undefined) {
+  if (!title) return text
+  const line = `Your subagent "${title}" started this, and what arrives for it comes to you. If it still needs this, continue that subagent and pass it on; else handle it yourself.`
+  const end = text.indexOf("\n\n")
+  return end < 0 ? `${text}\n\n${line}` : `${text.slice(0, end)}\n\n${line}${text.slice(end)}`
+}
+
 export function formatWake(
   job: { id: string; description: string; command: string },
   r: JobResult,

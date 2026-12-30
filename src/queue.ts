@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createJail, readJail, removeJail, sweepJails } from "./cgroup.js"
-import { fence, formatWake } from "./format.js"
+import { fence, formatWake, forSubagent } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
 import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readProc, readTail, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
@@ -142,6 +142,8 @@ export type Finisher = (
 ) => void | string | null | Promise<void | string | null>
 
 export type RunInput = {
+  /** Title of the subagent that queued it; `sessionID` is then its main agent. */
+  subagent?: string
   tag?: JobTag
   command: string
   wrapped: string
@@ -155,6 +157,7 @@ export type RunInput = {
 }
 
 type Persisted = Omit<JobInfo, "budgetMb" | "paused"> & {
+  subagent?: string
   paused?: boolean
   pauseAfterMs?: number
   activeSince?: number | null
@@ -574,6 +577,7 @@ export class CommandQueue {
       weight: input.weight,
       cwd: input.cwd,
       sessionID: input.sessionID,
+      subagent: input.subagent,
       projectID: input.projectID,
       state: "queued",
       queuedAt: Date.now(),
@@ -883,7 +887,7 @@ export class CommandQueue {
 
   private notify(job: Persisted, text: string) {
     if (this.undelivered.some((u) => u.id === job.id)) return
-    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text, at: Date.now() })
+    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text: forSubagent(text, job.subagent), at: Date.now() })
     this.save()
     this.scheduleFlush()
   }

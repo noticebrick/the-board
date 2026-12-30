@@ -4,6 +4,8 @@
 
 First public release.
 
+- Subagents can use the board. Their tasks, PRs, questions and queued commands belong to the main agent that started them, and results,
+  answers and PR news go to that agent, marked with the subagent's title. Before, they went to the subagent, which had already ended.
 - An agent can coordinate others. When an agent started with `agent_dispatch` stops, the board sends its last reply to the agent that
   started it, with what it still has open (questions for the human, tasks, PRs), and says whether it finished, failed or was interrupted.
   An agent that waits for its own queued command has not stopped, so it reports once the work is over. The new `agent_status` tool

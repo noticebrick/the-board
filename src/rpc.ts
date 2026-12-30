@@ -65,6 +65,12 @@ const question = {
     id: { type: "string" },
     sessionID: { type: "string" },
     agent: { type: ["string", "null"] },
+    subagent: {
+      type: "object",
+      properties: { sessionID: { type: "string" }, title: { type: "string" } },
+      required: ["sessionID", "title"],
+      additionalProperties: false,
+    },
     branch: { type: ["string", "null"] },
     question: { type: "string" },
     context: { type: "string" },

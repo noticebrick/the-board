@@ -1,3 +1,4 @@
+import { forSubagent } from "./format.js"
 import { globalState, JsonStore } from "./json-store.js"
 
 export type Option = { label: string; description?: string; recommended?: boolean }
@@ -7,6 +8,8 @@ export type Question = {
   id: string
   sessionID: string
   agent: string | null
+  /** The subagent that asked; `sessionID` is then its main agent, which gets the answer. */
+  subagent?: { sessionID: string; title: string }
   branch: string | null
   question: string
   context: string
@@ -29,8 +32,8 @@ const thinkingSet = () => globalState("question-thinking", () => new Set<string>
 export function wakeText(question: Question) {
   const asked = `Your board_ask question "${question.question}"`
   if (question.status === "answered")
-    return `# Question Answered\n\n${asked} was answered by the human.\n\n## Answer\n\n${question.answer}\n\nContinue from here; do not ask again.`
-  return `# Question Dismissed\n\n${asked} was dismissed by the human without an answer. Decide yourself or ask differently.`
+    return forSubagent(`# Question Answered\n\n${asked} was answered by the human.\n\n## Answer\n\n${question.answer}\n\nContinue from here; do not ask again.`, question.subagent?.title)
+  return forSubagent(`# Question Dismissed\n\n${asked} was dismissed by the human without an answer. Decide yourself or ask differently.`, question.subagent?.title)
 }
 
 export class QuestionStore extends JsonStore<Question[]> {
@@ -74,7 +77,7 @@ export class QuestionStore extends JsonStore<Question[]> {
   }
 
   /** Stores a question and returns it at once. The answer reaches the agent as a message (see `index.ts`), not as a result of this call. */
-  async ask(input: Pick<Question, "sessionID" | "agent" | "branch" | "question" | "context" | "options">): Promise<Question> {
+  async ask(input: Pick<Question, "sessionID" | "agent" | "subagent" | "branch" | "question" | "context" | "options">): Promise<Question> {
     const question: Question = {
       ...input,
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

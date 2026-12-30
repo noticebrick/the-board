@@ -36,6 +36,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   questions) is sent as one message, and a message is held back while the session is in a tool call.
 - **Agent names.** Every root session gets a unique name (Alma, Arlo, Cleo, ...), freed when the session is deleted,
   so you can tell agents apart on the board.
+- **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to
+  that agent, marked with the subagent's title.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
   OpenCode server's own port. The web board runs on a WebAssembly build of OpenTUI, vendored in this repository
   ([VENDORED.md](VENDORED.md)), and draws with its own monospace font ([Commit Mono](https://commitmono.com), OFL), so

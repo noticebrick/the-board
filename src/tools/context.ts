@@ -46,10 +46,29 @@ export type Services = {
   reply: (sessionID: string, since?: number) => Promise<string | undefined>
   envFile: string | undefined
   notify: () => void
-  sessionInfo: (sessionID: string) => Promise<{ title?: string; directory?: string; model?: { id: string; providerID: string; variant?: string } } | undefined>
+  /** Who the board files a session's work under. */
+  owner: (sessionID: string) => Promise<Owner>
+  sessionInfo: (sessionID: string) => Promise<{ title?: string; parentID?: string; directory?: string; model?: { id: string; providerID: string; variant?: string } } | undefined>
 }
 
 export const text = (content: string) => ({ content })
+
+/** The main agent's session, and the subagent that is working for it when it is not the main agent itself. */
+export type Owner = { sessionID: string; subagent?: { sessionID: string; title: string } }
+
+/** A subagent ends when it has answered, so what arrives later goes to the main agent at the top of its chain. */
+export async function ownerOf(sessionInfo: Services["sessionInfo"], sessionID: string): Promise<Owner> {
+  const first = await sessionInfo(sessionID).catch(() => undefined)
+  let top = sessionID
+  let parent = first?.parentID
+  for (let depth = 0; parent && depth < 10; depth++) {
+    const info = await sessionInfo(parent).catch(() => undefined)
+    if (!info) break
+    top = parent
+    parent = info.parentID
+  }
+  return top === sessionID ? { sessionID } : { sessionID: top, subagent: { sessionID, title: first?.title || "Subagent" } }
+}
 
 /** The agent's own name, given out on first use like the session title is. A subagent has none. */
 export const agentName = async ({ names, sessionInfo }: Pick<Services, "names" | "sessionInfo">, sessionID: string) => {

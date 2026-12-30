@@ -11,7 +11,7 @@ import { registerAgentTools, registerDispatchTool, registerStatusTool } from "./
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
-import type { BoardOptions, Services } from "./tools/context.js"
+import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText } from "./questions.js"
 import { TheBoard } from "./rpc.js"
@@ -208,7 +208,7 @@ export default Plugin.define({
           .filter(Boolean)
           .join("\n")
         try {
-          const reply = await ctx.session.generate({ sessionID: question.sessionID, prompt })
+          const reply = await ctx.session.generate({ sessionID: question.subagent?.sessionID ?? question.sessionID, prompt })
           await questions.addMessage(id, { role: "assistant", text: reply.text, at: Date.now() })
         } catch (error) {
           await questions.addMessage(id, {
@@ -425,7 +425,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, sessionInfo }
+    const services: Services = { ctx, forge, options, projectID, queue, store, questions, tasks, names, dispatches, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo }
     await ctx.tool.transform((editor) => {
       registerTaskTools(editor, services)
       registerPrTools(editor, services, syncPr, prWatchers)

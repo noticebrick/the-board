@@ -1,7 +1,7 @@
 import type { Option } from "../questions.js"
 import { text, type Editor, type Services } from "./context.js"
 
-export function registerAskTool(editor: Editor, { questions, notify, sessionInfo }: Services) {
+export function registerAskTool(editor: Editor, { questions, notify, names, owner, sessionInfo }: Services) {
   editor.add({
     name: "board_ask",
     options: { codemode: false },
@@ -53,16 +53,22 @@ export function registerAskTool(editor: Editor, { questions, notify, sessionInfo
         throw new Error(
           `board_ask needs exactly one option with recommended: true, got ${recommended}. Call it again and mark the answer you would pick.`,
         )
-      const session = await sessionInfo(context.sessionID)
+      const { sessionID, subagent } = await owner(context.sessionID)
+      const main = (await names.all())[sessionID] ?? (await sessionInfo(sessionID))?.title ?? null
       const question = await questions.ask({
-        sessionID: context.sessionID,
-        agent: session?.title ?? null,
+        sessionID,
+        agent: subagent && main ? `${main} (${subagent.title})` : main,
+        subagent,
         branch: args.branch ?? null,
         question: args.question,
         context: args.context,
         options: args.options ?? [],
       })
       notify()
+      if (subagent)
+        return text(
+          `Asked the human: "${question.question}". You are a subagent, so the answer goes to the main agent${main ? `, ${main}` : ""}, not to you. Finish what you can without it, and say in your reply what depends on the answer.`,
+        )
       return text(
         `Asked the human: "${question.question}". Do not wait here: continue with anything that does not depend on the answer, then end your turn. The answer arrives as a new message when the human replies.`,
       )

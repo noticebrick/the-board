@@ -36,7 +36,7 @@ export const renderTree = (
   return lines.join("\n")
 }
 
-export function registerTaskTools(editor: Editor, { tasks, store, notify, names, sessionInfo }: Services) {
+export function registerTaskTools(editor: Editor, { tasks, store, notify, names, owner, sessionInfo }: Services) {
   // The agent's own name, given out on first use like the session title is.
   const nameOf = (sessionID: string) => agentName({ names, sessionInfo }, sessionID)
 
@@ -78,7 +78,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
       requireCapital("title", (input as { title: string }).title)
       const { task, created } = await tasks.upsert(
         input as { id: string; title: string; status: TaskStatusID; parent?: string; note?: string },
-        context.sessionID,
+        (await owner(context.sessionID)).sessionID,
       )
       notify()
       const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
@@ -107,18 +107,21 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     },
     execute: async (input, context) => {
       const args = input as { mine?: boolean; archived?: boolean }
-      const me = await nameOf(context.sessionID)
+      const { sessionID: mine, subagent } = await owner(context.sessionID)
+      const me = await nameOf(mine)
       const owners = await names.all()
       const everything = (await tasks.list()).filter((t) => args.archived === true || !t.archived)
       const keep = new Set<string>()
       if (args.mine === true) {
-        for (const task of everything.filter((t) => t.sessionID === context.sessionID))
+        for (const task of everything.filter((t) => t.sessionID === mine))
           for (let up: Task | undefined = task; up && !keep.has(up.id); up = everything.find((t) => t.id === up!.parent)) keep.add(up.id)
       }
       const shown = args.mine === true ? everything.filter((t) => keep.has(t.id)) : everything
-      const who = me ? `You are ${me}. Tasks marked (you) are yours; the others belong to the agent named after the dot.` : "You are a subagent, so you have no name of your own."
+      const who = subagent
+        ? `You are a subagent of ${me}. Tasks marked (you) are ${me}'s, and so is every task you add; the others belong to the agent named after the dot.`
+        : `You are ${me}. Tasks marked (you) are yours; the others belong to the agent named after the dot.`
       if (shown.length === 0) return text(`${who}\n\n${args.mine === true ? "You have no task on the roadmap yet." : "No active task."}`)
-      return text(`${who}\n\n${renderTree(shown, await store.list(), { owners, me: context.sessionID })}`)
+      return text(`${who}\n\n${renderTree(shown, await store.list(), { owners, me: mine })}`)
     },
   })
 

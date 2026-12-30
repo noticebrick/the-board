@@ -3,7 +3,7 @@ import { loopScript, quote, type Weight } from "../queue.js"
 import { WINDOWS } from "../windows.js"
 import { requireCapital, text, type Editor, type Services } from "./context.js"
 
-export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envFile, sessionInfo }: Services) {
+export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envFile, owner, sessionInfo }: Services) {
   editor.add({
     name: "run_queued",
     options: { codemode: false },
@@ -67,6 +67,7 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
       }
       requireCapital("description", args.description)
       const session = await sessionInfo(context.sessionID)
+      const { sessionID, subagent } = await owner(context.sessionID)
       const cwd = args.workdir ?? session?.directory ?? ctx.location.directory
       const script = args.intervalSec === undefined ? args.command : loopScript(args.command, args.intervalSec)
       const wrapped = envFile ? `nix-shell --extra-experimental-features flakes ${quote(envFile)} --run ${quote(script)}` : script
@@ -76,7 +77,8 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
         description: args.description,
         weight: args.weight,
         cwd,
-        sessionID: context.sessionID,
+        sessionID,
+        subagent: subagent?.title,
         projectID,
         timeoutSec: args.timeoutSec,
       }
@@ -85,6 +87,10 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
       const note = weightNote(args.weight, queue.learnedWeight(projectID, args.command, cwd))
       const id = queue.runInBackground(job)
       const long = args.description.length > 40 ? `\n(note: the description is ${args.description.length} characters; next time keep it to at most 40, 2 to 5 words.)` : ""
+      if (subagent)
+        return text(
+          `Queued as ${id}. You are a subagent, so the result goes to the main agent, not to you. End your turn when the rest of your work is done, and name ${id} and what depends on it in your reply. If you need the result yourself, cancel it with queue_cancel ${id} and run the command with the shell tool.` + long + (note ? `\n${note}` : ""),
+        )
       return text(
         `Queued as ${id}. The session is not blocked: keep working on anything that does not depend on it, then end your turn; the result arrives as a new message when it finishes. Do not run it again or poll for it. It keeps running until it exits or times out, so if something replaces it, cancel it with queue_cancel ${id}.` + long + (note ? `\n${note}` : ""),
       )
@@ -125,7 +131,7 @@ export function registerQueueTools(editor: Editor, { ctx, queue, projectID, envF
     execute: async (input, context) => {
       const mine = (input as { mine?: boolean }).mine === true
       const s = queue.snapshot(projectID)
-      const d = queue.details(projectID, mine ? context.sessionID : undefined)
+      const d = queue.details(projectID, mine ? (await owner(context.sessionID)).sessionID : undefined)
       const span = (sec: number) => (sec < 90 ? `${sec}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${Math.round(sec / 3600)}h`)
       const jobs = d.jobs.map(
         (j) =>
