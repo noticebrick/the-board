@@ -6,6 +6,7 @@ import { MAX_PROJECT_WISHES, MAX_WISH_CHARS, MAX_WISHES, type Wish } from "../wi
 import { hostOf, isPlainHttp, PLAIN_HTTP, PLATFORMS, SSH_HOST_HINT, tokenHelp, usedHere, type Kind } from "../view/platforms.js"
 import { lacksMethod, type Feed } from "./feed.js"
 import { dots } from "./format.js"
+import { createPullSettings } from "./automation.js"
 import { createRuleSettings } from "./rules.js"
 
 export const SETTINGS = "board"
@@ -72,13 +73,18 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
     roles: () => roles ?? [],
   })
 
+  const pulls = createPullSettings(ctx, ui, { feed: () => from, changed: () => changed.Fire() })
+
   // Reading them draws the page again when it is open, and a page that is no longer drawn is closed.
   setInterval(() => {
-    if (from && System.Now() - drawnAt < AWAY_MS) void rules.load(from)
+    if (!from || System.Now() - drawnAt >= AWAY_MS) return
+    void rules.load(from)
+    void pulls.load(from)
   }, RULES_MS)
 
   const load = async (feed: Feed) => {
     void rules.load(feed)
+    void pulls.load(feed)
     try {
       const [first, second, third, fourth, fifth] = await Promise.all([
         feed.run<{ accounts: PublicAccount[] }>("accounts", {}),
@@ -463,6 +469,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host", keywords: "footer attribution signature pull request issue comment review" },
+      { id: "pulls", title: "Pull requests", description: "Review them by itself", keywords: "pull request automatic review merge fix" },
       { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" },
     ],
     render: () => {
@@ -474,6 +481,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
           accounts = templates = options = roles = wishes = undefined
           rolesFailed = wishesFailed = ""
           rules.reset()
+          pulls.reset()
         }
         from = feed
         task.defer(() => void load(feed))
@@ -605,6 +613,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
             ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }),
           ),
         ]),
+        pulls.section(feed),
         rules.section(feed),
       ])
     },

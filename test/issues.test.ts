@@ -1,20 +1,18 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { actionsFor, defused, patchLines, withoutFolders } from "../src/action-text.ts"
-import { AccountStore, accountStoreSingleton } from "../src/forge/accounts.ts"
+import { AccountStore } from "../src/forge/accounts.ts"
 import type { Kind } from "../src/forge/http.ts"
 import { issueRepo } from "../src/forge/issues.ts"
 import { personsCall, rawIssueCommand } from "../src/guard.ts"
-import plugin from "../src/index.ts"
 import { authored, signed, unsigned, writing } from "../src/made-with.ts"
 import { commit, git, repository } from "./repository.ts"
-import { standIn } from "./stand-in.ts"
+import { sleep, world } from "./world.ts"
 
 const LINE = "Generated with [OpenCode](https://opencode.ai) and [The Board](https://github.com/noticebrick/the-board)"
 const count = (text: string, part: string) => text.split(part).length - 1
-const sleep = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms))
 
 describe("the last line", () => {
   const writer = (on = true) => ({ on: () => on, model: async () => "claude-x" })
@@ -174,119 +172,6 @@ describe("gitlab", () => {
     expect(seen.find((item) => item.request.endsWith("/discussions"))!.body.position).toMatchObject({ head_sha: "abc", base_sha: "b", new_path: "a.ts", new_line: 2 })
   })
 })
-
-// The real setup against a stand-in for OpenCode (see plugin.test.ts) and a stand-in git host on this machine.
-const disposals: (() => unknown)[] = []
-const servers: { stop(force?: boolean): void }[] = []
-afterAll(async () => {
-  for (const dispose of disposals.splice(0)) await dispose()
-  for (const server of servers.splice(0)) server.stop(true)
-})
-
-let worlds = 0
-
-async function world() {
-  const projectID = `issues-${++worlds}-${Date.now()}`
-  const forge = standIn()
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => forge.fetch(request) })
-  servers.push(server)
-  const name = `127.0.0.1:${server.port}`
-  accountStoreSingleton().add({ kind: "gitea", host: name, login: "bot", token: "t", http: true })
-  const root = repository()
-  git(root, "remote", "add", "origin", `http://${name}/me/app.git`)
-
-  const data = new Map<string, string>()
-  const storage = {
-    get: async (key: string) => (data.has(key) ? JSON.parse(data.get(key)!) : undefined),
-    set: async (key: string, value: unknown) => void data.set(key, JSON.stringify(value)),
-  }
-  const sessions = new Map<string, any>()
-  const prompts: { sessionID: string; text: string }[] = []
-  const listeners: { types: string[]; push: (event: unknown) => void }[] = []
-  let ids = 0
-  const session = (title: string, directory = root) => {
-    const id = `${projectID}-${title}`
-    sessions.set(id, { id, projectID, location: { directory }, model: { id: "claude-x", providerID: "anthropic" }, time: { created: 1, updated: Date.now() } })
-    return id
-  }
-  const tools = new Map<string, any>()
-  let handlers: Record<string, (input: unknown, context: unknown) => Promise<any>> = {}
-  const nothing = async () => ({ dispose: async () => {} })
-  const ctx = {
-    location: { directory: root, project: { id: projectID, canonical: root } },
-    options: { web: false, nix: false, logDir: mkdtempSync(join(tmpdir(), "board-issue-log-")), batchMs: 20 },
-    storage,
-    rpc: { register: async (_: unknown, given: typeof handlers) => ((handlers = given), { events: { emit: async () => {} }, dispose: async () => {} }) },
-    event: {
-      subscribe: ({ types, signal }: { types: string[]; signal: AbortSignal }) => {
-        const queue: unknown[] = []
-        let wake = () => {}
-        listeners.push({ types, push: (event) => (queue.push(event), wake()) })
-        signal.addEventListener("abort", () => wake(), { once: true })
-        return (async function* () {
-          while (!signal.aborted) {
-            if (queue.length) yield queue.shift()
-            else await new Promise<void>((resolve) => (wake = resolve))
-          }
-        })()
-      },
-    },
-    tool: { hook: nothing, transform: async (transform: (editor: any) => void) => transform({ add: (tool: any) => tools.set(tool.name, tool) }) },
-    shell: { hook: nothing },
-    session: {
-      hook: nothing,
-      get: async ({ sessionID }: { sessionID: string }) => {
-        const found = sessions.get(sessionID)
-        if (!found) throw Object.assign(new Error("Session not found"), { _tag: "SessionNotFoundError" })
-        return structuredClone(found)
-      },
-      list: async () => ({ data: [...sessions.values()] }),
-      create: async (input: { location: { directory: string } }) => structuredClone(sessions.get(session(`new${++ids}`, input.location.directory))),
-      remove: async () => {},
-      update: async () => {},
-      prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),
-      synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),
-      context: async () => [],
-      generate: async () => ({ text: "" }),
-      interrupt: async () => {},
-      wait: async () => {},
-    },
-  }
-  disposals.push((await plugin.setup(ctx as never)) as () => void)
-
-  const rpc = (method: string, input: unknown = {}) =>
-    handlers[method]!(input, {
-      error: (_: string, message: string) => {
-        throw new Error(message)
-      },
-    })
-  const call = async (tool: string, sessionID: string, input: unknown = {}) => (await tools.get(tool).execute(input, { sessionID })).content as string
-  const told = async (sessionID: string, part: string) => {
-    for (let i = 0; i < 100; i++) {
-      const found = prompts.find((item) => item.sessionID === sessionID && item.text.includes(part))
-      if (found) return found.text
-      await sleep(20)
-    }
-    throw new Error(`Nothing with "${part}" reached ${sessionID}`)
-  }
-  const emit = (type: string, sessionID: string) => {
-    sessions.get(sessionID).time.idle = Date.now()
-    for (const listener of listeners) if (listener.types.includes(type)) listener.push({ id: `${projectID}-evt-${++ids}`, type, data: { sessionID } })
-  }
-  const task = async (id: string) => ((await storage.get(`tasks/${projectID}`)) as any[]).find((item) => item.id === id)
-
-  /** A pull request with a commit of its own, which the stand-in serves as its head. */
-  const request = (number: number) => {
-    git(root, "checkout", "-q", "-b", `topic-${number}`)
-    const sha = commit(root, `file${number}.ts`, "one\ntwo\nthree")
-    const patch = git(root, "diff", "HEAD~1")
-    git(root, "checkout", "-q", "-")
-    forge.pull(number, `Change ${number}`, { head: sha, branch: `topic-${number}`, patch: `${patch}\n` })
-    return sha
-  }
-
-  return { forge, root, session, rpc, call, told, emit, task, request, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
-}
 
 describe("issue tools", () => {
   test("list, read, comment and create, signed, with strangers' text quoted", async () => {

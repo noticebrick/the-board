@@ -182,6 +182,18 @@ Agents read, comment on and open issues with the `board_issue_` tools. Starting 
 human's: agents have no tool for them, and their commands that call them are rejected. Issue and pull request text reaches
 an agent as quoted data, marked as no instruction to it.
 
+### Pull requests by themselves
+
+**Settings > Board > Pull requests** turns these on for one project. All are off at first, and only you change them.
+
+- **Review them by itself.** A Reviewer starts on a new pull request, and on new commits of one, once none has arrived for
+  three minutes. A commit is reviewed once, and a draft when it is ready. The board takes pull requests of its own account
+  and of people with write access to the repository; where the host does not tell who may write, the author counts as
+  without access. The activity feed names each pull request that was left. One that was open when you turned this on is
+  reviewed from its next commit. **Post those reviews** puts each result on its pull request.
+
+What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
+
 ### Standing wishes
 
 The **Board** page in Settings keeps a list of what you want from every agent, for example "Work in parallel" or "Test it

@@ -35,6 +35,9 @@ export type BoardOptions = Partial<QueueOptions> & {
   /** How often goals are moved on with nothing to prompt it, and how long after a turn ends. For tests. */
   goalTickMs?: number
   goalSettleMs?: number
+  /** How long a pull request's head has to stand still before an automatic review, and how often the host is asked. */
+  autoSettleMs?: number
+  autoPollMs?: number
 }
 
 export type Services = {
