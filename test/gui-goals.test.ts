@@ -317,6 +317,116 @@ describe.each(WIDTHS)("goals, %s", (_name, width) => {
     expect(byKey(host.draw(), "start-goal")).toBeDefined()
   })
 
+  test("the start dialog picks the kind, with what each does", async () => {
+    const host = await open([], width)
+    await host.press("start-goal")
+    const dialog = () => host.added.dialogs.get("goal").render(fakeView, {}) as Node
+    const radio = (kind: string) => byKey(dialog(), `goal-kind:${kind}`)!.props
+    expect(["steps", "bug", "split"].map((kind) => [radio(kind).text, radio(kind).checked])).toEqual([
+      ["Goal", true],
+      ["Find a bug", false],
+      ["One big change", false],
+    ])
+    for (const kind of ["steps", "bug", "split"]) expect(radio(kind).description.length).toBeGreaterThan(20)
+    radio("bug").onChange()
+    expect(radio("bug").checked).toBe(true)
+    expect(byKey(dialog(), "goal-text")!.props.placeholder).toBe("What goes wrong, and when?")
+    byKey(dialog(), "goal-text")!.props.editor.SetText("The list is empty.")
+    host.server.outputs.startGoal = { id: "g1", name: "Cora" }
+    byKey(dialog(), "goal-start")!.props.onPress()
+    await host.pass(100)
+    expect(host.sent("startGoal")).toEqual([{ text: "The list is empty.", kind: "bug" }])
+    await host.press("start-goal")
+    expect(radio("steps").checked).toBe(true)
+  })
+
+  const theory = (id: string, over: Partial<GoalStep> = {}) => step({ id, title: `The ${id}`, brief: `Is it the ${id}?`, role: "Investigator", theory: true, state: "done", worker: "ses_alma", reviewer: "ses_rev", ...over })
+
+  test("a bug shows its theories side by side with their verdicts", async () => {
+    const steps = [
+      theory("cache", { verdict: "holds", result: "It keeps old rows.", challenge: "Could not break it." }),
+      theory("clock", { verdict: "ruled_out" }),
+      theory("race", { verdict: "unclear" }),
+      theory("disk", { state: "reviewing" }),
+    ]
+    const host = await open([goal({ kind: "bug", steps, branch: "goal/g1" })], width)
+    expect(words(host.draw())).toContain("Find a bug · 3 of 4 theories checked")
+    await host.press("goal:g1")
+    const text = words(host.draw())
+    for (const part of ["Theories", "Alma · challenged by Rex", "Investigator: It keeps old rows.", "Challenger: Could not break it."]) expect(text).toContain(part)
+    const labels = ["cache", "clock", "race", "disk"].map((id) => byKey(host.draw(), `step:${id}`)!.props.label)
+    expect(labels).toEqual(["The cache, Holds", "The clock, Ruled out", "The race, Unclear", "The disk, Being challenged"])
+    expect(text).not.toContain("Branch")
+    expect(text).not.toContain("Is it the cache?")
+  })
+
+  test("a bug says its cause and shows the fix to approve, or that no theory survived", async () => {
+    const fix = step({ id: "fix", title: "Clear the cache", brief: "Clear it on reload." })
+    const theories = [theory("cache", { verdict: "holds" }), theory("clock", { verdict: "ruled_out" })]
+    const found = goal({ kind: "bug", status: "awaiting_approval", steps: [...theories, fix], conclusion: { theory: "cache", text: "Nothing clears it." } })
+    const none = goal({ id: "g2", kind: "bug", status: "done", steps: theories.map((s) => ({ ...s, verdict: "ruled_out" as const })), conclusion: { text: "Neither one." } })
+    const naming = goal({ id: "g3", kind: "bug", status: "planning", steps: theories })
+    const host = await open([found, none, naming], width)
+    expect(words(host.draw())).toContain("Concluding")
+    await host.press("goal:g1")
+    const text = words(host.draw())
+    for (const part of ["The fix waits for your approval", "Cause: The cache", "Nothing clears it.", "Fix", "Clear it on reload."]) expect(text).toContain(part)
+    expect(text.indexOf("Cause: The cache")).toBeLessThan(text.indexOf("Theories"))
+    expect(text).not.toContain("Is it the cache?")
+    await host.press("goal-back")
+    await host.press("goals-over")
+    expect(words(host.draw())).toContain("No theory survived")
+    await host.press("goal:g2")
+    expect(words(host.draw())).toContain("Neither one.")
+    expect(byKey(host.draw(), "goal-briefs")).toBeUndefined()
+  })
+
+  const part = (n: number, over: Partial<GoalStep> = {}) => step({ id: `p${n}`, title: `Part ${n}`, brief: `Only part ${n}.`, files: [`src/${n}.ts`], ...over })
+  const check = (ids: string[], over: Partial<GoalStep> = {}) => step({ id: "check", title: "Check it all", brief: "Run every test.", after: ids, ...over })
+
+  test("a split's plan shows the recipe once and the parts in short", async () => {
+    const parts = Array.from({ length: 30 }, (_, i) => part(i))
+    const host = await open([goal({ kind: "split", status: "awaiting_approval", recipe: "Say hello, not hi.", steps: [...parts, check(parts.map((s) => s.id))] })], width)
+    await host.press("goal:g1")
+    const text = words(host.draw())
+    expect(text.split("Say hello, not hi.")).toHaveLength(2)
+    for (const piece of ["Recipe for every part", "Parts", "src/29.ts", "Check it all", "Waits for 30 parts", "Run every test."]) expect(text).toContain(piece)
+    expect(text).not.toContain("Only part 3.")
+    expect(text.indexOf("Say hello")).toBeLessThan(text.indexOf("src/0.ts"))
+    await host.press("goal-briefs")
+    expect(words(host.draw())).toContain("Only part 3.")
+  })
+
+  test("a split shows its progress, what needs attention first and the finished parts in one fold", async () => {
+    const parts = [
+      part(1, { state: "done", worker: "ses_alma", result: "Done with it." }),
+      part(2),
+      part(3, { state: "working", worker: "ses_alma" }),
+      part(4, { state: "failed", worker: "ses_alma", reason: "The worker is stuck." }),
+      part(5, { state: "blocked", worker: "ses_alma", ask: "Accept it?" }),
+      part(6, { state: "cancelled" }),
+    ]
+    const host = await open([goal({ kind: "split", recipe: "Say hello.", steps: [...parts, check(["p1", "p2", "p3", "p4", "p5"])] })], width)
+    expect(words(host.draw())).toContain("One big change · 1 of 5 parts done")
+    await host.press("goal:g1")
+    const shown = () => walk(host.draw()).flatMap((node) => (String(node.props.key).startsWith("step:") ? [String(node.props.key).slice(5)] : []))
+    expect(shown()).toEqual(["p4", "p5", "p3", "p2", "check"])
+    expect(byKey(host.draw(), "decide:p5")).toBeDefined()
+    expect(walk(host.draw()).find((node) => node.props.label === "Parts done")!.props).toMatchObject({ value: 1, max: 5 })
+    expect(words(host.draw())).not.toContain("Done with it.")
+    await host.press("parts-done")
+    expect(shown()).toEqual(["p4", "p5", "p3", "p2", "p1", "p6", "check"])
+  })
+
+  test("long file names of a part wrap", async () => {
+    const path = `src/${"very-long-folder-name/".repeat(5)}lexer.ts`
+    const host = await open([goal({ kind: "split", status: "awaiting_approval", recipe: `Move ${path} and ${"go on. ".repeat(20)}`, steps: [part(1, { files: [path, path] }), check(["p1"])] })], width)
+    await host.press("goal:g1")
+    const body = walk(host.draw()).find((node) => String(node.props.key).startsWith("body:goals"))!
+    expect(unwrapped(body)).toEqual([])
+    expect(unbroken(body, width)).toEqual([])
+  })
+
   test("says when the goals do not load, and tries again", async () => {
     const host = fakeHost()
     host.server.refusals.goals = { ok: false, status: 500, text: "", json: { message: "The goals file is broken" } }
