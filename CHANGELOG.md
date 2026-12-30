@@ -4,6 +4,11 @@
 
 First public release.
 
+- Every tool is named `board_...` (`run_queued` is now `board_run_queued`, `task_update` is `board_task_update`, and so on;
+  `board_ask` keeps its name), so the chat shows which calls are the board's. An agent that calls an old name is told the new one, and
+  the saved instructions of roles are read with the new names. A permission rule of yours that names a tool needs the new name.
+- What a tool of the board answers starts with one line that says what was done, such as "Queued: Run the tests (q4)" or
+  "Task: Agent roles, Testing".
 - Goals. Give the board a larger piece of work and a Coordinator splits it into steps. Once you approve the plan, the board starts an agent
   for each step, has the work reviewed and merges it into a branch of the goal, which is yours to merge. It asks you when a step keeps
   failing, and pauses the goal at its spending limit.

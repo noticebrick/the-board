@@ -323,6 +323,9 @@ The plugin adds its rules to the system prompt (see [`AGENTS.md`](AGENTS.md)), s
 `board_ask`, track work with `board_task_update`, open PRs with `board_pr_create`, run heavy commands with `board_run_queued` and wait for
 a watcher's message instead of polling. Set `context: false` to leave them out and write your own.
 
+Every tool is named `board_...`, so the chat shows which calls are the board's ("Used board_run_queued"), and what a tool answers
+starts with one line that says what was done. A permission rule that allows or denies a tool names it that way too.
+
 | Tool                                                              | What it does                                                         |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `board_task_update`, `board_task_list`, `board_task_remove`                         | Create, update, list and remove roadmap tasks.                       |

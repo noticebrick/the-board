@@ -236,6 +236,11 @@ const RENAMED = [
 /** For a name OpenCode has no tool for: what the board's tool of that name is called now. */
 export const renamedTool = (tool: string) => (RENAMED.includes(tool) ? `${tool} is now board_${tool}: call that.` : undefined)
 
+const OLD_NAME = new RegExp(`(?<![\\w-])(${RENAMED.join("|")})(?![\\w-])`, "g")
+
+/** A text written before the tools were renamed, with the names they have now. */
+export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
+
 /** The message a tool call is refused with, or undefined when it may run. */
 export function refusalFor(tool: string, input: unknown): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE

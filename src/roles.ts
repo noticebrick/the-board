@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs"
 import type { ModelRef } from "./agent-messages.js"
+import { currentNames } from "./guard.js"
 import { JsonStore } from "./json-store.js"
 
 /**
@@ -122,7 +123,8 @@ const copyText = ({ access, copy }: AgentRole) => {
 export const roleText = (role: AgentRole) =>
   [
     `# Your role: ${role.name}`,
-    role.instructions,
+    // Saved with the agent when it started, and a role of the person's own is saved as they wrote it.
+    currentNames(role.instructions),
     ...copyText(role),
     ...(role.starts ? ["With this role you may start agents with board_agent_dispatch without asking the human for each one."] : []),
   ].join("\n\n")
