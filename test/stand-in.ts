@@ -16,6 +16,8 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   const posted: { method: string; path: string; body: any }[] = []
   let ids = 1000
   let base = "http://host"
+  /** The host refuses to say who may write. */
+  let secretive = false
 
   const at = () => `${base}/${owner}/${repo}`
   const day = (n: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + n * 3_600_000).toISOString()
@@ -27,6 +29,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     pulls,
     posted,
     writers,
+    keepWritersSecret: () => void (secretive = true),
     checks,
     comments: (number: number) => comments.get(number) ?? [],
     reviews: (number: number) => reviews.get(number) ?? [],
@@ -35,9 +38,9 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       comments.set(number, said.map(([login, text]) => ({ id: ++ids, user: { login }, body: text, created_at: day(number + 1) })))
       return host
     },
-    pull(number: number, title: string, { head = `head${number}`, branch = `topic-${number}`, body = "", author = "stranger", patch = "", mergeable = true, from = `${owner}/${repo}` } = {}) {
+    pull(number: number, title: string, { head = `head${number}`, branch = `topic-${number}`, body = "", author = "stranger", patch = "", mergeable = true, from = `${owner}/${repo}`, created = day(number) } = {}) {
       const lines = (sign: string) => patch.split("\n").filter((line) => line.startsWith(sign) && !line.startsWith(sign.repeat(3))).length
-      pulls.push({ id: ++ids, number, title, body, user: { login: author }, labels: [], created_at: day(number), state: "open", draft: false, mergeable, changed_files: patch ? 1 : 0, additions: lines("+"), deletions: lines("-"), head: { ref: branch, sha: head, repo: { full_name: from } }, base: { ref: "main", sha: "base" } })
+      pulls.push({ id: ++ids, number, title, body, user: { login: author }, labels: [], created_at: created, state: "open", draft: false, mergeable, changed_files: patch ? 1 : 0, additions: lines("+"), deletions: lines("-"), head: { ref: branch, sha: head, repo: { full_name: from } }, base: { ref: "main", sha: "base" } })
       comments.set(number, [])
       reviews.set(number, [])
       if (patch) patches.set(number, patch)
@@ -115,7 +118,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       }
       if (rest === "pulls" && request.method === "POST") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
-        host.pull(number, body.title, { body: body.body, branch: body.head, author: account })
+        host.pull(number, body.title, { body: body.body, branch: body.head, author: account, created: new Date().toISOString() })
         return json(pullRow(pulls.at(-1)!), 201)
       }
       if (rest === "pulls") return paged(pulls.filter((row) => row.state === "open").map(pullRow))
@@ -143,7 +146,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       if ((found = rest.match(/^pulls\/(\d+)\/reviews\/(\d+)\/comments$/))) return paged([])
       if ((found = rest.match(/^commits\/([^/]+)\/status$/))) return json({ statuses: page > 1 ? [] : (checks.get(found[1]!) ?? []) })
       if (rest.startsWith("branches/")) return json({ name: "main", user_can_merge: true })
-      if ((found = rest.match(/^collaborators\/([^/]+)\/permission$/))) return json({ permission: writers.has(decodeURIComponent(found[1]!)) ? "write" : "read" })
+      if ((found = rest.match(/^collaborators\/([^/]+)\/permission$/))) return secretive ? json({ message: "Must have admin access" }, 403) : json({ permission: writers.has(decodeURIComponent(found[1]!)) ? "write" : "read" })
       return missing()
     },
   }

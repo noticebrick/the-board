@@ -14,6 +14,8 @@ First public release.
   on the board and posted when you say so, or at once if you tick it at the start. Agents get `board_issue_list`,
   `board_issue_view`, `board_issue_comment`, `board_issue_create` and `board_result`. A fine-grained GitHub token also needs
   Issues (read and write).
+- **Pull requests by themselves**, per project and off until you turn it on in Settings: **Review them by itself** starts a
+  Reviewer on a new pull request of the board's agents or of someone with write access, and on new commits of one.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
   turns off.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a

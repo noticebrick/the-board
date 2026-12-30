@@ -2536,6 +2536,55 @@ function usedHere(accounts) {
   return used;
 }
 
+// src/gui/automation.ts
+var reason5 = (error) => error instanceof Error ? error.message : String(error);
+function createPullSettings(ctx, ui, input) {
+  const Toast = ctx.GetService("Toast");
+  let loaded;
+  let failed = "";
+  const load = async (feed) => {
+    const found = await feed.run("automation", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason5(error));
+    if (input.feed() !== feed)
+      return;
+    loaded = typeof found === "object" && typeof found.review === "boolean" ? found : undefined;
+    failed = typeof found === "string" ? found : "";
+    input.changed();
+  };
+  const reset = () => {
+    loaded = undefined;
+    failed = "";
+  };
+  const set = async (feed, change) => {
+    try {
+      await feed.run("saveAutomation", change);
+      Toast.Success("Setting saved");
+    } catch (error) {
+      Toast.Error("Could not save the setting", reason5(error));
+    }
+    await load(feed);
+  };
+  const toggle = (feed, key, title, description) => ui.settingsRow({ key: `row:pulls-${key}`, id: key === "review" ? "pulls" : `pulls-${key}`, title, description }, ui.switch({ key: `pulls-${key}`, label: title, checked: loaded[key], onChange: (event) => void set(feed, { [key]: !!event.checked }) }));
+  const section = (feed) => {
+    if (!feed || !loaded && !failed)
+      return null;
+    if (!loaded)
+      return ui.settingsList({ key: "pulls", title: "Pull requests" }, [ui.settingsRow({ key: "row:pulls-review", id: "pulls", title: "Pull requests", description: failed })]);
+    const { review, perDay, spent, repository, problem, passed } = loaded;
+    return ui.settingsList({ key: "pulls", title: "Pull requests" }, [
+      toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, review && problem, review && passed)),
+      review ? toggle(feed, "post", "Post those reviews", "Each one goes on its pull request as a comment") : null,
+      review ? ui.settingsRow({ key: "row:pulls-per-day", id: "pulls-per-day", title: "Automatic starts a day, at most", description: spent ? "Today's are used up" : "In this project" }, ui.select({
+        key: "pulls-per-day",
+        label: "Automatic starts a day, at most",
+        value: String(perDay),
+        options: [...new Set([1, 2, 3, 5, 10, 20, 50, perDay])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
+        onChange: (event) => void set(feed, { perDay: Number(event.value) })
+      })) : null
+    ]);
+  };
+  return { load, reset, section };
+}
+
 // src/gui/rules.ts
 var RULE_DIALOG = "rule";
 var WEEK = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
@@ -2573,7 +2622,7 @@ var lastWords = (rule) => {
     return `${run.agent}'s session is deleted`;
   return run.result ? `${run.agent}: ${run.result}` : `${run.agent} finished`;
 };
-var reason5 = (error) => error instanceof Error ? error.message : String(error);
+var reason6 = (error) => error instanceof Error ? error.message : String(error);
 function createRuleSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -2590,7 +2639,7 @@ function createRuleSettings(ctx, ui, input) {
   let saving = false;
   const usable = () => input.roles().filter((role) => !role.hidden);
   const load = async (feed) => {
-    const rules = await feed.run("rules", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason5(error));
+    const rules = await feed.run("rules", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason6(error));
     if (input.feed() !== feed)
       return;
     loaded = typeof rules === "object" && Array.isArray(rules.rules) ? rules : undefined;
@@ -2606,7 +2655,7 @@ function createRuleSettings(ctx, ui, input) {
       await feed.run(method, args);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(problem, reason5(error));
+      Toast.Error(problem, reason6(error));
     }
     await input.reload(feed);
   };
@@ -2618,7 +2667,7 @@ function createRuleSettings(ctx, ui, input) {
       else
         Toast.Success(made.status === "waiting" ? "Waiting for room" : made.agent ? `Started ${made.agent}` : "Starting");
     } catch (error) {
-      Toast.Error("Could not run the rule", reason5(error));
+      Toast.Error("Could not run the rule", reason6(error));
     }
     await input.reload(feed);
   };
@@ -2661,7 +2710,7 @@ function createRuleSettings(ctx, ui, input) {
       Toast.Success("Rule saved");
       Dialog.Close();
     } catch (error) {
-      Toast.Error("Could not save the rule", reason5(error));
+      Toast.Error("Could not save the rule", reason6(error));
     }
     saving = false;
     await input.reload(feed);
@@ -2786,7 +2835,7 @@ var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
 };
-var reason6 = (error) => error instanceof Error ? error.message : String(error);
+var reason7 = (error) => error instanceof Error ? error.message : String(error);
 function addSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -2821,12 +2870,16 @@ function addSettings(ctx, ui, input) {
     open: input.session,
     roles: () => roles ?? []
   });
+  const pulls = createPullSettings(ctx, ui, { feed: () => from, changed: () => changed.Fire() });
   setInterval(() => {
-    if (from && System.Now() - drawnAt < AWAY_MS)
-      rules.load(from);
+    if (!from || System.Now() - drawnAt >= AWAY_MS)
+      return;
+    rules.load(from);
+    pulls.load(from);
   }, RULES_MS);
   const load = async (feed) => {
     rules.load(feed);
+    pulls.load(feed);
     try {
       const [first, second, third, fourth, fifth] = await Promise.all([
         feed.run("accounts", {}),
@@ -2834,8 +2887,8 @@ function addSettings(ctx, ui, input) {
         feed.run("settings", {}).catch(() => {
           return;
         }),
-        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason6(error)),
-        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason6(error))
+        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason7(error)),
+        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason7(error))
       ]);
       if (from !== feed)
         return;
@@ -2850,7 +2903,7 @@ function addSettings(ctx, ui, input) {
     } catch (error) {
       if (from !== feed)
         return;
-      failed = reason6(error);
+      failed = reason7(error);
     }
     changed.Fire();
   };
@@ -2860,7 +2913,7 @@ function addSettings(ctx, ui, input) {
       Toast.Success(typeof done === "string" ? done : done(result));
       return true;
     } catch (error) {
-      Toast.Error(problem, reason6(error));
+      Toast.Error(problem, reason7(error));
       return false;
     } finally {
       await load(feed);
@@ -3183,6 +3236,7 @@ function addSettings(ctx, ui, input) {
       { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host", keywords: "footer attribution signature pull request issue comment review" },
+      { id: "pulls", title: "Pull requests", description: "Review them by itself", keywords: "pull request automatic review merge fix" },
       { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" }
     ],
     render: () => {
@@ -3194,6 +3248,7 @@ function addSettings(ctx, ui, input) {
           accounts = templates = options = roles = wishes = undefined;
           rolesFailed = wishesFailed = "";
           rules.reset();
+          pulls.reset();
         }
         from = feed;
         task.defer(() => void load(feed));
@@ -3254,6 +3309,7 @@ function addSettings(ctx, ui, input) {
           }) : more(`template:${template.id}`, `Options for ${template.name}`, () => void templateMenu(feed, template)))),
           ui.settingsRow({ key: "row:templates", id: "templates", title: "Add template", description: templates ? "A saved task that starts an agent" : waiting }, ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }))
         ]),
+        pulls.section(feed),
         rules.section(feed)
       ]);
     }
@@ -4020,7 +4076,7 @@ var FIRST_RETRIES = 8;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason7 = (error) => error instanceof Error ? error.message : String(error);
+var reason8 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const App = ctx.GetService("App");
   const Server = ctx.GetService("Server");
@@ -4261,7 +4317,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason7(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason8(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -4273,7 +4329,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason7(error));
+      Toast.Error(failed, reason8(error));
     }
     await load(feed);
   };
@@ -4467,7 +4523,7 @@ function setup(ctx, ui) {
       const { name } = await feed.run("startAgent", { task: text, ...choice?.value ? { role: choice.value } : {} });
       Toast.Success(`Started ${name}`);
     } catch (error) {
-      Toast.Error("Could not start the agent", reason7(error));
+      Toast.Error("Could not start the agent", reason8(error));
     }
     await load(feed);
   };
@@ -4481,7 +4537,7 @@ function setup(ctx, ui) {
     try {
       await feed.run("restart", { action });
     } catch (error) {
-      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason7(error));
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason8(error));
     }
     await load(feed);
   };
@@ -4491,7 +4547,7 @@ function setup(ctx, ui) {
       if (current)
         Toast.Success("The board is up to date");
     } catch (error) {
-      Toast.Error("Could not update the board", reason7(error));
+      Toast.Error("Could not update the board", reason8(error));
     }
     await load(feed);
   };
@@ -4616,7 +4672,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason7(error));
+          Toast.Error("Could not ask the agent", reason8(error));
       }
       await load(feed);
     },

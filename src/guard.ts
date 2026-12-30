@@ -216,10 +216,15 @@ export const personsCall = (command: string) => {
   if (callsComment(command)) return COMMENT_MESSAGE
   if (callsAction(command)) return ACTION_MESSAGE
   if (callsRules(command)) return RULES_MESSAGE
+  if (callsAutomation(command)) return AUTOMATION_MESSAGE
   return callsPanel(command) ? PANEL_MESSAGE : undefined
 }
 
 export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
+
+export const callsAutomation = (command: string) => calls(command, "saveAutomation")
+
+export const AUTOMATION_MESSAGE = "Only a person changes what the board does with pull requests by itself, on the board's settings page. Ask the human with board_ask."
 
 export const RULES_MESSAGE = "Only a person makes, changes and runs the rules that start agents, on the board's settings page. Ask the human with board_ask."
 

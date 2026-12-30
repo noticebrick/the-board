@@ -83,7 +83,14 @@ export type StartRequest = {
   role?: string
   instruction?: string
   post?: boolean
+  /** Start only while the pull request is at this commit. */
+  head?: string
 }
+
+/** As many started agents are at work as may be. */
+export class NoRoom extends Later {}
+/** The pull request is at another commit than the start was for. */
+export class Moved extends Error {}
 
 export type HandIn = {
   summary?: unknown
@@ -187,11 +194,12 @@ export function createActions({ store, services, directory, waits, record, holdi
       const repo = await repository()
       const target = await repo.read(on, number)
       if (target.state !== "open") throw new Error(`#${number} is ${target.state}.`)
+      if (request.head && target.head !== request.head) throw new Moved(`#${number} has new commits.`)
       const before = book.actions.filter((item) => item.kind === kind && item.url === target.url)
       if (by !== HUMAN) {
         if (kind === "fix" && !asker && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
         const working = await atWork(services)
-        if (working.length >= services.maxAgents()) throw new Later(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
+        if (working.length >= services.maxAgents()) throw new NoRoom(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
       }
       // The remembered choice is the button's: what starts by itself brings its own, and leaves it alone.
       const button = by === HUMAN

@@ -18,7 +18,7 @@ import { wakeProjects } from "./wake-projects.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
-import { registerAgentTools, registerDispatchTool, registerStatusTool, startWithRole } from "./tools/agents.js"
+import { atWork, registerAgentTools, registerDispatchTool, registerStatusTool, startWithRole } from "./tools/agents.js"
 import { globalState } from "./json-store.js"
 import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
@@ -72,6 +72,8 @@ import { WISH_EVERYWHERE, WISH_HERE, wishText } from "./wishes.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 import { ActionStore, createActions, type Actions } from "./actions.js"
+import { Automation, AutomationStore } from "./automation.js"
+import type { PullSettings } from "./automation-text.js"
 import { issueHandlers } from "./issue-handlers.js"
 import { writing } from "./made-with.js"
 import { registerIssueTools } from "./tools/issues.js"
@@ -252,6 +254,7 @@ export default Plugin.define({
     const ruleScope = projectID === "global" ? `${projectID}:${folder}` : projectID
     const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
     let actions: Actions | undefined
+    let automation: Automation | undefined
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
     // The human's standing wishes, and which of them are "this project's" here.
     const wishes = wishStore()
@@ -300,6 +303,11 @@ export default Plugin.define({
       },
       ...reviewHandlers({ forge, entries: () => store.list(), repository: () => actions!.repository(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
       ...issueHandlers({ actions: () => actions!, forge, roles: () => roles.list(), notify: () => notify() }),
+      automation: async () => automation!.view(),
+      saveAutomation: async (input) => {
+        await automation!.save(input as Partial<PullSettings>)
+        return {}
+      },
       goals: async () => ({ goals: await goals.views() }),
       startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),
       approveGoal: async (input) => {
@@ -918,6 +926,22 @@ export default Plugin.define({
       holding: () => restart.holding,
       madeWith,
     })
+    automation = new Automation(
+      {
+        store: new AutomationStore(ctx.storage, `automation/${ruleScope}`),
+        actions: () => actions!,
+        forge,
+        full: async () => (await atWork(services)).length >= maxAgents(),
+        holding: () => restart.holding,
+        standby: () => queue.standby,
+        record: (item) => activityLog.record(item),
+        changed: notify,
+        settleMs: options.autoSettleMs,
+        pollMs: options.autoPollMs,
+      },
+      ruleScope,
+    )
+    automation.start()
     // What an agent's tool call writes on a git host says what it was made with.
     const signing = (editor: Editor) =>
       ({
@@ -977,6 +1001,7 @@ export default Plugin.define({
       prWatchers.stop()
       goalRunner.dispose()
       ruleEngine.stop()
+      automation.stop()
       recorder.dispose()
       usage.stop()
       userActive.abort()
