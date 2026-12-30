@@ -1,20 +1,25 @@
 import { JsonStore } from "./json-store.js"
 
+/** The color of a status: orange waits for the human, red is stuck, blue is being worked on, green is done, grey is not moving. */
+export type TaskTone = "warning" | "danger" | "accent" | "success" | "muted"
+
 export const TASK_STATUSES = [
-  { id: "waiting_human", label: "Needs you", description: "Waiting for the human: an answer, an approval or something only they can do.", urgency: 0 },
-  { id: "blocked", label: "Blocked", description: "Cannot continue until something other than the human changes.", urgency: 0.1 },
-  { id: "in_review", label: "In review", description: "Work is done and a PR is waiting for review or merge.", urgency: 0.5 },
-  { id: "ready", label: "Ready", description: "Done and tested, but not merged, released or live yet.", urgency: 0.6 },
-  { id: "verifying", label: "Testing", description: "Written, and being tested or tried out.", urgency: 0.75 },
-  { id: "working", label: "Working", description: "An agent is working on it now.", urgency: 0.85 },
-  { id: "pending", label: "Pending", description: "Planned, but nobody has started it.", urgency: 0.95 },
-  { id: "paused", label: "On hold", description: "Put aside on purpose, to be picked up later.", urgency: 0.97 },
-  { id: "completed", label: "Completed", description: "Finished: the work is done and its PRs are merged. The task stays on the roadmap as a record.", urgency: 1 },
-  { id: "cancelled", label: "Cancelled", description: "Dropped or replaced: it will not be done. The task stays on the roadmap as a record; say why in the note.", urgency: 1 },
+  { id: "waiting_human", label: "Needs you", description: "Waiting for the human: an answer, an approval or something only they can do.", urgency: 0, tone: "warning" },
+  { id: "blocked", label: "Blocked", description: "Cannot continue until something other than the human changes.", urgency: 0.1, tone: "danger" },
+  { id: "in_review", label: "In review", description: "Work is done and a PR is waiting for review or merge.", urgency: 0.5, tone: "warning" },
+  { id: "ready", label: "Ready", description: "Done and tested, but not merged, released or live yet.", urgency: 0.6, tone: "warning" },
+  { id: "verifying", label: "Testing", description: "Written, and being tested or tried out.", urgency: 0.75, tone: "accent" },
+  { id: "working", label: "Working", description: "An agent is working on it now.", urgency: 0.85, tone: "accent" },
+  { id: "pending", label: "Pending", description: "Planned, but nobody has started it.", urgency: 0.95, tone: "muted" },
+  { id: "paused", label: "On hold", description: "Put aside on purpose, to be picked up later.", urgency: 0.97, tone: "muted" },
+  { id: "completed", label: "Completed", description: "Finished: the work is done and its PRs are merged. The task stays on the roadmap as a record.", urgency: 1, tone: "success" },
+  { id: "cancelled", label: "Cancelled", description: "Dropped or replaced: it will not be done. The task stays on the roadmap as a record; say why in the note.", urgency: 1, tone: "muted" },
 ] as const
 
 export type TaskStatusID = (typeof TASK_STATUSES)[number]["id"]
 export const TASK_STATUS_IDS = TASK_STATUSES.map((s) => s.id) as TaskStatusID[]
+
+export const taskTone = (status: string): TaskTone => TASK_STATUSES.find((s) => s.id === status)?.tone ?? "muted"
 
 /** Nothing more happens to the task: it is done, or it was dropped. */
 export const isClosed = (task: { status: TaskStatusID }) => task.status === "completed" || task.status === "cancelled"

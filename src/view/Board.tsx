@@ -17,13 +17,13 @@ import { projectAccountLabel } from "./project-accounts.js"
 import { NO_ACCOUNT } from "./project-accounts.js"
 import { buildRoadmap } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
-import { canArchive, deletionScope, TASK_STATUSES, type Task } from "../tasks.js"
+import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
 import { createTemplates } from "./Templates.js"
 import type { BoardHost } from "./host.js"
 
-type Tone = "success" | "warning" | "danger" | "neutral"
+type Tone = "success" | "warning" | "danger" | "accent" | "neutral"
 type Tab = "prs" | "questions" | "roadmap" | "agents" | "activity"
 
 const TABS: { id: Tab; label: string; key: string }[] = [
@@ -179,6 +179,7 @@ export function Board(props: { host: BoardHost }) {
     if (tone === "muted" || tone === "neutral") return theme.text.muted
     if (tone === "success") return theme.success
     if (tone === "warning") return theme.warning
+    if (tone === "accent") return theme.info
     return theme.error
   }
 
@@ -1107,7 +1108,7 @@ export function Board(props: { host: BoardHost }) {
                           <text flexShrink={1} wrapMode="none" fg={hot() ? theme.selected.text : theme.text.base}>
                             {clip(item.title, narrow() ? Math.max(8, host.columns() - 10) : 70)}
                           </text>
-                          <text flexShrink={0} fg={ramp(status()?.urgency ?? 1)}>
+                          <text flexShrink={0} fg={color(taskTone(item.status))}>
                             {`${narrow() ? "" : " "}(${status()?.label ?? item.status})`}
                           </text>
                         </box>
@@ -1419,7 +1420,7 @@ export function Board(props: { host: BoardHost }) {
                     {prText()}
                   </text>
                 </Show>
-                <text flexShrink={0} fg={row.archived ? treeGray : ramp(status()?.urgency ?? 1)}>
+                <text flexShrink={0} fg={row.archived ? treeGray : color(taskTone(row.task.status))}>
                   {statusText()}
                 </text>
                 <Show when={besideText()}>

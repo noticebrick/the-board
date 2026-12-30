@@ -4,6 +4,8 @@
 
 First public release.
 
+- Task statuses have a color per kind: orange waits for you, red is blocked, blue is being worked on, green is
+  completed, and grey is not moving (pending, on hold, cancelled).
 - A new Activity tab (`5`) lists what every agent did, newest first: tasks, PRs, commands, questions, and agents that started,
   stopped or failed. Selecting an item opens what it is about.
 - The Agents tab marks an agent that looks stuck, with the reason: quiet for 15 minutes (the `stuckMinutes` option) with an
