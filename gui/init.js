@@ -948,7 +948,9 @@ function actionsFor(on, state = {}) {
     return { main: "review", more: ["fix"] };
   return { more: ["review", "fix"] };
 }
-var openFindings = (findings) => findings.filter((finding) => finding.state === "open").toSorted((a, b) => a.priority.localeCompare(b.priority));
+var stands = (finding) => finding.state === "open" || finding.state === "rejected";
+var openFindings = (findings) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority));
+var findingState = (finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn" })[finding.state];
 var sameURL = (a, b) => !!a && a.toLowerCase() === b.toLowerCase();
 function workOn(url, actions, findings) {
   const own = actions.filter((action) => sameURL(action.url, url));
@@ -968,10 +970,11 @@ var BROKEN = ["resolving_conflicts", "fixing_ci"];
 var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
 var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
 var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
-var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => f.state === "open" && action.result?.findings.includes(f.id)) ? "findings" : "done";
+var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
 function statusLine(action, findings = []) {
+  const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : "";
   if (action.state === "working")
-    return `${action.agent} is ${KINDS[action.kind].doing}`;
+    return [`${action.agent} is ${KINDS[action.kind].doing}`, round].filter(Boolean).join(" · ");
   if (action.state === "stopped")
     return `${action.agent} stopped: ${action.reason ?? "no result"}`;
   const head = `${KINDS[action.kind].done[0].toUpperCase()}${KINDS[action.kind].done.slice(1)} by ${action.agent}`;
@@ -979,7 +982,7 @@ function statusLine(action, findings = []) {
     return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head;
   const own = findings.filter((finding) => action.result?.findings.includes(finding.id));
   const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
-  return [head, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
+  return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
 }
 var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR" };
 var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result" };
@@ -1789,7 +1792,7 @@ function createItems(ctx, ui, host) {
     const link = (key, text, run, variant = "ghost") => ui.button({ key, text, size: "small", variant, onPress: on(run) });
     const prose = (source) => ui.markdown({ source, size: "normal" });
     const finding = (item) => ui.col({ key: `finding:${item.id}`, w: "full", gap: 2 }, [
-      ui.text(fitted(`${item.id} · ${item.priority} · ${item.title}${item.state === "fixed" ? " · fixed" : ""}`, 36), { size: 13, lineHeight: 18, weight: "medium", color: item.state === "fixed" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
+      ui.text(fitted([item.id, item.priority, item.title, findingState(item)].filter(Boolean).join(" · "), 36), { size: 13, lineHeight: 18, weight: "medium", color: findingState(item) && item.state !== "rejected" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
       item.file ? muted(fitted(item.line ? `${item.file}:${item.line}` : item.file, 36), { selectable: true }) : null,
       prose(item.body),
       item.fix ? prose(`Suggested fix: ${item.fix}`) : null
@@ -2564,22 +2567,29 @@ function createPullSettings(ctx, ui, input) {
     await load(feed);
   };
   const toggle = (feed, key, title, description) => ui.settingsRow({ key: `row:pulls-${key}`, id: key === "review" ? "pulls" : `pulls-${key}`, title, description }, ui.switch({ key: `pulls-${key}`, label: title, checked: loaded[key], onChange: (event) => void set(feed, { [key]: !!event.checked }) }));
+  const number = (feed, key, title, description, choices) => {
+    const id = key === "perDay" ? "pulls-per-day" : "pulls-rounds";
+    return ui.settingsRow({ key: `row:${id}`, id, title, description }, ui.select({
+      key: id,
+      label: title,
+      value: String(loaded[key]),
+      options: [...new Set([...choices, loaded[key]])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
+      onChange: (event) => void set(feed, { [key]: Number(event.value) })
+    }));
+  };
   const section = (feed) => {
     if (!feed || !loaded && !failed)
       return null;
     if (!loaded)
       return ui.settingsList({ key: "pulls", title: "Pull requests" }, [ui.settingsRow({ key: "row:pulls-review", id: "pulls", title: "Pull requests", description: failed })]);
-    const { review, perDay, spent, repository, problem, passed } = loaded;
+    const { review, fix, spent, repository, problem, passed } = loaded;
+    const on = review || fix;
     return ui.settingsList({ key: "pulls", title: "Pull requests" }, [
-      toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, review && problem, review && passed)),
-      review ? toggle(feed, "post", "Post those reviews", "Each one goes on its pull request as a comment") : null,
-      review ? ui.settingsRow({ key: "row:pulls-per-day", id: "pulls-per-day", title: "Automatic starts a day, at most", description: spent ? "Today's are used up" : "In this project" }, ui.select({
-        key: "pulls-per-day",
-        label: "Automatic starts a day, at most",
-        value: String(perDay),
-        options: [...new Set([1, 2, 3, 5, 10, 20, 50, perDay])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
-        onChange: (event) => void set(feed, { perDay: Number(event.value) })
-      })) : null
+      toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, on && problem, on && passed)),
+      toggle(feed, "fix", "Review and fix until clean", "Findings of a review go to the pull request's agent or a fixer, then it is reviewed again. P3 findings do not hold it up."),
+      fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
+      on ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
+      on ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null
     ]);
   };
   return { load, reset, section };

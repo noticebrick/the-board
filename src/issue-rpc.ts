@@ -35,7 +35,7 @@ const detail = object(
 )
 
 const finding = object(
-  { id: str, priority: { enum: ["P0", "P1", "P2", "P3"] }, title: str, body: str, fix: str, file: str, line: num, state: { enum: ["open", "fixed"] }, round: num, commit: str, fixedIn: str },
+  { id: str, priority: { enum: ["P0", "P1", "P2", "P3"] }, title: str, body: str, fix: str, file: str, line: num, state: { enum: ["open", "fixed", "rejected", "withdrawn"] }, round: num, commit: str, fixedIn: str, reason: str, disputed: bool, claimed: num },
   ["id", "priority", "title", "body", "state", "round"],
 )
 
@@ -59,12 +59,13 @@ const action = object(
     reason: str,
     head: str,
     round: num,
-    result: object({ summary: str, checked: str, findings: strings, fixed: strings }, ["summary", "checked", "findings", "fixed"]),
+    result: object({ summary: str, checked: str, findings: strings, fixed: strings, rejected: strings }, ["summary", "checked", "findings", "fixed"]),
     model: str,
     posted: object({ at: num, url: str }, ["at", "url"]),
     posting: bool,
     problem: str,
     pr: str,
+    loop: object({ round: num, of: num }, ["round", "of"]),
   },
   ["id", "kind", "on", "title", "by", "post", "sessionID", "agent", "startedAt", "state", "round"],
 )

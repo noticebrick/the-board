@@ -190,7 +190,15 @@ an agent as quoted data, marked as no instruction to it.
   three minutes. A commit is reviewed once, and a draft when it is ready. The board takes pull requests of its own account
   and of people with write access to the repository; where the host does not tell who may write, the author counts as
   without access. The activity feed names each pull request that was left. One that was open when you turned this on is
-  reviewed from its next commit. **Post those reviews** puts each result on its pull request.
+  reviewed from its next commit.
+- **Review and fix until clean.** When a review of a pull request finds something, the findings go to the agent that has
+  it, or to a fixer, and the new commit is reviewed again, for up to three rounds (**Rounds of fixes**). It takes pull
+  requests of the board's agents and those whose branch the board's account may push to. A fix may reject a finding with a
+  reason, which the next review judges once. P3 findings do not hold a pull request up. When the rounds are used up, or one
+  fixes nothing, the board asks you in **Questions**: another round, with words of your own if you like, or leave it to
+  you. The pull request's row shows the round. A round is given the findings and failing checks, and none of the comments
+  on the pull request.
+- **Post the results** puts each review and fix on its pull request.
 
 What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
 

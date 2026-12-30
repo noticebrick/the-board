@@ -1,4 +1,4 @@
-import { buttonsFor, goalFromIssue, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { buttonsFor, findingState, goalFromIssue, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -361,7 +361,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     const prose = (source: string) => ui.markdown({ source, size: "normal" })
     const finding = (item: Finding) =>
       ui.col({ key: `finding:${item.id}`, w: "full", gap: 2 }, [
-        ui.text(fitted(`${item.id} · ${item.priority} · ${item.title}${item.state === "fixed" ? " · fixed" : ""}`, 36), { size: 13, lineHeight: 18, weight: "medium", color: item.state === "fixed" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
+        ui.text(fitted([item.id, item.priority, item.title, findingState(item)].filter(Boolean).join(" · "), 36), { size: 13, lineHeight: 18, weight: "medium", color: findingState(item) && item.state !== "rejected" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
         item.file ? muted(fitted(item.line ? `${item.file}:${item.line}` : item.file, 36), { selectable: true }) : null,
         prose(item.body),
         item.fix ? prose(`Suggested fix: ${item.fix}`) : null,

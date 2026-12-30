@@ -7,7 +7,7 @@ import { MAX_BODY, NOTICE, quoted } from "./rules.js"
 const HAND_IN = "Hand in with board_result, once. The board writes the message from it, and a reply alone hands nothing in. It can be posted publicly as written: name no other repository or project and no folder of this machine."
 
 export type Brief = {
-  action: Pick<Action, "kind" | "on" | "number" | "url" | "title" | "by" | "instruction" | "head" | "taskID">
+  action: Pick<Action, "kind" | "on" | "number" | "url" | "title" | "by" | "instruction" | "head" | "taskID" | "loop">
   /** The text of the issue or pull request, from the host. */
   target: { title: string; body: string; author: string; comments: { author: string; body: string }[] }
   writer?: boolean
@@ -21,11 +21,16 @@ export type Brief = {
   remote?: string
   /** The branch is in another repository, so nothing can be pushed to it. */
   fork?: boolean
+  /** The agent has the pull request, so also a branch elsewhere is its own. */
+  owned?: boolean
 }
 
-function task({ action, findings = [], failing = [], conflicts, base, branch, remote, fork }: Brief): string[] {
+const listed = (heading: string, findings: Finding[], reasons = false) =>
+  findings.length ? [`${heading}\n${findings.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}${reasons ? `: ${f.reason}` : ""}`).join("\n")}`] : []
+
+function task({ action, findings = [], failing = [], conflicts, base, branch, remote, fork, owned }: Brief): string[] {
   const n = action.number
-  const open = openFindings(findings)
+  const open = openFindings(findings).filter((f) => f.state === "open")
   if (action.kind === "implement")
     return [
       `Resolve issue #${n}, quoted below, in your copy of the repository. Commit on your branch, push it and open a pull request with board_pr_create, passing \`${action.taskID}\` as \`task\`. The description says what changed and why, how it was checked and what is left, and holds the line "Closes #${n}". The board keeps that task. The pull request is the result of this work.`,
@@ -36,21 +41,26 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
     return [
       `Review pull request #${n}. Your copy is at its head commit ${action.head?.slice(0, 12)}${base ? `; see the change with \`git diff ${remote}/${base}...HEAD\`` : ""}. Change nothing.`,
       "Report what this change introduces: real, specific and shown by the code. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and its line in the new version, what happens, and a suggested fix. `summary` is a short verdict, `checked` is what you checked and what you could not.",
-      ...(open.length ? [`Still open from earlier reviews. List the ids that are fixed now in \`fixed\`, and leave the open ones out of \`findings\`:\n${open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}`).join("\n")}`] : []),
+      ...listed("Still open from earlier reviews. List the ids that are fixed now in `fixed`, and leave the open ones out of `findings`:", open),
+      ...listed("A fix says these are fixed. List in `reopened` the ids that are not:", findings.filter((f) => f.state === "fixed" && f.claimed)),
+      ...listed("A fix rejects these, for the reason given. List in `withdrawn` the ids whose reason holds; the others stay open:", findings.filter((f) => f.state === "rejected"), true),
       HAND_IN,
     ]
   return [
     `Fix what is wrong with pull request #${n}:`,
     [
-      ...open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}: ${oneLine(f.body, 600)}`),
+      ...open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}: ${oneLine(f.body, 600)}${f.disputed ? " (rejected once and upheld)" : ""}`),
       ...failing.map((name) => `- The check "${oneLine(name, 120)}" fails.`),
       ...(conflicts ? [`- It has conflicts with ${base ?? "its base"}: merge the base into the branch and resolve them.`] : []),
-      "- Every review thread and comment below that asks for a change.",
+      ...(action.loop ? [] : ["- Every review thread and comment below that asks for a change."]),
     ].join("\n"),
-    fork
+    fork && owned
+      ? "Change only what these need. Commit and push to the branch of your pull request. One round: push once and hand in without waiting for CI."
+      : fork
       ? "The branch is in another repository and cannot be pushed to: commit in your copy and describe the change in your result."
       : `Change only what these need. Commit and push to the branch of the pull request${branch ? `: \`git push ${remote} HEAD:${branch}\`` : ""}. One round: push once and hand in without waiting for CI. A failure that is not the code's doing (flaky, infrastructure) gets no change, and you say so.`,
     "In board_result, `summary` says for each item what you fixed, with the commit, and what you did not. List the ids of the findings you fixed in `fixed`, and `checked` is how you checked it.",
+    ...(open.length ? ["A finding that is wrong goes in `rejected` with your reason; a review judges it once."] : []),
     HAND_IN,
   ]
 }

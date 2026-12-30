@@ -6,6 +6,8 @@ const none = { type: "object", additionalProperties: false } as const
 const settings = {
   review: { type: "boolean" },
   post: { type: "boolean" },
+  fix: { type: "boolean" },
+  rounds: { type: "number" },
   perDay: { type: "number" },
 } as const
 
@@ -23,7 +25,7 @@ export const automationMethods = {
         /** The day's starts are used up. */
         spent: { type: "boolean" },
       },
-      required: ["review", "post", "perDay", "spent"],
+      required: ["review", "post", "fix", "rounds", "perDay", "spent"],
       additionalProperties: false,
     },
   },

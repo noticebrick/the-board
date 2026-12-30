@@ -18,6 +18,7 @@ import {
   type ActionsView,
   type Finding,
   type HostItems,
+  findingState,
 } from "../action-text.js"
 import type { Item, On } from "../forge/issues.js"
 import { errorText as message } from "../refusal.js"
@@ -416,8 +417,8 @@ export function createItems(input: {
                 <For each={found(action)}>
                   {(item) => (
                     <box flexDirection="column" flexShrink={0}>
-                      <text attributes={TextAttributes.BOLD} wrapMode="word" fg={item.state === "fixed" ? theme.text.muted : theme.text.base}>
-                        {`${item.id} · ${item.priority} · ${item.title}${item.state === "fixed" ? " · fixed" : ""}`}
+                      <text attributes={TextAttributes.BOLD} wrapMode="word" fg={findingState(item) && item.state !== "rejected" ? theme.text.muted : theme.text.base}>
+                        {[item.id, item.priority, item.title, findingState(item)].filter(Boolean).join(" · ")}
                       </text>
                       <Show when={item.file}>
                         <text wrapMode="char" fg={theme.text.muted}>

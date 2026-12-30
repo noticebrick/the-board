@@ -62,7 +62,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
-      if (!rest) return json({ default_branch: "main", allow_merge_commits: true })
+      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, permissions: { push: true } })
       if (rest === "issues" && request.method === "GET") return paged(issues.filter((row) => row.state === "open").map(issueRow))
       if (rest === "issues") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1

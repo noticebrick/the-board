@@ -73,6 +73,8 @@ export type StartRequest = {
   post?: boolean
   /** Start only while the pull request is at this commit. */
   head?: string
+  /** A round of "Review and fix until clean", which counts its own rounds. */
+  loop?: { round: number; of: number }
 }
 
 /** As many started agents are at work as may be. */
@@ -85,6 +87,12 @@ export type HandIn = {
   checked?: unknown
   findings?: { priority?: string; title?: string; body?: string; fix?: string; file?: string; line?: number }[]
   fixed?: string[]
+  /** A fix: findings it holds to be wrong, and why. */
+  rejected?: { id?: string; reason?: string }[]
+  /** A review: findings called fixed that are not. */
+  reopened?: string[]
+  /** A review: rejected findings whose reason holds. */
+  withdrawn?: string[]
 }
 
 export type ActionDeps = {
@@ -185,7 +193,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       if (request.head && target.head !== request.head) throw new Moved(`#${number} has new commits.`)
       const before = book.actions.filter((item) => item.kind === kind && item.url === target.url)
       if (by !== HUMAN) {
-        if (kind === "fix" && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
+        if (kind === "fix" && !request.loop && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
         const working = await atWork(services)
         if (working.length >= services.maxAgents()) throw new NoRoom(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`)
       }
@@ -202,7 +210,8 @@ export function createActions({ store, services, directory, waits, record, holdi
           owner = { sessionID: entry.sessionID, agent: await names.assign(entry.sessionID, async () => true) }
       }
       const info = kind === "fix" ? await prInfo(forge, target.url) : undefined
-      const threads = kind === "fix" ? await conversations(forge, target.url, false) : undefined
+      // A round nobody watches is given the findings, not what anyone may have written on the pull request.
+      const threads = kind === "fix" && !request.loop ? await conversations(forge, target.url, false) : undefined
       const writer = await repo.canWrite(target)
 
       let agent = owner
@@ -232,6 +241,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         state: "working",
         ...(target.head ? { head: target.head } : {}),
         round: before.length + 1,
+        ...(request.loop ? { loop: request.loop } : {}),
       }
       await tasks.upsert(
         {
@@ -250,7 +260,8 @@ export function createActions({ store, services, directory, waits, record, holdi
       })
       const brief: Brief = {
         action,
-        target,
+        target: request.loop && kind === "fix" ? { ...target, comments: [] } : target,
+        owned: !!request.loop && !!owner,
         writer,
         findings: book.findings[target.url],
         failing: info?.checks.failing,
@@ -347,20 +358,44 @@ export function createActions({ store, services, directory, waits, record, holdi
       const fix = clean(finding.fix, 4000)
       return { priority, title, body, ...(fix ? { fix } : {}), ...(file ? { file } : {}), ...(Number.isInteger(finding.line) && finding.line! > 0 ? { line: finding.line } : {}) }
     })
+    const rejections = (given.rejected ?? []).map((item) => {
+      const reason = oneLine(clean(item.reason, 1000), 1000)
+      if (!item.id || !reason) throw new Error("A rejected finding needs its id and the reason.")
+      return { id: item.id, reason }
+    })
     const model = (await sessionInfo(sessionID))?.model?.id
     const at = action.on === "pr" && action.kind === "fix" ? await repository().then((repo) => repo.head(action.number!)).catch(() => undefined) : action.head
     const done = await store.change((book) => {
       const key = action.url ?? action.id
       const all = (book.findings[key] ??= [])
+      const find = (id: string | undefined, ...states: Finding["state"][]) => all.find((item) => item.id === id && states.includes(item.state))
+      const fixing = action.kind === "fix"
       const fixed = (given.fixed ?? []).filter((id) => {
-        const finding = all.find((item) => item.id === id && item.state === "open")
-        if (finding) Object.assign(finding, { state: "fixed" as const, ...(at ? { fixedIn: at } : {}) })
+        const finding = find(id, "open", "rejected")
+        if (finding) Object.assign(finding, { state: "fixed" as const, claimed: fixing ? now() : undefined, ...(at ? { fixedIn: at } : {}) })
         return !!finding
       })
+      const rejected = fixing
+        ? rejections.filter(({ id, reason }) => {
+            const finding = find(id, "open")
+            if (finding) Object.assign(finding, { reason, ...(finding.disputed ? {} : { state: "rejected" as const, disputed: true, claimed: now() }) })
+            return finding?.state === "rejected"
+          })
+        : []
+      if (action.kind === "review") {
+        // What a fix said before this review started is judged by it: left unnamed, a fix holds and a rejection does not.
+        const judged = all.filter((item) => item.claimed !== undefined && action.startedAt >= item.claimed)
+        for (const id of given.withdrawn ?? []) Object.assign(find(id, "rejected") ?? {}, { state: "withdrawn" as const })
+        for (const id of given.reopened ?? []) Object.assign(find(id, "fixed") ?? {}, { state: "open" as const, fixedIn: undefined })
+        for (const finding of judged) {
+          delete finding.claimed
+          if (finding.state === "rejected") finding.state = "open"
+        }
+      }
       const added = found.map((finding, index): Finding => ({ id: `F${all.length + index + 1}`, ...finding, state: "open", round: action.round, ...(action.head ? { commit: action.head } : {}) }))
       all.push(...added)
       const stored = book.actions.find((item) => item.id === action.id)!
-      Object.assign(stored, { result: { summary, checked, findings: added.map((f) => f.id), fixed }, state: "done", finishedAt: now(), reason: undefined, model })
+      Object.assign(stored, { result: { summary, checked, findings: added.map((f) => f.id), fixed, ...(rejected.length ? { rejected: rejected.map((r) => r.id!) } : {}) }, state: "done", finishedAt: now(), reason: undefined, model })
       return { action: stored, findings: all, added }
     })
     await move(done.action, "completed")

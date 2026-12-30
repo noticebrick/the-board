@@ -255,6 +255,7 @@ export default Plugin.define({
     const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
     let actions: Actions | undefined
     let automation: Automation | undefined
+    const automationStore = new AutomationStore(ctx.storage, `automation/${ruleScope}`)
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
     // The human's standing wishes, and which of them are "this project's" here.
     const wishes = wishStore()
@@ -637,8 +638,10 @@ export default Plugin.define({
     const deliver = async (id: string) => {
       const question = await questions.get(id)
       if (!question || question.delivered) return
-      // The answer to a goal's question is the board's to act on.
-      if (await goals.answered(question)) {
+      // The answer to a goal's question, or to one about fix rounds, is the board's to act on.
+      const fixes = await automationStore.answered(question)
+      if (fixes) automation?.kick()
+      if (fixes || (await goals.answered(question))) {
         await questions.markDelivered(question.id)
         return notify()
       }
@@ -928,9 +931,17 @@ export default Plugin.define({
     })
     automation = new Automation(
       {
-        store: new AutomationStore(ctx.storage, `automation/${ruleScope}`),
+        store: automationStore,
         actions: () => actions!,
         forge,
+        entries: () => store.list(),
+        ask: async (sessionID, question, context, choices) => {
+          const waiting = (await questions.list()).find((item) => item.status === "pending" && item.sessionID === sessionID && item.question === question)
+          if (waiting) return waiting.id
+          const asked = await questions.ask({ sessionID, agent: (await names.all())[sessionID] ?? null, branch: null, question, context, options: choices })
+          notify()
+          return asked.id
+        },
         full: async () => (await atWork(services)).length >= maxAgents(),
         holding: () => restart.holding,
         standby: () => queue.standby,
