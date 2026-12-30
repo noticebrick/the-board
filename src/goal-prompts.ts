@@ -234,10 +234,11 @@ export function doneText(goal: EngineGoal) {
       ...(worked.length ? [results(goal, worked), merged ? branch : "The work is in the project folder."] : []),
       `Reply to the human with ${goal.conclusion?.theory ? "the cause and the evidence for it" : "that no theory survived and what was ruled out"}${worked.length ? ", what was done about it and what is left" : ""}.`,
     ].join("\n\n")
+  if (goal.status === "cancelled") return [`# The goal "${goal.title}" is over`, "Every step of it was stopped.", results(goal, goal.steps), "Reply to the human with what was tried and what is left."].join("\n\n")
   return [
     `# The goal "${goal.title}" is done`,
     results(goal, goal.steps),
-    goal.branch ? branch : "The work is in the project folder.",
+    merged ? branch : goal.branch ? "Nothing was merged." : "The work is in the project folder.",
     "Reply to the human with what was done, on which branch, how it was checked and what is left.",
   ].join("\n\n")
 }

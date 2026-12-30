@@ -202,15 +202,15 @@ const askText = {
 }
 
 /**
- * Which of a step's copies can go: the reviewer's after its verdict, the worktree once the step is done, or with the whole
- * goal cancelled. Neither goes while its agent is still in a turn.
+ * Which of a step's copies can go: the reviewer's after its verdict, the worktree once the step is done or stopped, or with
+ * the whole goal cancelled. Neither goes while its agent is still in a turn.
  */
 export function removable(goal: EngineGoal, facts: Facts, step: GoalStep) {
   const mark = goal.marks[step.id]
   const idle = (id?: string) => !id || facts.agents[id]?.state !== "working"
   return {
     copy: !!mark?.copy && (!!mark.verdict || settled(step)) && idle(step.reviewer),
-    tree: !!mark?.tree && !mark.kept && (step.state === "done" || goal.status === "cancelled") && idle(step.worker),
+    tree: !!mark?.tree && !mark.kept && (settled(step) || goal.status === "cancelled") && idle(step.worker),
   }
 }
 

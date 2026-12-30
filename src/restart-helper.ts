@@ -2,6 +2,7 @@
 // every project folder, which loads the plugin there so that what was held goes on.
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { loadFolder } from "./load-folder.js"
 
 const { file, directories } = JSON.parse(process.argv[2]!) as { file: string; directories: string[] }
 delete process.env.BUN_BE_BUN
@@ -21,28 +22,4 @@ if (!replaced) {
 }
 
 const info = JSON.parse(readFileSync(file, "utf8")) as { url: string; password?: string }
-// The first request for a folder can be answered before its plugins are loaded, so it is asked until the board answers.
-const load = async (directory: string) => {
-  let answer = ""
-  for (let attempt = 0; attempt < 30; attempt++) {
-    try {
-      const response = await fetch(`${info.url.replace(/\/+$/, "")}/api/rpc/the-board/list`, {
-        method: "POST",
-        headers: {
-          ...(info.password ? { authorization: `Basic ${Buffer.from(`opencode:${info.password}`).toString("base64")}` } : {}),
-          "content-type": "application/json",
-          "x-opencode-directory": /^[\x20-\x7e]*$/.test(directory) ? directory : encodeURIComponent(directory),
-        },
-        body: JSON.stringify({ input: {} }),
-        signal: AbortSignal.timeout(30_000),
-      })
-      if (response.ok) return "ok"
-      answer = `${response.status} ${(await response.text()).slice(0, 300)}`
-    } catch (error) {
-      answer = String(error)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-  }
-  return answer
-}
-for (const directory of directories) console.log(new Date().toISOString(), "loaded", directory, await load(directory))
+for (const directory of directories) console.log(new Date().toISOString(), "loaded", directory, await loadFolder(info, directory))

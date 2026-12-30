@@ -584,6 +584,11 @@ export class CommandQueue {
   }
 
   /** The jobs and finished commands of a project, without reading the machine's load. */
+  /** The projects with a command here, or with a message that waits to be sent. */
+  projects() {
+    return new Set([...this.jobs, ...this.undelivered].map((item) => item.projectID))
+  }
+
   history(projectID: string) {
     if (!this.owner) this.refresh()
     return { jobs: this.jobs.filter((j) => j.projectID === projectID), recent: this.recent.filter((r) => r.projectID === projectID) }

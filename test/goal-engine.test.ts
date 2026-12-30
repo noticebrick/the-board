@@ -270,9 +270,9 @@ describe("finish", () => {
     expect(types({ ...g, marks: { a: { tree: "/t", copy: "/c", verdict: true } } }, idle)).toEqual(["cleanup:a"])
   })
 
-  test("removes the worktrees of a cancelled goal", () => {
+  test("removes the worktrees of a cancelled goal and of a stopped step", () => {
     const g = goal([step("a", { state: "cancelled", worker: "w" })], { status: "cancelled", marks: { a: { tree: "/t" } } })
     expect(types(g, facts({}, { w: stopped }))).toEqual(["cleanup:a"])
-    expect(types({ ...g, status: "running", steps: [...g.steps, step("b", { state: "working", worker: "v" })] }, facts({}, { w: stopped, v: working }))).toEqual([])
+    expect(types({ ...g, status: "running", steps: [...g.steps, step("b", { state: "working", worker: "v" })] }, facts({}, { w: stopped, v: working }))).toEqual(["cleanup:a"])
   })
 })

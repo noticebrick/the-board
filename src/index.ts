@@ -13,6 +13,7 @@ import { ruleHandlers } from "./rule-handlers.js"
 import { ruleStarter } from "./rule-start.js"
 import { RuleStore } from "./rule-store.js"
 import { projectHandlers, rememberFolder } from "./projects.js"
+import { wakeProjects } from "./wake-projects.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -481,6 +482,8 @@ export default Plugin.define({
     const goalRunner = createGoalRunner(goalDeps, { tickMs: options.goalTickMs, settleMs: options.goalSettleMs })
     const goals = createGoalCommands(goalDeps, goalRunner)
     pokeGoals = goalRunner.poke
+    const wakeSoon = setTimeout(() => void wakeProjects({ storage: ctx.storage, own: projectID, busy: queue.projects() }).catch(() => undefined), 5_000)
+    wakeSoon.unref?.()
     const leaveRestart = restart.attach({
       directory: ctx.location.directory,
       queue,
@@ -788,6 +791,7 @@ export default Plugin.define({
     return () => {
       boardRoute?.dispose()
       clearInterval(retry)
+      clearTimeout(wakeSoon)
       clearTimeout(sweepSoon)
       clearInterval(sweeper)
       prWatchers.stop()

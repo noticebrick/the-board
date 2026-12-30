@@ -318,7 +318,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
         if (can.copy) await removeThrowaway(goal.directory, mark.copy!)
         let gone = false
         if (can.tree) {
-          if (step.branch === stepBranch(goal.id, step.id)) gone = await removeStepWorktree(goal.directory, goal.id, step.id, mark.tree!, { abandoned: goal.status === "cancelled" })
+          if (step.branch === stepBranch(goal.id, step.id)) gone = await removeStepWorktree(goal.directory, goal.id, step.id, mark.tree!, { abandoned: goal.status === "cancelled" || step.state === "cancelled" })
           else {
             await removeThrowaway(goal.directory, mark.tree!)
             gone = true
@@ -384,7 +384,8 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
       case "finish": {
         const fresh = await goals.update(id, (g) => {
           if (g.status !== "running" && g.status !== "paused") return undefined
-          g.status = "done"
+          // With every step stopped there is nothing to be done with.
+          g.status = g.kind !== "bug" && !g.steps.some((step) => step.state === "done") ? "cancelled" : "done"
           delete g.reason
           delete g.resume
           delete g.limited

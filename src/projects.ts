@@ -57,7 +57,7 @@ export type Projects = { known: number; projects: ProjectBoard[] }
 
 type Session = { id: string; projectID?: string; time?: SessionTimes; location?: { directory: string } }
 
-type ScanStorage = Storage & { scan(options: { prefix: string; after?: string }): Promise<{ entries: readonly { key: string; value: unknown }[]; next?: string }> }
+export type ScanStorage = Storage & { scan(options: { prefix: string; after?: string }): Promise<{ entries: readonly { key: string; value: unknown }[]; next?: string }> }
 
 export type ProjectSources = {
   storage: ScanStorage
@@ -80,7 +80,7 @@ const PAGE = 200
 const RANK: Record<AgentState, number> = { waiting: 0, stuck: 1, working: 2, resting: 3 }
 
 /** The stored values of every project under one kind of key, by project. */
-async function everyProject(storage: ScanStorage, kind: string) {
+export async function everyProject(storage: ScanStorage, kind: string) {
   const prefix = `${kind}/`
   const found = new Map<string, unknown>()
   let after: string | undefined
