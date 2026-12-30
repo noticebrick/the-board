@@ -92,7 +92,7 @@ describe("names", () => {
   })
 })
 
-describe("task_list", () => {
+describe("board_task_list", () => {
   const list = async (tasks: TaskStore) => {
     const tools: Record<string, { execute: (input: unknown, context: unknown) => Promise<{ content: string }> }> = {}
     registerTaskTools({ add: (tool: any) => (tools[tool.name] = tool) } as any, {
@@ -103,7 +103,7 @@ describe("task_list", () => {
       owner: async (sessionID: string) => ({ sessionID }),
       sessionInfo: async () => ({}),
     } as any)
-    return (await tools.task_list!.execute({}, { sessionID: "s" })).content
+    return (await tools.board_task_list!.execute({}, { sessionID: "s" })).content
   }
 
   test("shows an open subtask of an archived task", async () => {

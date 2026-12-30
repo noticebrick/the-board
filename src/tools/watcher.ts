@@ -13,7 +13,7 @@ export function reviewRequestProblem(body: string): string | undefined {
     "",
     "  <your status text>",
     "",
-    "Call pr_comment again. If you only meant to refer to Claude and not ask for a review, write \"Claude\" without the @.",
+    "Call board_pr_comment again. If you only meant to refer to Claude and not ask for a review, write \"Claude\" without the @.",
   ].join("\n")
 }
 

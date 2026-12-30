@@ -109,7 +109,7 @@ export function describe(info: PrInfo, state: string | undefined) {
           .filter(Boolean)
           .join(", ")
   return [
-    `#${info.number} ${info.title} (${info.state}${info.draft ? ", draft" : ""}) ${info.head} -> ${info.base}`,
+    `PR #${info.number} ${info.title} (${info.state}${info.draft ? ", draft" : ""}) ${info.head} -> ${info.base}`,
     `Board: ${state ?? "removed from the board"}`,
     `CI: ${ci}`,
     `Review: ${info.review}`,
@@ -237,7 +237,7 @@ export function renderView(data: Raw, files: boolean): string {
   const reviews = nodes(data.latestReviews)
   const dates = [`created ${data.createdAt}`, `updated ${data.updatedAt}`, data.mergedAt ? `merged ${data.mergedAt}` : "", data.closedAt && !data.mergedAt ? `closed ${data.closedAt}` : ""].filter(Boolean)
   const lines = [
-    `#${data.number} ${data.title} (${data.state}${data.isDraft ? ", draft" : ""})`,
+    `PR #${data.number} ${data.title} (${data.state}${data.isDraft ? ", draft" : ""})`,
     data.url,
     `Author: ${login(data.author)}`,
     `Branches: ${data.headRefName} -> ${data.baseRefName}`,

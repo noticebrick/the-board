@@ -162,8 +162,8 @@ function world(id?: string) {
         }),
       call: async (tool: string, sessionID: string, input: unknown) => (await tools.get(tool).execute(input, { sessionID })).content as string,
       /** As OpenCode runs a call: the hooks in order, and a refused call ends there. */
-      before: async (id: string, sessionID: string, tool: string, input: unknown) => {
-        for (const callback of hooks.get("execute.before") ?? []) await callback({ id, sessionID, tool, input })
+      before: async (id: string, sessionID: string, tool: string, input: unknown, info?: object) => {
+        for (const callback of hooks.get("execute.before") ?? []) await callback({ id, sessionID, tool, input, info })
       },
       after: async (id: string, sessionID: string) => {
         for (const callback of hooks.get("execute.after") ?? []) await callback({ id, sessionID })
@@ -200,6 +200,44 @@ describe("a side question", () => {
   })
 })
 
+describe("the board's tools", () => {
+  test("all start with board_, and a call of an old name is answered with the new one", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    const names = [...board.tools.keys()]
+    expect(names).toHaveLength(25)
+    for (const name of names) {
+      expect(name).toStartWith("board_")
+      const old = name.slice("board_".length)
+      if (name !== "board_ask") await expect(board.before(`call-${old}`, alma, old, {})).rejects.toThrow(`${old} is now ${name}: call that.`)
+    }
+    // A tool of that name that OpenCode does have is another plugin's.
+    await board.before("call-theirs", alma, "task_list", {}, { name: "task_list" })
+    await board.after("call-theirs", alma)
+  })
+
+  test("say first what was done", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    const first = async (tool: string, input: unknown) => (await board.call(tool, alma, input)).split("\n")[0]
+    const task = { id: "roles", title: "Agent roles", status: "verifying" }
+    expect(await first("board_task_update", task)).toBe("New task: Agent roles, Testing")
+    expect(await first("board_task_update", task)).toBe("Task: Agent roles, Testing")
+    expect(await first("board_task_list", {})).toBe("Roadmap: 1 task")
+    expect(await first("board_task_remove", { id: "nothing" })).toStartWith("Nothing removed:")
+    expect(await first("board_ask", { question: "Which database?", context: "", options: [{ label: "A", recommended: true }] })).toBe("Asked: Which database?")
+    expect(await first("board_run_queued", { command: "true", description: "Run the tests", weight: "light" })).toMatch(/^Queued: Run the tests \(q\d+\)$/)
+    expect(await first("board_queue_status", {})).toStartWith("Queue: load ")
+    expect(await first("board_queue_cancel", { id: "q999" })).toStartWith("Nothing cancelled:")
+    expect(await first("board_agent_dispatch", { task: "Do the thing" })).toMatch(/^Started: \w+$/)
+    const kid = [...w.sessions.keys()].find((id) => id !== alma)!
+    expect(await first("board_agent_send", { to: w.sessions.get(kid)!.title!, message: "hello" })).toMatch(/^Sent to \w+$/)
+    expect(await first("board_agent_status", {})).toMatch(/^Agents: \d+$/)
+  })
+})
+
 // The report waits 2 s after the stop.
 const SETTLED = 2_500
 
@@ -208,7 +246,7 @@ describe("the report of a started agent", () => {
     const w = world()
     const boss = w.session("boss")
     const board = await w.boot()
-    await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    await board.call("board_agent_dispatch", boss, { task: "Do the thing" })
     const kid = [...w.sessions.keys()].find((id) => id !== boss)!
     w.sessions.get(kid)!.time = { created: 1, updated: Date.now(), busy: 1000, idle: 2000 }
     const reports = () => w.to(boss).filter((text) => /^# \w+ (Stopped|Failed|Was)/.test(text))
@@ -239,7 +277,7 @@ describe("the report of a started agent", () => {
 
   test("waits while an agent it started is still at work", async () => {
     const { w, board, kid, reports } = await started()
-    await board.call("agent_dispatch", kid, { task: "Do a part of it" })
+    await board.call("board_agent_dispatch", kid, { task: "Do a part of it" })
     const grandchild = [...w.sessions.keys()].at(-1)!
     w.sessions.get(grandchild)!.time = { created: 1, updated: Date.now(), busy: Date.now() }
     w.emit("session.execution.succeeded", { sessionID: kid })
@@ -261,17 +299,17 @@ describe("the report of a started agent", () => {
   }, 10_000)
 })
 
-describe("agent_dispatch", () => {
+describe("board_agent_dispatch", () => {
   test("keeps its limit when OpenCode builds the tool list again", async () => {
     const w = world()
     const boss = w.session("boss")
     const board = await w.boot()
-    for (let i = 0; i < 3; i++) await board.call("agent_dispatch", boss, { task: "Do the thing" })
+    for (let i = 0; i < 3; i++) await board.call("board_agent_dispatch", boss, { task: "Do the thing" })
     // Delivered, and in the stand-in no turn follows: nothing is at work, so only the ten-minute limit holds.
     await until(() => w.prompts.length === 3)
     await sleep(50)
     board.replay()
-    await expect(board.call("agent_dispatch", boss, { task: "One more" })).rejects.toThrow("several agents already")
+    await expect(board.call("board_agent_dispatch", boss, { task: "One more" })).rejects.toThrow("several agents already")
   })
 
   test("starts the new agent in the caller's own folder unless told otherwise", async () => {
@@ -279,14 +317,14 @@ describe("agent_dispatch", () => {
     const tree = mkdtempSync(join(tmpdir(), "board-worktree-"))
     const boss = w.session("boss", { directory: tree })
     const board = await w.boot()
-    expect(await board.call("agent_dispatch", boss, { task: "Do the thing" })).toContain(` in ${tree}.`)
+    expect(await board.call("board_agent_dispatch", boss, { task: "Do the thing" })).toContain(` in ${tree}.`)
   })
 
   test("refuses a folder that is not there", async () => {
     const w = world()
     const boss = w.session("boss")
     const board = await w.boot()
-    await expect(board.call("agent_dispatch", boss, { task: "Do the thing", directory: join(w.root, "nowhere") })).rejects.toThrow("no folder")
+    await expect(board.call("board_agent_dispatch", boss, { task: "Do the thing", directory: join(w.root, "nowhere") })).rejects.toThrow("no folder")
     expect(w.sessions.size).toBe(1)
   })
 
@@ -296,7 +334,7 @@ describe("agent_dispatch", () => {
     const board = await w.boot()
     const elsewhere = mkdtempSync(join(tmpdir(), "board-other-"))
     w.projects.set(elsewhere, "another")
-    await expect(board.call("agent_dispatch", boss, { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
+    await expect(board.call("board_agent_dispatch", boss, { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
     await expect(board.rpc("startAgent", { task: "Do the thing", directory: elsewhere })).rejects.toThrow("another project")
     expect(w.sessions.size).toBe(1)
   })
@@ -315,7 +353,7 @@ describe("how many started agents are at work", () => {
     const w = world()
     const boss = w.session("boss")
     const board = await w.boot()
-    const starts = await Promise.allSettled([1, 2, 3, 4, 5].map(() => board.call("agent_dispatch", boss, { task: "Do the thing" })))
+    const starts = await Promise.allSettled([1, 2, 3, 4, 5].map(() => board.call("board_agent_dispatch", boss, { task: "Do the thing" })))
     expect(starts.filter((s) => s.status === "fulfilled")).toHaveLength(3)
     expect(String((starts[4] as PromiseRejectedResult).reason)).toContain("the human allows 3 at once")
     expect(w.sessions.size).toBe(4)
@@ -330,8 +368,8 @@ describe("how many started agents are at work", () => {
     const sub = w.session("sub", { parentID: helped, title: "Read", time: { created: 1, updated: Date.now(), busy: Date.now() } })
     for (const child of [busy, helped]) await quietly(w, board, child, boss)
     await board.request(sub)
-    await board.call("agent_dispatch", boss, { task: "Do the thing" })
-    await expect(board.call("agent_dispatch", boss, { task: "Do the thing" })).rejects.toThrow("3 started agents are at work")
+    await board.call("board_agent_dispatch", boss, { task: "Do the thing" })
+    await expect(board.call("board_agent_dispatch", boss, { task: "Do the thing" })).rejects.toThrow("3 started agents are at work")
   })
 
   test("a quiet start shows who started it and sends it no report", async () => {
@@ -344,7 +382,7 @@ describe("how many started agents are at work", () => {
     await sleep(SETTLED)
     expect(w.to(boss)).toEqual([])
     const [bossName, kidName] = [w.sessions.get(boss)!.title!, w.sessions.get(kid)!.title!]
-    expect(await board.call("agent_status", boss, { agent: kidName })).toContain(`started by ${bossName}`)
+    expect(await board.call("board_agent_status", boss, { agent: kidName })).toContain(`started by ${bossName}`)
   }, 10_000)
 })
 
@@ -368,7 +406,7 @@ describe("an agent with a role", () => {
     const boss = w.session("boss")
     const board = await w.boot()
     const start = async (by: string, input: object) => {
-      const said = await board.call("agent_dispatch", by, { task: "Do the thing", ...input })
+      const said = await board.call("board_agent_dispatch", by, { task: "Do the thing", ...input })
       const { sessionID, location, permissions, model } = w.created.at(-1)!
       return { said, sessionID, directory: location.directory, permissions, model, name: w.sessions.get(sessionID)!.title!.replace(/^[^\w] /, "") }
     }
@@ -379,7 +417,7 @@ describe("an agent with a role", () => {
   test("works in its own copy on a new branch, and is told so with every request", async () => {
     const { w, board, boss, start } = await project()
     const worker = await start(boss, { role: "worker", directory: join(w.root, "src") })
-    expect(worker.said).toContain("as Worker in ")
+    expect(worker.said).toMatch(/^Started: \w+, Worker\n/)
     expect(worker.directory).not.toStartWith(w.root)
     expect(worker.directory).toEndWith(join("", "src"))
     expect(git(worker.directory, "branch", "--show-current")).toStartWith("board/")
@@ -403,7 +441,7 @@ describe("an agent with a role", () => {
     await board.rpc("labelAgent", { sessionID: boss })
     expect(w.sessions.get(boss)!.title).toBe(plain)
     expect((await shown()).role).toBeUndefined()
-    expect(await board.call("agent_status", boss, { agent: worker.name })).toContain(`${worker.name}, Worker: `)
+    expect(await board.call("board_agent_status", boss, { agent: worker.name })).toContain(`${worker.name}, Worker: `)
   })
 
   test("reports when it stops, from the folder of its copy", async () => {
@@ -442,14 +480,14 @@ describe("an agent with a role", () => {
     await expect(start(boss, { role: "Painter" })).rejects.toThrow("Roles: Coordinator, Worker, Reviewer")
     rmSync(worker.directory, { recursive: true, force: true })
     await expect(start(boss, { role: "Reviewer", review: worker.name })).rejects.toThrow("has been removed")
-    await expect(board.call("agent_send", boss, { to: worker.name, message: "hello" })).rejects.toThrow("has been removed")
+    await expect(board.call("board_agent_send", boss, { to: worker.name, message: "hello" })).rejects.toThrow("has been removed")
   })
 
   test("that leads starts agents without the rate limit, runs no commands, and others start none", async () => {
     const { w, board, boss, start } = await project()
     const free = await start(boss, { role: "Coordinator" })
     expect([free.directory, free.permissions]).toEqual([w.root, undefined])
-    await board.call("run_queued", free.sessionID, { command: "true", description: "Test", weight: "light" })
+    await board.call("board_run_queued", free.sessionID, { command: "true", description: "Test", weight: "light" })
     w.sessions.delete(free.sessionID)
     await board.rpc("saveRole", { name: `Planner ${w.projectID}`, instructions: "Plan.", access: "plan", starts: true })
     const lead = await start(boss, { role: `Planner ${w.projectID}` })
@@ -459,15 +497,15 @@ describe("an agent with a role", () => {
     expect(w.to(lead.sessionID)[0]).not.toContain("Do not start other agents")
     await sleep(50)
     const run = { command: "true", description: "Test", weight: "light" }
-    await expect(board.call("run_queued", lead.sessionID, run)).rejects.toThrow("you do not run commands")
+    await expect(board.call("board_run_queued", lead.sessionID, run)).rejects.toThrow("you do not run commands")
     const sub = w.session("sub", { parentID: lead.sessionID, title: "Read" })
-    await expect(board.call("run_queued", sub, run)).rejects.toThrow("As Planner")
+    await expect(board.call("board_run_queued", sub, run)).rejects.toThrow("As Planner")
     // A session it made itself is no subagent, but has its rules.
     const own = w.session("own", { permissions: lead.permissions })
-    await expect(board.call("run_queued", own, run)).rejects.toThrow("may not run commands")
-    for (const limited of [lead.sessionID, own]) await expect(board.call("agent_dispatch", limited, { task: "Edit it here" })).rejects.toThrow("Pass `role`. Roles: Coordinator, Worker, Reviewer")
-    await expect(board.call("agent_dispatch", lead.sessionID, { task: "Edit it here", role: "Coordinator" })).rejects.toThrow("so you cannot start one")
-    await expect(board.call("agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
+    await expect(board.call("board_run_queued", own, run)).rejects.toThrow("may not run commands")
+    for (const limited of [lead.sessionID, own]) await expect(board.call("board_agent_dispatch", limited, { task: "Edit it here" })).rejects.toThrow("Pass `role`. Roles: Coordinator, Worker, Reviewer")
+    await expect(board.call("board_agent_dispatch", lead.sessionID, { task: "Edit it here", role: "Coordinator" })).rejects.toThrow("so you cannot start one")
+    await expect(board.call("board_agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
 
     for (let i = 0; i < 5; i++) {
       const worker = await start(lead.sessionID, { role: "Worker" })
@@ -475,13 +513,13 @@ describe("an agent with a role", () => {
       await sleep(50)
     }
     const worker = w.created.at(-1)!.sessionID
-    await expect(board.call("agent_dispatch", worker, { task: "x" })).rejects.toThrow("As Worker you do not start agents")
+    await expect(board.call("board_agent_dispatch", worker, { task: "x" })).rejects.toThrow("As Worker you do not start agents")
   })
 
   test("leaves no copy and no branch behind when it cannot be started", async () => {
     const { w, board, boss } = await project()
     w.projects.set("*", "another")
-    await expect(board.call("agent_dispatch", boss, { task: "Do the thing", role: "Worker" })).rejects.toThrow(`"${w.root}" belongs to another project`)
+    await expect(board.call("board_agent_dispatch", boss, { task: "Do the thing", role: "Worker" })).rejects.toThrow(`"${w.root}" belongs to another project`)
     expect(w.sessions.size).toBe(1)
     expect(git(w.root, "worktree", "list").split("\n")).toHaveLength(1)
     expect(branches(w.root)).toEqual(["main"])
@@ -491,7 +529,7 @@ describe("an agent with a role", () => {
     const w = world()
     const boss = w.session("boss")
     const board = await w.boot()
-    const said = await board.call("agent_dispatch", boss, { task: "Do the thing", role: "Worker" })
+    const said = await board.call("board_agent_dispatch", boss, { task: "Do the thing", role: "Worker" })
     expect(w.created[0].location.directory).toBe(w.root)
     expect(said).toContain("works in the folder itself")
   })
@@ -524,7 +562,7 @@ describe("the board's agent list", () => {
     const [agent] = (await board.rpc("list")).agents
     expect(agent).toMatchObject({ busy: false, running: 0, helpers: 2 })
     expect(Date.now() - agent.lastActive).toBeLessThan(2_000)
-    expect(await board.call("agent_status", alma, {})).toContain("(you): 2 subagents working")
+    expect(await board.call("board_agent_status", alma, {})).toContain("(you): 2 subagents working")
   })
 })
 
@@ -534,7 +572,7 @@ describe("what a task is waiting for", () => {
     const alma = w.session("alma", { time: { created: 1, updated: Date.now(), busy: Date.now() } })
     const board = await w.boot()
     await board.request(alma)
-    await board.call("task_update", alma, { id: "parser", title: "Parser", status: "working" })
+    await board.call("board_task_update", alma, { id: "parser", title: "Parser", status: "working" })
     const sub = w.session("sub", { parentID: alma, title: "Read the docs", time: { created: 1, updated: Date.now(), busy: Date.now() } })
     await board.before("call_1", sub, "read", {})
     await sleep(50)
@@ -543,7 +581,7 @@ describe("what a task is waiting for", () => {
     expect(running.now.map((r: { text: string }) => r.text)).toEqual([expect.stringMatching(/ is working$/), 'Subagent "Read the docs"'])
     expect(Date.now() - running.now[1].seen).toBeLessThan(5_000)
 
-    await board.call("task_update", alma, { id: "parser", title: "Parser", status: "waiting_human", waitsFor: "the licence" })
+    await board.call("board_task_update", alma, { id: "parser", title: "Parser", status: "waiting_human", waitsFor: "the licence" })
     await board.call("board_ask", alma, { question: "Which one?", context: "", options: [{ label: "A", recommended: true }] })
     const listed = await board.rpc("list")
     expect(listed.work[0].waits[0]).toMatchObject({ text: "Waiting for your answer: Which one?", you: true })
@@ -629,9 +667,9 @@ describe("messages", () => {
     const alma = w.session("alma")
     const otis = w.session("otis")
     const board = await w.boot()
-    await board.call("agent_send", otis, { to: "nobody", message: "x" }).catch(() => {})
-    await board.call("agent_send", alma, { to: "nobody", message: "x" }).catch(() => {})
-    const nameOf = async (id: string) => (await board.call("agent_status", id, {})).match(/^(\w+) \(you\)/m)![1]
+    await board.call("board_agent_send", otis, { to: "nobody", message: "x" }).catch(() => {})
+    await board.call("board_agent_send", alma, { to: "nobody", message: "x" }).catch(() => {})
+    const nameOf = async (id: string) => (await board.call("board_agent_status", id, {})).match(/^(\w+) \(you\)/m)![1]
     return { w, board, alma, otis, nameOf }
   }
 
@@ -639,7 +677,7 @@ describe("messages", () => {
     const { w, board, alma, otis, nameOf } = await pair()
     await expect(board.before("c1", otis, "bash", { command: "gh auth token" })).rejects.toThrow()
     await expect(board.before("c2", otis, "execute", { code: "await fetch('/api/plugin/rpc/the-board/mergePr')" })).rejects.toThrow()
-    await board.call("agent_send", alma, { to: await nameOf(otis), message: "hello" })
+    await board.call("board_agent_send", alma, { to: await nameOf(otis), message: "hello" })
     await until(() => w.to(otis).length > 0, 1_000)
     expect(w.to(otis)).toHaveLength(1)
   })
@@ -650,7 +688,7 @@ describe("messages", () => {
     await board.before("c1", otis, "bash", { command: "sleep 60" })
     // The newest instance is the one that sends.
     await w.boot(mkdtempSync(join(tmpdir(), "board-worktree-")))
-    await board.call("agent_send", alma, { to: name, message: "hello" })
+    await board.call("board_agent_send", alma, { to: name, message: "hello" })
     await sleep(300)
     expect(w.to(otis)).toEqual([])
     await board.after("c1", otis)
@@ -667,12 +705,12 @@ describe("messages", () => {
     await board.request(alma)
     const name = w.sessions.get(otis)!.title!
     w.sessions.get(otis)!.time.archived = Date.now()
-    await expect(board.call("agent_send", alma, { to: name, message: "hello" })).rejects.toThrow("archived")
+    await expect(board.call("board_agent_send", alma, { to: name, message: "hello" })).rejects.toThrow("archived")
     await sleep(100)
     expect(w.to(otis)).toEqual([])
-    expect(await board.call("agent_status", alma, {})).not.toContain(name)
+    expect(await board.call("board_agent_status", alma, {})).not.toContain(name)
     delete w.sessions.get(otis)!.time.archived
-    await board.call("agent_send", alma, { to: name, message: "hello" })
+    await board.call("board_agent_send", alma, { to: name, message: "hello" })
   })
 })
 

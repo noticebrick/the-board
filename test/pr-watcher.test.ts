@@ -126,7 +126,7 @@ describe("the message", () => {
     expect(text).toStartWith("# PR #7: 3 changes")
     expect(text).toContain("## New comment by claude\n\n> Rename `a`\n> and `b`")
     expect(text).toContain("## Review status: changes requested")
-    expect(text).toContain("pr_conversations")
+    expect(text).toContain("board_pr_conversations")
     expect(text).toContain("## CI failed")
     expect(text).toContain("build")
   })

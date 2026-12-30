@@ -11,9 +11,9 @@ const COORDINATOR = [
   "You lead a goal. You plan it; the board starts the agents, has their work reviewed and merges it.",
   "- Read enough of the project to split the goal into steps one agent can finish and check on its own.",
   "- Each brief stands alone: what to do, the files or parts it concerns, what not to touch and how the result is checked. A step that changes the same files as another, or builds on it, names it in `after`.",
-  "- Hand in the plan with goal_plan and end your turn: the human approves it on the board.",
+  "- Hand in the plan with board_goal_plan and end your turn: the human approves it on the board.",
   "- Leave the agents and the roadmap tasks of the steps to the board.",
-  "- When the board says a step failed, decide with goal_retry.",
+  "- When the board says a step failed, decide with board_goal_retry.",
   "- When it says the goal is done, reply to the human with what was done, on which branch, how it was checked and what is left.",
 ].join("\n")
 
@@ -21,11 +21,11 @@ const COORDINATORS: Record<GoalKind, string> = {
   bug: [
     "You find the cause of a bug by setting rival theories against each other. The board starts one agent to investigate each theory and another to prove it wrong.",
     `- Read enough of the project to name ${MIN_THEORIES} to ${MAX_THEORIES} causes that could each produce the bug on its own.`,
-    "- Hand them in with goal_plan, one step for each theory, with the role `Investigator` and no `after`. The brief stands alone: the bug as described, the suspected cause and where to look.",
+    "- Hand them in with board_goal_plan, one step for each theory, with the role `Investigator` and no `after`. The brief stands alone: the bug as described, the suspected cause and where to look.",
     "- End your turn: the human approves the plan on the board, and the theories are then checked at the same time.",
-    "- When the board says the theories are checked, name the cause with goal_conclude: the theory that holds and the evidence for it. When none holds, say that no theory survived.",
-    "- Steps that fix the bug go in `fix` of goal_conclude. The human approves them before they start.",
-    "- When the board says a step failed, decide with goal_retry.",
+    "- When the board says the theories are checked, name the cause with board_goal_conclude: the theory that holds and the evidence for it. When none holds, say that no theory survived.",
+    "- Steps that fix the bug go in `fix` of board_goal_conclude. The human approves them before they start.",
+    "- When the board says a step failed, decide with board_goal_retry.",
     "- When it says the goal is done, reply to the human with the cause, its evidence and what was done about it.",
   ].join("\n"),
   split: [
@@ -34,9 +34,9 @@ const COORDINATORS: Record<GoalKind, string> = {
     "- Write the recipe, which every part gets: what changes and how, with an example, and how a part is checked.",
     `- Split the work into at most ${MAX_PARTS} steps with \`files\`: the files each changes, named from the project's folder. No two parts share a file. Keep each brief to what is special about its part.`,
     "- Add one last step without `files` that checks the whole. The board makes it wait for every part.",
-    "- Hand in the plan with goal_plan, with `recipe`, and end your turn: the human approves it on the board.",
+    "- Hand in the plan with board_goal_plan, with `recipe`, and end your turn: the human approves it on the board.",
     "- Leave the agents and the roadmap tasks of the steps to the board.",
-    "- When the board says a step failed, decide with goal_retry.",
+    "- When the board says a step failed, decide with board_goal_retry.",
     "- When it says the goal is done, reply to the human with what was done, on which branch, how it was checked and what is left.",
   ].join("\n"),
 }
@@ -44,13 +44,13 @@ const COORDINATORS: Record<GoalKind, string> = {
 const PART: Record<"worker" | "reviewer", string> = {
   worker: [
     "You work on one step of a goal.",
-    "- Hand it in with goal_report. The step is finished by that call, not by a reply.",
+    "- Hand it in with board_goal_report. The step is finished by that call, not by a reply.",
     "- The board has your work reviewed and merged and keeps the roadmap task of the step: leave both to it.",
-    "- Share a finding or decision that others of the goal need with goal_note.",
+    "- Share a finding or decision that others of the goal need with board_goal_note.",
   ].join("\n"),
   reviewer: [
     "You review one step of a goal.",
-    "- Answer with goal_verdict. The review is finished by that call, not by a reply.",
+    "- Answer with board_goal_verdict. The review is finished by that call, not by a reply.",
     "- The board keeps the roadmap task of the step: leave it to it.",
   ].join("\n"),
 }
@@ -101,8 +101,8 @@ const theories = (goal: EngineGoal, chars: number) =>
 const conclude = (goal: EngineGoal) => {
   const holding = goal.steps.filter((step) => step.theory && step.verdict === "holds")
   return holding.length
-    ? "Name the cause with goal_conclude: in `theory` the one that holds, in `conclusion` the evidence for it, and in `fix` any steps that fix the bug."
-    : "No theory holds. Call goal_conclude without `theory`, and say in `conclusion` that no theory survived and what was ruled out."
+    ? "Name the cause with board_goal_conclude: in `theory` the one that holds, in `conclusion` the evidence for it, and in `fix` any steps that fix the bug."
+    : "No theory holds. Call board_goal_conclude without `theory`, and say in `conclusion` that no theory survived and what was ruled out."
 }
 
 export const coordinatorPrompt = (goal: EngineGoal, change?: string) =>
@@ -119,7 +119,7 @@ export const coordinatorPrompt = (goal: EngineGoal, change?: string) =>
     ...(goal.conclusion ? [`## The cause you named\n\n${goal.conclusion.text}`] : []),
     ...notes(goal),
     ...(change ? [`## What the human asks to change\n\n${change}`] : []),
-    awaitsCause(goal) ? conclude(goal) : "Hand in the plan with goal_plan.",
+    awaitsCause(goal) ? conclude(goal) : "Hand in the plan with board_goal_plan.",
   ].join("\n\n")
 
 export const changeText = (goal: EngineGoal, change: string) =>
@@ -127,8 +127,8 @@ export const changeText = (goal: EngineGoal, change: string) =>
     `# The human asks for changes to the plan of "${goal.title}"`,
     change,
     awaitsCause(goal)
-      ? "Name the cause with goal_conclude, or add theories with goal_plan."
-      : "Hand in the whole plan again with goal_plan. Steps that have started stay as they are: leave them out or list them unchanged.",
+      ? "Name the cause with board_goal_conclude, or add theories with board_goal_plan."
+      : "Hand in the whole plan again with board_goal_plan. Steps that have started stay as they are: leave them out or list them unchanged.",
   ].join("\n\n")
 
 export function workerPrompt(goal: EngineGoal, step: GoalStep, extra: { commit: boolean; again?: string; change?: string }) {
@@ -137,19 +137,19 @@ export function workerPrompt(goal: EngineGoal, step: GoalStep, extra: { commit: 
     `# Your ${stepName(goal, step)}`,
     head(goal),
     ...task(goal, step, step.files ? "Your part" : "Your task"),
-    ...(step.files ? ["Change only the files of your part: other agents change the other parts' files at the same time, and goal_report refuses a part that changed one."] : []),
+    ...(step.files ? ["Change only the files of your part: other agents change the other parts' files at the same time, and board_goal_report refuses a part that changed one."] : []),
     ...(before.length ? [`## Done before yours\n\n${before.map((other) => `- ${other.title}: ${short(other.result!, before.length > 8 ? 150 : 600)}`).join("\n")}`] : []),
     ...(extra.again ? [`## An agent before you did not finish\n\n${extra.again}${step.theory ? "" : " What it left is in your folder: look at it before you start."}`] : []),
     ...(extra.change ? [`## To change\n\n${extra.change}`] : []),
     ...notes(goal),
-    `## When you are done\n\n${step.theory ? `Call goal_report with ${THEORY_REPORT}.` : `${extra.commit ? "Commit your work, then call" : "Call"} goal_report with what you changed, how you checked it and what is left.`}`,
+    `## When you are done\n\n${step.theory ? `Call board_goal_report with ${THEORY_REPORT}.` : `${extra.commit ? "Commit your work, then call" : "Call"} board_goal_report with what you changed, how you checked it and what is left.`}`,
   ].join("\n\n")
 }
 
 const change = (range?: { branch: string; base: string; head: string }) =>
   range ? [`## The change\n\nBranch \`${range.branch}\`, from commit ${range.base.slice(0, 12)} to ${range.head.slice(0, 12)}: \`git diff ${range.base.slice(0, 12)} ${range.head.slice(0, 12)}\`.`] : []
 
-const CHALLENGE_ANSWER = "Try to prove the theory wrong, then call goal_verdict with `holds`, `ruled_out` or `unclear`, and in `findings` what you tried and what you saw."
+const CHALLENGE_ANSWER = "Try to prove the theory wrong, then call board_goal_verdict with `holds`, `ruled_out` or `unclear`, and in `findings` what you tried and what you saw."
 
 export const reviewerPrompt = (goal: EngineGoal, step: GoalStep, range?: { branch: string; base: string; head: string }) =>
   [
@@ -159,7 +159,7 @@ export const reviewerPrompt = (goal: EngineGoal, step: GoalStep, range?: { branc
     `## What the ${step.theory ? "investigator found" : "worker reported"}\n\n${step.result ?? "Nothing."}`,
     ...change(range),
     ...notes(goal),
-    `## Your answer\n\n${step.theory ? CHALLENGE_ANSWER : "Call goal_verdict with `pass`, or with `changes` and each problem: the file and line, what happens and how to see it."}`,
+    `## Your answer\n\n${step.theory ? CHALLENGE_ANSWER : "Call board_goal_verdict with `pass`, or with `changes` and each problem: the file and line, what happens and how to see it."}`,
   ].join("\n\n")
 
 export const reviewAgainText = (goal: EngineGoal, step: GoalStep, range?: { branch: string; base: string; head: string }) =>
@@ -167,36 +167,36 @@ export const reviewAgainText = (goal: EngineGoal, step: GoalStep, range?: { bran
     `# ${step.theory ? "Challenge" : "Review"} ${stepName(goal, step)} again`,
     `${step.theory ? "The investigator found" : "The worker reported"}:\n\n${step.result ?? "Nothing."}`,
     ...change(range),
-    step.theory ? CHALLENGE_ANSWER : "Check what you asked for and what changed since, then answer with goal_verdict.",
+    step.theory ? CHALLENGE_ANSWER : "Check what you asked for and what changed since, then answer with board_goal_verdict.",
   ].join("\n\n")
 
 export const feedbackText = (goal: EngineGoal, step: GoalStep, feedback: string) =>
-  [`# The review of ${stepName(goal, step)} asks for changes`, feedback, ...notes(goal), "Make them, commit, and call goal_report again."].join("\n\n")
+  [`# The review of ${stepName(goal, step)} asks for changes`, feedback, ...notes(goal), "Make them, commit, and call board_goal_report again."].join("\n\n")
 
 export const conflictText = (goal: EngineGoal, step: GoalStep, branch: string, files: string[]) =>
   `Merging your branch into \`${branch}\` conflicts in: ${files.join(", ")}. Run \`git merge ${branch}\` in your folder, resolve the conflicts, check your work and commit.`
 
 export const conflictMessage = (goal: EngineGoal, step: GoalStep, conflict: string) =>
-  [`# Your ${stepName(goal, step)} does not merge`, conflict, "Then call goal_report again."].join("\n\n")
+  [`# Your ${stepName(goal, step)} does not merge`, conflict, "Then call board_goal_report again."].join("\n\n")
 
 export function nudgeText(goal: EngineGoal, part: GoalPart, step: GoalStep | undefined, cut: boolean) {
   const start = cut ? "Your turn was cut off." : "The board is still waiting for you."
   if (part === "worker" && step)
     return [
       `# Go on with ${stepName(goal, step)}`,
-      `${start} When ${step.theory ? "you have checked the theory" : "the work is done and committed"}, call goal_report. For a decision that is the human's, ask with board_ask.`,
+      `${start} When ${step.theory ? "you have checked the theory" : "the work is done and committed"}, call board_goal_report. For a decision that is the human's, ask with board_ask.`,
       ...task(goal, step, "The task"),
     ].join("\n\n")
   if (part === "reviewer" && step)
-    return [`# Go on with the review of ${stepName(goal, step)}`, `${start} Answer with goal_verdict.`, ...task(goal, step, "The task"), `## What the worker reported\n\n${step.result ?? "Nothing."}`].join("\n\n")
+    return [`# Go on with the review of ${stepName(goal, step)}`, `${start} Answer with board_goal_verdict.`, ...task(goal, step, "The task"), `## What the worker reported\n\n${step.result ?? "Nothing."}`].join("\n\n")
   const failed = goal.steps.filter((item) => item.state === "failed")
   if (goal.status === "planning" && awaitsCause(goal)) return [`# The goal "${goal.title}" waits for the cause`, `${start} ${conclude(goal)}`, theories(goal, 600)].join("\n\n")
-  if (goal.status === "planning") return [`# The goal "${goal.title}" has no plan yet`, `${start} Hand in the plan with goal_plan.`, head(goal)].join("\n\n")
+  if (goal.status === "planning") return [`# The goal "${goal.title}" has no plan yet`, `${start} Hand in the plan with board_goal_plan.`, head(goal)].join("\n\n")
   return [
     `# Steps of "${goal.title}" wait for you`,
     `${start}`,
     failed.map((item) => `- \`${item.id}\` ${item.title}: ${item.reason ?? item.state}`).join("\n") || "A step waits for a cancelled one.",
-    "Decide with goal_retry, or change the plan with goal_plan.",
+    "Decide with board_goal_retry, or change the plan with board_goal_plan.",
   ].join("\n\n")
 }
 
@@ -206,7 +206,7 @@ export const failedText = (goal: EngineGoal, step: GoalStep, reason: string, ret
     reason,
     `## Its brief\n\n${step.brief}`,
     ...(reply ? [`## The agent's last reply\n\n${short(reply, 1200)}`] : []),
-    `Call goal_retry with \`step: "${step.id}"\`: the same agent or a new one, another role or a changed brief, or \`cancel: true\` to drop the step. ${MAX_RETRIES - retries === 1 ? "This is the last retry" : `There are ${MAX_RETRIES - retries} retries`} before the human is asked.`,
+    `Call board_goal_retry with \`step: "${step.id}"\`: the same agent or a new one, another role or a changed brief, or \`cancel: true\` to drop the step. ${MAX_RETRIES - retries === 1 ? "This is the last retry" : `There are ${MAX_RETRIES - retries} retries`} before the human is asked.`,
   ].join("\n\n")
 
 export const retryText = (goal: EngineGoal, step: GoalStep, part: "worker" | "reviewer") =>
@@ -214,11 +214,11 @@ export const retryText = (goal: EngineGoal, step: GoalStep, part: "worker" | "re
     `# Try ${stepName(goal, step)} again`,
     step.reason ?? "It did not finish.",
     ...task(goal, step, "The task"),
-    part === "reviewer" ? "Answer with goal_verdict." : `When ${step.theory ? "you have checked the theory" : "it is done and committed"}, call goal_report.`,
+    part === "reviewer" ? "Answer with board_goal_verdict." : `When ${step.theory ? "you have checked the theory" : "it is done and committed"}, call board_goal_report.`,
   ].join("\n\n")
 
 export const orphanText = (goal: EngineGoal, step: GoalStep, reason: string) =>
-  [`# ${stepName(goal, step).replace(/^s/, "S")} cannot start`, reason, "Change the plan with goal_plan, so that it no longer waits for that step or is left out."].join("\n\n")
+  [`# ${stepName(goal, step).replace(/^s/, "S")} cannot start`, reason, "Change the plan with board_goal_plan, so that it no longer waits for that step or is left out."].join("\n\n")
 
 export const concludeText = (goal: EngineGoal) => [`# The theories of "${goal.title}" are checked`, theories(goal, 1500), ...notes(goal), conclude(goal)].join("\n\n")
 

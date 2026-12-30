@@ -76,7 +76,7 @@ export const roadmapReminder = (stale: Task[], now: number) =>
         "# Reminder: check the roadmap",
         "These tasks of yours still say \"working\" or \"verifying\" but have not changed for hours:",
         stale.map((t) => `- ${t.id}: ${t.title} [${t.status}] (last updated ${Math.round((now - t.updatedAt) / 3_600_000)}h ago)`).join("\n"),
-        "Update each one with task_update now: completed if it is done, ready if it only has to be merged or go live, in_review if its PR is open, waiting_human or blocked if something stops it, paused if it was put aside, pending if you have not started. If its status is still right, call task_update once more so the board knows.",
+        "Update each one with board_task_update now: completed if it is done, ready if it only has to be merged or go live, in_review if its PR is open, waiting_human or blocked if something stops it, paused if it was put aside, pending if you have not started. If its status is still right, call board_task_update once more so the board knows.",
       ].join("\n\n")
 
 /** What deleting a task takes with it: its subtasks, and the PRs on the board attached to it or to them. */
@@ -144,7 +144,7 @@ export class TaskStore extends JsonStore<Task[]> {
         parent = normalizeTaskId(input.parent)
         if (parent === id) throw new Error("a task cannot be its own parent")
         if (!this.tasks.some((t) => t.id === parent))
-          throw new Error(`unknown parent task "${parent}": create it with task_update first`)
+          throw new Error(`unknown parent task "${parent}": create it with board_task_update first`)
         for (let up = this.tasks.find((t) => t.id === parent); up; up = this.tasks.find((t) => t.id === up!.parent))
           if (up.parent === id) throw new Error(`"${parent}" is a subtask of "${id}", so it cannot become its parent`)
       }

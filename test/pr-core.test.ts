@@ -364,7 +364,7 @@ describe("GitHub", () => {
     })
   }
 
-  test("the watcher and pr_status see every review thread and check", async () => {
+  test("the watcher and board_pr_status see every review thread and check", async () => {
     const net = big()
     const seen = await forge.pollPr(net.context, forge.parsePr(url(1)))
     expect(seen.items.some((i) => i.id === "C149")).toBe(true)
@@ -373,7 +373,7 @@ describe("GitHub", () => {
     expect(info.checks).toMatchObject({ total: 150, fail: 1 })
   })
 
-  test("pr_conversations has the newest comments and every thread", async () => {
+  test("board_pr_conversations has the newest comments and every thread", async () => {
     const text = await forge.conversations(big().context, url(1), false)
     expect(text).toContain("thread 149")
     expect(text).toContain("note 149")
@@ -503,29 +503,29 @@ describe("PR tools: what reached the host is not reported as failed", () => {
     return (name: string, input: object) => found.get(name)!(input, { sessionID: "ses_a" })
   }
 
-  test("pr_comment and pr_close", async () => {
+  test("board_pr_comment and board_pr_close", async () => {
     const net = host(() => ({ html_url: "the-comment" }))
     const run = tools(net.context)
-    const said = (await run("pr_comment", { url: url(1), body: "hello" })).content
+    const said = (await run("board_pr_comment", { url: url(1), body: "hello" })).content
     expect(said).toContain("Commented: the-comment")
     expect(said).toContain("502")
-    expect((await run("pr_close", { url: url(1) })).content).toContain("Closed")
+    expect((await run("board_pr_close", { url: url(1) })).content).toContain("Closed")
   })
 
-  test("pr_reply", async () => {
+  test("board_pr_reply", async () => {
     const net = host(() => ({ data: { addPullRequestReviewThreadReply: { comment: { url: "the-reply" } } } }))
-    expect((await tools(net.context)("pr_reply", { url: url(1), thread: "PRRT_1", body: "done" })).content).toContain("Replied: the-reply")
+    expect((await tools(net.context)("board_pr_reply", { url: url(1), thread: "PRRT_1", body: "done" })).content).toContain("Replied: the-reply")
   })
 
-  test("pr_create names the PR it opened", async () => {
+  test("board_pr_create names the PR it opened", async () => {
     const directory = mkdtempSync(join(tmpdir(), "board-open-"))
     execFileSync("git", ["init", "-q", "-b", "feature"], { cwd: directory })
     execFileSync("git", ["remote", "add", "origin", "https://github.com/o/r.git"], { cwd: directory })
     const net = host((request) => (request.method === "GET" ? { default_branch: "main" } : { html_url: url(1) }))
     try {
-      const out = (await tools(net.context)("pr_create", { title: "T", body: "B", task: "t", note: "", directory })).content
+      const out = (await tools(net.context)("board_pr_create", { title: "T", body: "B", task: "t", note: "", directory })).content
       expect(out).toContain(url(1))
-      expect(out).toContain("pr_status")
+      expect(out).toContain("board_pr_status")
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

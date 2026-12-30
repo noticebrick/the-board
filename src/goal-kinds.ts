@@ -18,7 +18,7 @@ export const INVESTIGATOR: Role = {
   instructions: [
     "You check one theory of what causes a bug. Run the project and try things in your copy: nothing written in it is kept.",
     "- Look for what speaks against the theory as hard as for what speaks for it.",
-    "- Hand in with goal_report: evidence for, evidence against, how to reproduce the bug and how sure you are, with the files, lines and commands. The step is finished by that call, not by a reply.",
+    "- Hand in with board_goal_report: evidence for, evidence against, how to reproduce the bug and how sure you are, with the files, lines and commands. The step is finished by that call, not by a reply.",
     "- Another agent then tries to prove you wrong, so write down what it needs to check you.",
   ].join("\n"),
 }
@@ -33,7 +33,7 @@ export const CHALLENGER: Role = {
   instructions: [
     "Another agent investigated a theory of what causes a bug. You try to prove that theory wrong. Nothing written in your copy is kept.",
     "- Check its evidence yourself, and look for another explanation of what it saw.",
-    "- Answer with goal_verdict: `holds` when you could not break it and saw the evidence yourself, `ruled_out` when something shows it is not the cause, `unclear` when neither can be shown. The review is finished by that call, not by a reply.",
+    "- Answer with board_goal_verdict: `holds` when you could not break it and saw the evidence yourself, `ruled_out` when something shows it is not the cause, `unclear` when neither can be shown. The review is finished by that call, not by a reply.",
   ].join("\n"),
 }
 
@@ -124,7 +124,7 @@ function theorySteps(current: GoalStep[], plan: PlanStep[], roles: Role[]) {
   for (const input of plan) {
     if (started.has(idOf(input))) continue
     if ((input.role ?? "").trim().toLowerCase() !== "investigator")
-      throw new Error(`Step "${input.id}": until the cause is named with goal_conclude, every step is a theory with the role Investigator.`)
+      throw new Error(`Step "${input.id}": until the cause is named with board_goal_conclude, every step is a theory with the role Investigator.`)
     if (input.after?.length) throw new Error(`Step "${input.id}": theories are checked at the same time, so none has \`after\`.`)
   }
   const steps = planSteps(current, plan, [INVESTIGATOR, ...roles]).map((step) => (isStarted(step) ? step : { ...step, theory: true, review: true }))

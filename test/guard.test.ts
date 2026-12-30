@@ -47,7 +47,7 @@ describe("a command that only carries the words", () => {
   const harmless = [
     'git commit -m "docs: say when gh pr create is refused"',
     "git commit -m 'gh pr merge is for a person'",
-    `git commit -m "$(cat <<'EOF'\nfix: guard\n\nDon't run gh pr create here (use pr_create).\nEOF\n)"`,
+    `git commit -m "$(cat <<'EOF'\nfix: guard\n\nDon't run gh pr create here (use board_pr_create).\nEOF\n)"`,
     `cat > notes.md <<'EOF'\nNever run gh pr merge yourself.\ngh api repos/a/b/pulls\nEOF`,
     "git commit -F - <<-END\n\tglab mr create is wrapped now\n\tEND",
     `grep -rn "run gh pr view" src/`,
