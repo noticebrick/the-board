@@ -13,6 +13,8 @@ import { NO_ACCOUNT } from "./project-accounts.js"
 import { buildRoadmap } from "../roadmap.js"
 import { isActive, lastSeen } from "../agents.js"
 import { canArchive, deletionScope, TASK_STATUSES, type Task } from "../tasks.js"
+import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
+import { createSpend } from "./spend.js"
 import type { BoardHost } from "./host.js"
 
 type Tone = "success" | "warning" | "danger" | "neutral"
@@ -60,6 +62,7 @@ export function Board(props: { host: BoardHost }) {
   const [selectedTask, setSelectedTask] = createSignal<string | undefined>()
   const [selectedPr, setSelectedPr] = createSignal<string | undefined>()
 
+  const { spend, load: loadSpend, reset: resetSpend } = createSpend(api)
   let latest = 0
   let lastLoad = 0
   let inFlight = false
@@ -73,6 +76,7 @@ export function Board(props: { host: BoardHost }) {
   const hidden = () => host.visible?.() === false
   const load = () => {
     if (hidden()) return
+    if (tab() === "agents" || tab() === "roadmap") loadSpend()
     // One request at a time: what arrives while one is out is a single request after it, however many events came.
     if (inFlight) {
       again = true
@@ -103,6 +107,7 @@ export function Board(props: { host: BoardHost }) {
         // The last board of this project, if the host kept one, is shown at once and replaced when the fresh one arrives.
         setSnapshot(api.cached?.(host.directory()) ?? emptySnapshot)
         setSelectedTask(undefined)
+        resetSpend()
         subscribe()
         // A request still out is for the project that was left: the new one gets its own.
         inFlight = false
@@ -211,6 +216,7 @@ export function Board(props: { host: BoardHost }) {
 
   const pickTask = async (task: Task) => {
     const prs = snapEntries().filter((e) => e.task === task.id)
+    const used = spend()?.tasks[task.id]
     const archivable = canArchive(snapTasks(), task)
     const choice = await host.dialogs.select<string>({
       title: task.title,
@@ -223,6 +229,8 @@ export function Board(props: { host: BoardHost }) {
           title: prs.length === 1 ? "Open PR" : e.pr ? `Open PR #${e.pr}` : `Open PR ${index + 1}`,
           value: `pr:${e.url}`,
         })),
+        // Short rows: a menu does not wrap one, and a phone is narrow.
+        ...(used ? [compactSpend(used), spendParts(used).slice(0, 2).join(" · "), spendParts(used).slice(2, 4).join(" · ")].map((title, index) => ({ title, value: `usage:${index}`, disabled: true })) : []),
       ],
     })
     if (choice === "session") openSession(task.sessionID, "This task")
@@ -768,7 +776,7 @@ export function Board(props: { host: BoardHost }) {
     for (let i = 0; i <= index && i < rows.length; i++) {
       if (startsArchive(rows, i)) line += i === 0 ? 2 : 3
       else if (rows[i].depth === 0 && i > 0) line += 1
-      if (i < index) line += 1
+      if (i < index) line += narrow() && spend()?.tasks[rows[i].task.id] ? 2 : 1
     }
     return line
   }
@@ -892,8 +900,38 @@ export function Board(props: { host: BoardHost }) {
   }
   const onAgents = () => tab() === "agents" && !busy() && agents().length > 0
 
+  // One line where it fits, and on a narrow screen as many as its parts need.
+  const SpendLines = (props: { label?: string; used: Totals }) => {
+    const lines = () => {
+      const parts = [...(props.label ? [props.label] : []), ...spendParts(props.used)]
+      const width = Math.max(20, host.columns() - 8)
+      return parts.reduce<string[]>((out, part) => {
+        const last = out.at(-1)
+        if (last !== undefined && last.length + 3 + part.length <= width) out[out.length - 1] = `${last} · ${part}`
+        else out.push(part)
+        return out
+      }, [])
+    }
+    return (
+      <box flexDirection="column" flexShrink={0}>
+        <For each={lines()}>{(line) => <text wrapMode="none" fg={color("muted")}>{line}</text>}</For>
+      </box>
+    )
+  }
+  const ProjectSpend = () => (
+    <Show when={spend() && tokenCount(spend()!.total) > 0}>
+      <box flexDirection="column" flexShrink={0}>
+        <SpendLines label="Project" used={spend()!.total} />
+        <Show when={tab() === "roadmap" && tokenCount(spend()!.untied) > 0}>
+          <text wrapMode="none" fg={color("muted")}>{`Not tied to a task  ${compactSpend(spend()!.untied)}`}</text>
+        </Show>
+      </box>
+    </Show>
+  )
+
   const Agents = () => (
     <box flexDirection="column" gap={1}>
+      <ProjectSpend />
       <text flexShrink={0} fg={theme.action} onMouseUp={() => void startAgent()}>
         {host.touch() ? "Start agent" : "Start agent  n"}
       </text>
@@ -922,6 +960,9 @@ export function Board(props: { host: BoardHost }) {
               }}
               onMouseUp={() => void pickAgent(agent)}
             >
+              <Show when={spend()?.agents[agent.sessionID]}>
+                <SpendLines used={spend()!.agents[agent.sessionID]!} />
+              </Show>
               <Show when={agent.tasks.length === 0 && agent.prs.length === 0}>
                 <text fg={color("muted")}>Nothing open.</text>
               </Show>
@@ -1233,6 +1274,9 @@ export function Board(props: { host: BoardHost }) {
 
   const Roadmap = () => (
     <box flexDirection="column">
+      <box flexDirection="column" flexShrink={0} marginBottom={spend() && tokenCount(spend()!.total) > 0 ? 1 : 0}>
+        <ProjectSpend />
+      </box>
       <Show when={roadmapRows().length === 0}>
         <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1}>
           <text fg={color("muted")}>No active task.</text>
@@ -1247,8 +1291,14 @@ export function Board(props: { host: BoardHost }) {
           const statusText = () => (row.archived ? "" : ` (${status()?.label ?? row.task.status})`)
           const agentText = () => (row.task.agent && !row.archived ? `${row.task.agent}: ` : "")
           const prText = () => (row.archived ? "" : (prsByTask().get(row.task.id) ?? []).map((pr) => ` ${pr}`).join(""))
+          const spendText = () => {
+            const used = spend()?.tasks[row.task.id]
+            return used ? compactSpend(used) : ""
+          }
+          // Beside the status, or on a narrow screen on a line of its own, so the title keeps its room.
+          const besideText = () => (spendText() && !narrow() ? `  ${spendText()}` : "")
           const titleMax = () =>
-            roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - agentText().length - prText().length - statusText().length) : 60
+            roadmapWidth() > 0 ? Math.max(8, roadmapWidth() - row.prefix.length - agentText().length - prText().length - statusText().length - besideText().length) : 60
           return (
             <box flexDirection="column">
               <Show when={firstArchived()}>
@@ -1288,7 +1338,17 @@ export function Board(props: { host: BoardHost }) {
                 <text flexShrink={0} fg={row.archived ? treeGray : ramp(status()?.urgency ?? 1)}>
                   {statusText()}
                 </text>
+                <Show when={besideText()}>
+                  <text flexShrink={0} fg={treeGray}>
+                    {besideText()}
+                  </text>
+                </Show>
               </box>
+              <Show when={narrow() && spendText()}>
+                <text flexShrink={0} wrapMode="none" fg={treeGray}>
+                  {`${" ".repeat(row.prefix.length + 2)}${spendText()}`}
+                </text>
+              </Show>
             </box>
           )
         }}

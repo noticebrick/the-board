@@ -402,8 +402,8 @@ describe("roadmap reminder", () => {
   test("it lists each stale task with its age and says what to do", () => {
     const text = roadmapReminder([task("a", { title: "Parser", updatedAt: 0 }), task("b", { title: "Lexer", updatedAt: 3 * h })], 7 * h)!
     expect(text).toContain("# Reminder: check the roadmap")
-    expect(text).toContain("- a: Parser (last updated 7h ago)")
-    expect(text).toContain("- b: Lexer (last updated 4h ago)")
+    expect(text).toContain("- a: Parser [working] (last updated 7h ago)")
+    expect(text).toContain("- b: Lexer [working] (last updated 4h ago)")
     expect(text).toContain("task_update")
   })
 })

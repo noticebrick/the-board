@@ -326,6 +326,7 @@ export function createHttpApi(
     messageAgent: (input) => call("messageAgent", input),
     stopAgent: (input) => call("stopAgent", input),
     startAgent: (input) => call("startAgent", input),
+    spend: (input) => call("spend", input),
     onUpdated(listener) {
       listeners.add(listener)
       if (idle) clearTimeout(idle)

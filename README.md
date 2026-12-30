@@ -26,6 +26,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
   board also asks for a review (by default it mentions `@claude`).
+- **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
+  the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
   the agent's turn with a question in chat. You answer from the board and the agent wakes up with the answer.
 - **Command queue.** `run_queued` runs tests, builds and other heavy commands with a concurrency limit, a free-memory
@@ -101,6 +103,21 @@ Open the board with the `/board` slash command or **Open board** in the command 
 a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
+
+### Usage
+
+The numbers are the totals OpenCode keeps for each session, so they include compaction and title requests. Reasoning tokens
+count as output. A subagent's usage counts for its main agent. Each request is counted once: the board adds the difference
+from the totals it last saw, also after a restart. Usage is kept per project, and what a session used before the board
+started counting it belongs to the agent and to no task.
+
+A task gets a request's usage when its agent has exactly one task in `working` or `verifying` at the moment OpenCode
+reports the request, which is after the request's tools have run: the request that sets a task to `working` counts for it,
+and the one that completes it does not. With none or several such tasks, the usage is shown as not tied to a task. A
+task shows its own usage, without its subtasks'.
+
+`$?` is a cost OpenCode did not report (it reports $0 for a model it has no price for), and `$3.40+?` a sum where part of
+the cost is unknown.
 
 ### Web
 

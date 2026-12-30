@@ -4,6 +4,8 @@
 
 First public release.
 
+- The board shows the tokens and cost of each agent, each task and the project. A subagent's usage counts for its main agent,
+  and a task gets what its agent used while it was its one task in `working` or `verifying`.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
   (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
   instead of being lost.

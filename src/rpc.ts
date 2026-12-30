@@ -408,9 +408,30 @@ const accountId = {
   additionalProperties: false,
 } as const
 
+const totals = {
+  type: "object",
+  properties: { input: { type: "number" }, output: { type: "number" }, cacheRead: { type: "number" }, cacheWrite: { type: "number" }, cost: { type: "number" }, unpriced: { type: "number" } },
+  required: ["input", "output", "cacheRead", "cacheWrite", "cost", "unpriced"],
+  additionalProperties: false,
+} as const
+const totalsByKey = { type: "object", additionalProperties: totals } as const
+
+// What the agents and tasks used. It changes with every model request, so it is asked for on its own and stays out of the snapshot.
+const spend = {
+  type: "object",
+  properties: { total: totals, untied: totals, agents: totalsByKey, tasks: totalsByKey },
+  required: ["total", "untied", "agents", "tasks"],
+  additionalProperties: false,
+} as const
+
 export const TheBoard = Rpc.define({
   id: "the-board",
   methods: {
+    // `data` is left out when the caller already holds the version `have` names.
+    spend: {
+      input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },
+      output: { type: "object", properties: { hash: { type: "string" }, data: spend }, required: ["hash"], additionalProperties: false },
+    },
     list: { input: none, output: snapshot },
     // The board in pieces: only the wanted ones the caller does not already hold, by hash (see sync.ts).
     sync: { input: syncInput, output: syncOutput },

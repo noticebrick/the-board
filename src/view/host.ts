@@ -3,6 +3,7 @@ import type { ProjectAccountRow } from "./project-accounts.js"
 import type { PublicAccount as AccountRow } from "../forge/accounts.js"
 import type { JSX } from "@opentui/solid"
 import type { Snapshot } from "../board.js"
+import type { Spend } from "../usage.js"
 
 /**
  * Everything the board view needs from the program that shows it. The view itself imports only @opentui/core,
@@ -46,6 +47,8 @@ export interface BoardApi {
   importAccount(input: { kind: "github" | "gitlab"; host: string }): Promise<{ id: string; login: string }>
   /** For each project, the account it signs in to its git host with, shown at the right of its row in the project switcher. Never a token. */
   projectAccounts(input: { projects: { id: string; directory: string }[] }): Promise<{ rows: ProjectAccountRow[] }>
+  /** What agents and tasks used; `data` is left out when `have` is the current version. Left out by a source without usage. */
+  spend?(input: { have?: string }): Promise<{ hash: string; data?: Spend }>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */
   onUpdated(listener: () => void): () => void
 }

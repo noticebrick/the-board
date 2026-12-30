@@ -28,6 +28,7 @@ import { gitOrigin, verifyToken } from "./forge.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
 import { isAbsolute } from "node:path"
 import { existsSync } from "node:fs"
+import { trackUsage } from "./usage-tracker.js"
 
 // The board's rules live in AGENTS.md, the same file an agent reads in the repository. OpenCode
 // loads a project's AGENTS.md by itself, so the context hook below injects ours only when the
@@ -106,7 +107,10 @@ export default Plugin.define({
       return name
     }
 
+    const usage = trackUsage({ ctx, projectID, tasks, sessionInfo, named: async () => Object.keys(await names.all()) })
+
     const registration = await ctx.rpc.register(TheBoard, {
+      spend: (input) => usage.answer((input as { have?: string }).have),
       list: () => board(),
       // Only what the caller asked for and does not already hold, so a reload that changes nothing sends almost nothing.
       sync: async (input) => {
@@ -489,6 +493,7 @@ export default Plugin.define({
       boardRoute?.dispose()
       clearInterval(retry)
       prWatchers.stop()
+      usage.stop()
       userActive.abort()
       for (const guard of rawGuards) void guard.dispose()
       void rules?.dispose()

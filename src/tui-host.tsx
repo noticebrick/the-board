@@ -61,6 +61,7 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     messageAgent: (input) => raw.messageAgent(input, where()),
     stopAgent: (input) => raw.stopAgent(input, where()),
     startAgent: (input) => raw.startAgent(input, where()) as ReturnType<BoardApi["startAgent"]>,
+    spend: (input) => raw.spend(input, where()) as ReturnType<NonNullable<BoardApi["spend"]>>,
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }
