@@ -1,5 +1,4 @@
 import type { Question } from "../questions.js"
-import type { Entry } from "../store.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
 import { isActive, type AgentInfo } from "../agents.js"
@@ -9,6 +8,7 @@ import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createOutput } from "./output.js"
+import { createReview } from "./review.js"
 import { addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
@@ -268,7 +268,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
-        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Open PR #${entry.pr}` : "Open PR", icon: "arrow-up-right" as const })),
+        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
         { id: "copy", title: "Copy title", icon: "copy" },
         { kind: "separator" as const },
         ...(canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" as const }] : []),
@@ -279,7 +279,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
     else if (choice === "delete") await deleteTask(feed, item)
-    else if (choice?.startsWith("pr:")) openUrl(prs[Number(choice.slice(3))]?.url ?? "")
+    else if (choice?.startsWith("pr:")) review(feed, prs[Number(choice.slice(3))]!)
   }
 
   // Agents and commands
@@ -365,21 +365,11 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     await load(feed)
   }
 
-  const prMenu = async (feed: Feed, entry: Entry, anchorKey: string) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
-      minWidth: 200,
-      items: [
-        { id: "browser", title: "Open PR in browser", icon: "arrow-up-right" },
-        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!entry.sessionID },
-        { id: "copy", title: "Copy link", icon: "copy" },
-      ],
-    })
-    if (choice === "browser") openUrl(entry.url)
-    else if (choice === "session") openSession(feed, entry.sessionID, "This PR")
-    else if (choice === "copy") System.CopyText(entry.url)
-  }
+  const review = createReview(ctx, ui, {
+    session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
+    browser: openUrl,
+    merged: (feed) => void load(feed),
+  })
 
   const actionsFor = (feed: Feed): Actions => ({
     tab(next) {
@@ -428,7 +418,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
     taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
-    prMenu: (entry, anchorKey) => void prMenu(feed, entry, anchorKey),
+    review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived
       changed.Fire()

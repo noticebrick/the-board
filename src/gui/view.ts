@@ -60,7 +60,7 @@ export type Actions = {
   session(sessionID: string | null | undefined, what: string): void
   browser(url: string): void
   taskMenu(task: Task, anchorKey: string): void
-  prMenu(entry: Entry, anchorKey: string): void
+  review(entry: Entry): void
   toggleArchived(): void
   fold(key: string): void
   filter(tone: TaskTone | undefined): void
@@ -496,7 +496,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const prRow = (entry: Entry) => {
     const key = `pr:${entry.url}`
     return listRow(
-      { key, ...pressable(entry.title, () => act.prMenu(entry, key), true) },
+      { key, ...pressable(entry.title, () => act.review(entry)) },
       icon("branch"),
       [
         title(entry.title, { maxLines: 2 }),
@@ -553,7 +553,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           const entry = snapshot.entries.find((candidate) => candidate.url === item.url)
           const group = stateOf(item.state)
           return listRow(
-            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name)), !!entry) },
+            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.review(entry) : act.session(agent.sessionID, agent.name))) },
             icon("branch"),
             [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })],
             [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))],

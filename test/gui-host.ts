@@ -136,6 +136,7 @@ export function fakeHost(server = fakeServer()) {
     },
     Menu: { OpenAsync: async (spec: any) => (done.menus.push(spec), reply.menu) },
     Toast: { Show: (spec: any) => done.toasts.push(spec), Info: toast("default"), Success: toast("success"), Error: toast("error") },
+    Diff: { FromPatch: (patch: string) => ({ patch }) },
     Notifications: { Notify: (spec: any) => done.notified.push(spec) },
     System: { Now: () => clock.now, OpenExternal: (url: string) => done.urls.push(url), CopyText: (text: string) => done.copied.push(text) },
     Store: {

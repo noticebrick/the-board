@@ -558,6 +558,257 @@ function createOutput(ctx, ui, act) {
   };
 }
 
+// src/view/checks.ts
+function unpassed(checks) {
+  const counts = [["fail", "failed"], ["pending", "pending"], ["approval", "waiting for approval"]].map(([state, word]) => ({ n: checks.filter((c) => c.state === state).length, word })).filter((c) => c.n > 0);
+  return counts.length ? counts.map(({ n, word }, i) => `${n} ${i === 0 ? n === 1 ? "check " : "checks " : ""}${word}`).join(", ") : undefined;
+}
+
+// src/gui/review.ts
+var REVIEW = "review";
+var DECISIONS = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required", NONE: "No review" };
+var CONFLICTS = { none: "No conflicts", conflicting: "Has conflicts", unknown: "Conflicts not checked yet" };
+var CHECKS = {
+  pass: { icon: "circle-check", color: "status-success", text: "Passed" },
+  fail: { icon: "circle-x", color: "status-danger", text: "Failed" },
+  pending: { icon: "clock", color: "icon-weak", text: "Pending" },
+  approval: { icon: "circle-exclamation", color: "status-warning", text: "Waiting for approval" }
+};
+var STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
+var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var mergeLabel = (method) => method.id === "merge" ? "Merge" : method.id === "squash" ? "Squash and merge" : method.label === "Rebase" ? "Rebase and merge" : "Fast-forward merge";
+function wholePatch(file, patch) {
+  const body = patch.endsWith(`
+`) ? patch : `${patch}
+`;
+  if (/^(diff --git|--- )/.test(body))
+    return body;
+  const before = file.oldPath ?? file.path;
+  return `diff --git a/${before} b/${file.path}
+--- ${file.status === "added" ? "/dev/null" : `a/${before}`}
++++ ${file.status === "removed" ? "/dev/null" : `b/${file.path}`}
+${body}`;
+}
+function createReview(ctx, ui, act) {
+  const Dialog = ctx.GetService("Dialog");
+  const Diff = ctx.GetService("Diff");
+  const System = ctx.GetService("System");
+  const Toast = ctx.GetService("Toast");
+  const changed = ctx.CreateSignal();
+  let shown;
+  const read = async (mine) => {
+    mine.review = undefined;
+    changed.Fire();
+    try {
+      mine.review = await mine.feed.run("prReview", { url: mine.entry.url });
+    } catch (error) {
+      mine.problem ??= reason2(error);
+    }
+    if (shown === mine)
+      changed.Fire();
+  };
+  const openFile = async (mine, file) => {
+    mine.view = "file";
+    mine.file = file;
+    mine.diff = undefined;
+    changed.Fire();
+    let diff;
+    try {
+      const answer = await mine.feed.run("prDiff", { url: mine.entry.url, path: file.path, head: mine.review.head });
+      diff = { answer, document: answer.patch ? Diff.FromPatch(wholePatch(file, answer.patch)) : undefined };
+    } catch (error) {
+      diff = { failed: reason2(error) };
+    }
+    if (shown !== mine || mine.file !== file)
+      return;
+    mine.diff = diff;
+    changed.Fire();
+  };
+  const merge = async (mine, method) => {
+    const review = mine.review;
+    if (!review || mine.merging)
+      return;
+    mine.merging = true;
+    mine.problem = undefined;
+    changed.Fire();
+    try {
+      await mine.feed.run("mergePr", { url: mine.entry.url, sha: review.head, method });
+      Toast.Success(`Merged #${review.number}`);
+      if (shown === mine)
+        close();
+      act.merged(mine.feed);
+    } catch (error) {
+      mine.problem = `Could not merge: ${reason2(error)}`;
+      if (shown !== mine)
+        return void Toast.Error("Could not merge", reason2(error));
+      mine.view = "overview";
+      read(mine);
+    } finally {
+      mine.merging = false;
+      changed.Fire();
+    }
+  };
+  const close = () => {
+    shown = undefined;
+    Dialog.Close();
+  };
+  ctx.AddDialog({
+    id: REVIEW,
+    size: "x-large",
+    onDismiss: () => {
+      shown = undefined;
+    },
+    render: (view) => {
+      changed.Version();
+      if (!shown)
+        return null;
+      const mine = shown;
+      const { entry, review } = mine;
+      const on = (run) => view.Handler(run);
+      const go = (next) => () => {
+        mine.view = next;
+        changed.Fire();
+      };
+      const muted = (content, more = {}) => ui.text(content, { size: 12, lineHeight: 16, color: "text-muted", wrap: true, ...more });
+      const heading = (content, end) => ui.row({ w: "full", gap: 8, align: "center", pt: 4 }, [ui.text(content, { size: 13, lineHeight: 16, weight: "medium", color: "text-strong", role: "heading" }), end ?? null]);
+      const counts = (item) => ui.row({ gap: 6 }, [
+        ui.text(`+${item.additions}`, { size: 12, lineHeight: 16, color: "status-success", tabular: true }),
+        ui.text(`-${item.deletions}`, { size: 12, lineHeight: 16, color: "status-danger", tabular: true })
+      ]);
+      const note = (content, tone) => ui.row({ w: "full", gap: 8, align: "start", role: tone === "danger" ? "alert" : "status" }, [
+        ui.icon("circle-exclamation", { size: 16, color: `status-${tone}` }),
+        ui.text(content, { size: 13, lineHeight: 16, color: "text-base", wrap: true, grow: 1, shrink: true, minW: 0 })
+      ]);
+      const card = (key, rows) => ui.col({ key, w: "full", radius: 8, border: "border-weak", clip: true }, rows);
+      const overview = (loaded) => ui.col({ key: "overview", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
+        loaded.blocked && loaded.state === "OPEN" ? note(`Cannot merge: ${loaded.blocked}`, "warning") : null,
+        heading(loaded.checks.length ? "Checks" : "No checks"),
+        loaded.checks.length ? card("checks", loaded.checks.map((check, index) => {
+          const look = CHECKS[check.state];
+          return ui.row({ key: `check:${index}`, w: "full", gap: 8, px: 12, py: 7, align: "center" }, [
+            ui.icon(look.icon, { size: 16, color: look.color }),
+            ui.text(check.name, { size: 13, lineHeight: 16, color: "text-chrome", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0 }),
+            muted(look.text, { wrap: false })
+          ]);
+        })) : null,
+        heading(count(loaded.fileCount, "changed file"), counts(loaded)),
+        card("files", loaded.files.map((file) => ui.row({
+          key: `file:${file.path}`,
+          w: "full",
+          gap: 8,
+          px: 12,
+          py: 7,
+          align: "center",
+          role: "button",
+          label: `${file.path}, ${file.status}`,
+          focusable: true,
+          hover: "surface-hover",
+          press: "surface-press",
+          onPress: on(() => void openFile(mine, file))
+        }, [
+          ui.icon(`file:${file.path.split("/").at(-1)}`, { size: 16 }),
+          ui.text(file.path, { size: 13, lineHeight: 16, color: "text-chrome", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0, help: file.oldPath ? `Renamed from ${file.oldPath}` : undefined }),
+          file.status === "modified" ? null : muted(file.status, { wrap: false }),
+          counts(file)
+        ]))),
+        loaded.omitted ? muted(`${count(loaded.omitted, "more file")} not listed`) : null
+      ]);
+      const fileView = (file) => {
+        const { diff } = mine;
+        const body = !diff ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : "failed" in diff ? note(diff.failed, "danger") : diff.document ? ui.col({ key: `diff:${file.path}`, w: "full", grow: 1, minH: 0, shrink: true, radius: 8, border: "border-weak", clip: true }, [
+          ui.diffView({ w: "full", h: "full", diff: diff.document, mode: "unified", file: file.path })
+        ]) : muted(diff.answer.note || "No text changes");
+        return ui.col({ key: "file", w: "full", grow: 1, minH: 0, shrink: true, gap: 12 }, [
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.iconButton({ key: "review-back", icon: "arrow-left", variant: "ghost", label: "All files", help: "All files", onPress: on(go("overview")) }),
+            ui.text(file.path, { size: 13, lineHeight: 16, weight: "medium", color: "text-strong", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0 }),
+            counts(file)
+          ]),
+          diff && "answer" in diff && diff.answer.cut ? note("The rest of this diff is left out (over 200 KB)", "warning") : null,
+          body
+        ]);
+      };
+      const method = review?.methods.find((item) => item.id === mine.method) ?? review?.methods[0];
+      const mergeView = (loaded) => ui.col({ key: "merge", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
+        heading(`Merge into ${loaded.base}`),
+        muted(`Merges ${loaded.branch} at commit ${loaded.head.slice(0, 7)}.`),
+        unpassed(loaded.checks) ? note(unpassed(loaded.checks), "warning") : null,
+        ui.col({ key: "methods", w: "full", gap: 2 }, loaded.methods.map((item) => ui.option({
+          key: `method:${item.id}`,
+          direction: "row",
+          w: "full",
+          gap: 10,
+          px: 12,
+          py: 8,
+          radius: 6,
+          align: "center",
+          label: item.label,
+          focusable: true,
+          disabled: mine.merging,
+          selected: item.id === method?.id,
+          fill: item.id === method?.id ? "surface-selected" : undefined,
+          hover: "surface-hover",
+          press: "surface-press",
+          onPress: on(() => {
+            mine.method = item.id;
+            changed.Fire();
+          })
+        }, [
+          ui.text(item.label, { size: 13, lineHeight: 20, color: "text-strong", grow: 1 }),
+          item.id === method?.id ? ui.icon("check", { size: 16, color: "icon-base" }) : null
+        ])))
+      ]);
+      const footer = mine.view === "merge" && review && method ? [
+        ui.button({ key: "merge-cancel", text: "Back", variant: "ghost", disabled: mine.merging, onPress: on(go("overview")) }),
+        ui.button({ key: "merge-confirm", text: mergeLabel(method), variant: "primary", loading: mine.merging, onPress: on(() => void merge(mine, method.id)) })
+      ] : [
+        ui.button({ key: "review-browser", text: "Open in browser", variant: "ghost", onPress: on(() => act.browser(entry.url)) }),
+        entry.sessionID ? ui.button({
+          key: "review-session",
+          text: "Go to session",
+          variant: "ghost",
+          onPress: on(() => {
+            close();
+            act.session(mine.feed, entry);
+          })
+        }) : null,
+        ui.button({ key: "review-close", text: "Close", variant: "neutral", onPress: on(close) }),
+        review?.state === "OPEN" && review.methods.length ? ui.button({ key: "review-merge", text: "Merge", variant: "primary", disabled: !!review.blocked, onPress: on(go("merge")) }) : null
+      ];
+      return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.row({ w: "full", gap: 8, align: "start" }, [
+          ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
+            ui.text(`${entry.pr ? `#${entry.pr} ` : ""}${review?.title ?? entry.title}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true, maxLines: 2 }),
+            review ? muted(dots(review.draft ? "Draft" : STATES[review.state], DECISIONS[review.review] ?? review.review, CONFLICTS[review.conflicts], `${review.branch} → ${review.base}`)) : null
+          ]),
+          ui.iconButton({ key: "review-copy", icon: "copy", variant: "ghost-muted", label: "Copy link", help: "Copy link", onPress: on(() => System.CopyText(entry.url)) }),
+          ui.iconButton({
+            key: "review-reload",
+            icon: "refresh",
+            variant: "ghost-muted",
+            label: "Reload",
+            help: "Reload",
+            disabled: !review || mine.merging,
+            onPress: on(() => {
+              mine.problem = undefined;
+              mine.view = "overview";
+              read(mine);
+            })
+          })
+        ]),
+        mine.problem ? note(mine.problem, "danger") : null,
+        review ? mine.view === "file" && mine.file ? fileView(mine.file) : mine.view === "merge" ? mergeView(review) : overview(review) : ui.col({ w: "full", grow: 1, center: true }, [mine.problem ? null : ui.loader({ size: 16 })]),
+        ui.row({ w: "full", gap: 8, justify: "end" }, footer)
+      ]);
+    }
+  });
+  return (feed, entry) => {
+    shown = { feed, entry, view: "overview", merging: false };
+    Dialog.Open(REVIEW);
+    read(shown);
+  };
+}
+
 // src/view/platforms.ts
 var PLATFORMS = {
   github: { name: "GitHub", host: "github.com", tool: "gh" },
@@ -594,7 +845,7 @@ var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
 };
-var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var reason3 = (error) => error instanceof Error ? error.message : String(error);
 function addSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -625,7 +876,7 @@ function addSettings(ctx, ui, input) {
     } catch (error) {
       if (from !== feed)
         return;
-      failed = reason2(error);
+      failed = reason3(error);
     }
     changed.Fire();
   };
@@ -635,7 +886,7 @@ function addSettings(ctx, ui, input) {
       Toast.Success(typeof done === "string" ? done : done(result));
       return true;
     } catch (error) {
-      Toast.Error(problem, reason2(error));
+      Toast.Error(problem, reason3(error));
       return false;
     } finally {
       await load(feed);
@@ -1239,7 +1490,7 @@ function drawPanel(ui, view, props, feed, state, act) {
   const stateOf = (id) => snapshot.states.find((item) => item.id === id);
   const prRow = (entry) => {
     const key = `pr:${entry.url}`;
-    return listRow({ key, ...pressable(entry.title, () => act.prMenu(entry, key), true) }, icon("branch"), [
+    return listRow({ key, ...pressable(entry.title, () => act.review(entry)) }, icon("branch"), [
       title(entry.title, { maxLines: 2 }),
       small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
       entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null
@@ -1274,7 +1525,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         const key = `agent:${agent.sessionID}:pr:${item.url}`;
         const entry = snapshot.entries.find((candidate) => candidate.url === item.url);
         const group = stateOf(item.state);
-        return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => entry ? act.prMenu(entry, key) : act.session(agent.sessionID, agent.name), !!entry) }, icon("branch"), [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })], [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))]);
+        return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)) }, icon("branch"), [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })], [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))]);
       })
     ]))];
   };
@@ -1393,7 +1644,7 @@ var RETRY_MS = 15000;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason3 = (error) => error instanceof Error ? error.message : String(error);
+var reason4 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const Server = ctx.GetService("Server");
   const Servers = ctx.GetService("Servers");
@@ -1565,7 +1816,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason3(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason4(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -1577,7 +1828,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason3(error));
+      Toast.Error(failed, reason4(error));
     }
     await load(feed);
   };
@@ -1612,7 +1863,7 @@ function setup(ctx, ui) {
       minWidth: 200,
       items: [
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
-        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Open PR #${entry.pr}` : "Open PR", icon: "arrow-up-right" })),
+        ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
         { id: "copy", title: "Copy title", icon: "copy" },
         { kind: "separator" },
         ...canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" }] : [],
@@ -1628,7 +1879,7 @@ function setup(ctx, ui) {
     else if (choice === "delete")
       await deleteTask(feed, item);
     else if (choice?.startsWith("pr:"))
-      openUrl(prs[Number(choice.slice(3))]?.url ?? "");
+      review(feed, prs[Number(choice.slice(3))]);
   };
   const compose = createCompose(ctx, ui);
   const output = createOutput(ctx, ui, {
@@ -1691,7 +1942,7 @@ function setup(ctx, ui) {
       const { name } = await feed.run("startAgent", { task: text });
       Toast.Success(`Started ${name}`);
     } catch (error) {
-      Toast.Error("Could not start the agent", reason3(error));
+      Toast.Error("Could not start the agent", reason4(error));
     }
     await load(feed);
   };
@@ -1705,28 +1956,15 @@ function setup(ctx, ui) {
     try {
       await feed.run("restart", { action });
     } catch (error) {
-      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason3(error));
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason4(error));
     }
     await load(feed);
   };
-  const prMenu = async (feed, entry, anchorKey) => {
-    const choice = await Menu.OpenAsync({
-      anchorKey,
-      align: "end",
-      minWidth: 200,
-      items: [
-        { id: "browser", title: "Open PR in browser", icon: "arrow-up-right" },
-        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!entry.sessionID },
-        { id: "copy", title: "Copy link", icon: "copy" }
-      ]
-    });
-    if (choice === "browser")
-      openUrl(entry.url);
-    else if (choice === "session")
-      openSession(feed, entry.sessionID, "This PR");
-    else if (choice === "copy")
-      System.CopyText(entry.url);
-  };
+  const review = createReview(ctx, ui, {
+    session: (feed, entry) => openSession(feed, entry.sessionID, "This PR"),
+    browser: openUrl,
+    merged: (feed) => void load(feed)
+  });
   const actionsFor = (feed) => ({
     tab(next) {
       savedTab.Set(next);
@@ -1761,7 +1999,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason3(error));
+          Toast.Error("Could not ask the agent", reason4(error));
       }
       await load(feed);
     },
@@ -1777,7 +2015,7 @@ function setup(ctx, ui) {
     session: (sessionID, what) => openSession(feed, sessionID, what),
     browser: openUrl,
     taskMenu: (item, anchorKey) => void taskMenu(feed, item, anchorKey),
-    prMenu: (entry, anchorKey) => void prMenu(feed, entry, anchorKey),
+    review: (entry) => review(feed, entry),
     toggleArchived() {
       showArchived = !showArchived;
       changed.Fire();
