@@ -13,6 +13,7 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
       "sentences saying what you need decided. Do not repeat the options in `context` and do not write long",
       "background there: the options are listed separately, and the human can ask you side questions before answering.",
       "Always give options, and mark exactly one of them `recommended: true`: the answer you would pick yourself.",
+      "The human picks one option. Set `multiple: true` when several can be right at once (which of these to build, which files to include): then they can pick any number, and you may recommend more than one.",
       "Also set the PR's state to waiting_human with pr_status.",
       "After you call it, finish what you can without the answer and end your turn: when the human answers (or dismisses the question),",
       "the answer is sent to you as a new message, even after a server restart. Do not ask again and do not poll for it.",
@@ -25,10 +26,11 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
           type: "string",
           description: "Short description shown as the card's body: one or two sentences. Do not include the options or long background.",
         },
+        multiple: { type: "boolean", description: "The human may pick several options. Default false: one." },
         options: {
           type: "array",
           description:
-            "Suggested answers. Exactly one must have recommended: true. The human can also write their own.",
+            "Suggested answers. Exactly one must have recommended: true, or at least one with `multiple`. The human can also write their own.",
           minItems: 1,
           items: {
             type: "object",
@@ -47,11 +49,11 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      const args = input as { question: string; context: string; options?: Option[]; branch?: string }
+      const args = input as { question: string; context: string; options?: Option[]; multiple?: boolean; branch?: string }
       const recommended = (args.options ?? []).filter((o) => o.recommended).length
-      if (recommended !== 1)
+      if (args.multiple === true ? recommended < 1 : recommended !== 1)
         throw new Error(
-          `board_ask needs exactly one option with recommended: true, got ${recommended}. Call it again and mark the answer you would pick.`,
+          `board_ask needs ${args.multiple === true ? "at least" : "exactly"} one option with recommended: true, got ${recommended}. Call it again and mark ${args.multiple === true ? "the answers" : "the answer"} you would pick.`,
         )
       const { sessionID, subagent } = await owner(context.sessionID)
       const main = (await names.all())[sessionID] ?? (await sessionInfo(sessionID))?.title ?? null
@@ -63,6 +65,7 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
         question: args.question,
         context: args.context,
         options: args.options ?? [],
+        ...(args.multiple === true ? { multiple: true } : {}),
       })
       notify()
       if (subagent)

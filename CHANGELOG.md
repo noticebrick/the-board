@@ -4,6 +4,8 @@
 
 First public release.
 
+- A question can take several answers. With `multiple: true`, `board_ask` shows its options as checkboxes, and the agent gets the picked
+  ones as a list, with any text the human added.
 - Subagents can use the board. Their tasks, PRs, questions and queued commands belong to the main agent that started them, and results,
   answers and PR news go to that agent, marked with the subagent's title. Before, they went to the subagent, which had already ended.
 - An agent can coordinate others. When an agent started with `agent_dispatch` stops, the board sends its last reply to the agent that

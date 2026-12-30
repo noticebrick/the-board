@@ -14,6 +14,8 @@ export type Question = {
   question: string
   context: string
   options: Option[]
+  /** The human may pick several options, not only one. */
+  multiple?: boolean
   status: "pending" | "answered" | "dismissed" | "lost"
   answer: string | null
   askedAt: number
@@ -77,7 +79,7 @@ export class QuestionStore extends JsonStore<Question[]> {
   }
 
   /** Stores a question and returns it at once. The answer reaches the agent as a message (see `index.ts`), not as a result of this call. */
-  async ask(input: Pick<Question, "sessionID" | "agent" | "subagent" | "branch" | "question" | "context" | "options">): Promise<Question> {
+  async ask(input: Pick<Question, "sessionID" | "agent" | "subagent" | "branch" | "question" | "context" | "options" | "multiple">): Promise<Question> {
     const question: Question = {
       ...input,
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

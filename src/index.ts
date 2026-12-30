@@ -100,6 +100,12 @@ export default Plugin.define({
       }
     }
 
+    const agentOf = async (sessionID: string) => {
+      const name = (await names.all())[sessionID]
+      if (!name) throw new Error("That session is not an agent of this project.")
+      return name
+    }
+
     const registration = await ctx.rpc.register(TheBoard, {
       list: () => board(),
       // Only what the caller asked for and does not already hold, so a reload that changes nothing sends almost nothing.
@@ -123,6 +129,46 @@ export default Plugin.define({
         const counts = { questions: await questions.clear(), prs: await store.clear(), tasks: await tasks.clear() }
         notify()
         return counts
+      },
+      jobLog: async (input) => {
+        const { id, offset } = input as { id: string; offset?: number }
+        const log = queue.log(id, projectID, offset)
+        if (!log) throw new Error(`The queue no longer knows the command "${id}".`)
+        return log
+      },
+      cancelJob: async (input) => {
+        const { id } = input as { id: string }
+        if (queue.stop(id, projectID) === "unknown") throw new Error(`The command "${id}" is no longer queued or running.`)
+        notify()
+        return {}
+      },
+      messageAgent: async (input) => {
+        const { sessionID, text } = input as { sessionID: string; text: string }
+        await agentOf(sessionID)
+        if (!text.trim()) throw new Error("The message is empty.")
+        await ctx.session.prompt({ sessionID, text: text.trim(), delivery: "steer", resume: true })
+        return {}
+      },
+      stopAgent: async (input) => {
+        const { sessionID } = input as { sessionID: string }
+        await agentOf(sessionID)
+        await ctx.session.interrupt({ sessionID })
+        timesCache.delete(sessionID)
+        notify()
+        return {}
+      },
+      startAgent: async (input) => {
+        const { task, directory } = input as { task: string; directory?: string }
+        if (!task.trim()) throw new Error("The task is empty.")
+        const folder = directory?.trim() || ctx.location.directory
+        if (!isAbsolute(folder) || !existsSync(folder)) throw new Error(`There is no folder "${folder}".`)
+        const created = (await ctx.session.create({ location: { directory: folder } } as Parameters<typeof ctx.session.create>[0])) as { id?: string }
+        if (!created?.id) throw new Error("OpenCode did not return the new session.")
+        const name = await names.assign(created.id, async () => true)
+        await ctx.session.update({ sessionID: created.id, title: name }).catch(() => undefined)
+        await ctx.session.prompt({ sessionID: created.id, text: task.trim(), delivery: "steer", resume: true })
+        notify()
+        return { sessionID: created.id, name }
       },
       archive: async (input) => {
         await tasks.archive((input as { id: string }).id)

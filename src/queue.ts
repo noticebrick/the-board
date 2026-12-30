@@ -8,7 +8,7 @@ import { createJail, readJail, removeJail, sweepJails } from "./cgroup.js"
 import { fence, formatWake, forSubagent } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
-import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readProc, readTail, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
+import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
 import { closeJob, hitLimit, jobUsage, startJob, suspendJob, terminateJob, WINDOWS } from "./windows.js"
 
 export { fence, formatWake, freeMemoryMb, systemUsage }
@@ -516,6 +516,15 @@ export class CommandQueue {
         }),
       ),
     }
+  }
+
+  /** The output of a job of this project, running or finished, or undefined for an id the queue does not know. */
+  log(id: string, projectID: string, offset?: number) {
+    if (!this.owner) this.refresh()
+    const job = this.jobs.find((j) => j.id === id && j.projectID === projectID)
+    if (job) return { ...readLog(job.logFile, offset), state: job.state, exitCode: null }
+    const done = this.recent.find((r) => r.id === id && r.projectID === projectID)
+    return done && { ...readLog(done.logFile, offset), state: "finished" as const, exitCode: done.exitCode }
   }
 
   details(projectID: string, sessionID?: string) {

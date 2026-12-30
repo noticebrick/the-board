@@ -83,6 +83,7 @@ const question = {
         additionalProperties: false,
       },
     },
+    multiple: { type: "boolean" },
     status: { enum: ["pending", "answered", "dismissed", "lost"] },
     answer: { type: ["string", "null"] },
     askedAt: { type: "number" },
@@ -468,6 +469,30 @@ export const TheBoard = Rpc.define({
     importAccount: {
       input: { type: "object", properties: { kind: { enum: ["github", "gitlab"] }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
       output: { type: "object", properties: { id: { type: "string" }, login: { type: "string" } }, required: ["id", "login"], additionalProperties: false },
+    },
+    // A command's output: from `offset` on, or its end when no offset is given. `next` is the offset to ask for afterwards.
+    jobLog: {
+      input: { type: "object", properties: { id: { type: "string" }, offset: { type: "number" } }, required: ["id"], additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { text: { type: "string" }, next: { type: "number" }, skipped: { type: "boolean" }, state: { enum: ["queued", "running", "finished"] }, exitCode: { type: ["number", "null"] } },
+        required: ["text", "next", "skipped", "state", "exitCode"],
+        additionalProperties: false,
+      },
+    },
+    cancelJob: { input: idOnly, output: none },
+    // What the human does to an agent from the board. They reach only this project's agents.
+    messageAgent: {
+      input: { type: "object", properties: { sessionID: { type: "string" }, text: { type: "string" } }, required: ["sessionID", "text"], additionalProperties: false },
+      output: none,
+    },
+    stopAgent: {
+      input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"], additionalProperties: false },
+      output: none,
+    },
+    startAgent: {
+      input: { type: "object", properties: { task: { type: "string" }, directory: { type: "string" } }, required: ["task"], additionalProperties: false },
+      output: { type: "object", properties: { sessionID: { type: "string" }, name: { type: "string" } }, required: ["sessionID", "name"], additionalProperties: false },
     },
     archive: { input: idOnly, output: none },
     deleteTask: { input: idOnly, output: none },

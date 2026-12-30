@@ -149,6 +149,42 @@ export function lastCheck(tail: string) {
   return at === -1 ? tail : lines.slice(at + 1).join("\n").trim()
 }
 
+const LOG_CHUNK = 64 * 1024
+
+/**
+ * A part of a log that may still be growing: from `offset` on, or its last part without one. `next` is where to go on.
+ * A character that is only half written is left for the next read. `skipped` says there is text before this part that
+ * was not asked for, or that a file that was replaced starts again.
+ */
+export function readLog(file: string, offset?: number, chunk = LOG_CHUNK): { text: string; next: number; skipped: boolean } {
+  let fd: number
+  try {
+    fd = openSync(file, "r")
+  } catch {
+    return { text: "", next: 0, skipped: false }
+  }
+  try {
+    const size = fstatSync(fd).size
+    const known = offset !== undefined && offset >= 0 && offset <= size
+    let from = known ? Math.floor(offset) : Math.max(0, size - chunk)
+    const buffer = Buffer.alloc(Math.min(chunk, size - from))
+    let end = readSync(fd, buffer, 0, buffer.length, from)
+    // Not at a character's start: the tail began in the middle of one.
+    let start = 0
+    if (!known) while (start < Math.min(3, end) && (buffer[start]! & 0xc0) === 0x80) start++
+    let lead = end - 1
+    while (lead >= Math.max(0, end - 3) && (buffer[lead]! & 0xc0) === 0x80) lead--
+    if (lead >= 0) {
+      const byte = buffer[lead]!
+      const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1
+      if (lead + length > end && length > 1) end = lead
+    }
+    return { text: buffer.toString("utf8", start, Math.max(start, end)), next: from + end, skipped: !known && from > 0 }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function readTail(file: string) {
   try {
     const fd = openSync(file, "r")

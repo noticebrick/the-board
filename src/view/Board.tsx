@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { formatAnswer } from "./answer.js"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
@@ -436,6 +437,10 @@ export function Board(props: { host: BoardHost }) {
       }
     }
 
+    // What is ticked in a question that takes several answers. Kept while the human writes text or asks something in between.
+    const [picked, setPicked] = createSignal<ReadonlySet<number>>(new Set())
+    const labels = (q: { options: { label: string }[] }) => q.options.filter((_, index) => picked().has(index)).map((option) => option.label)
+
     for (;;) {
       const q = find()
       if (!q || q.status !== "pending") {
@@ -450,7 +455,8 @@ export function Board(props: { host: BoardHost }) {
             hint: option.description,
             recommended: option.recommended,
           })),
-          { label: "Write your own answer", value: "custom", extra: true },
+          ...(q.multiple ? [{ label: "Send selected", value: "send", extra: true }] : []),
+          { label: q.multiple ? "Add your own text and send" : "Write your own answer", value: "custom", extra: true },
           { label: "Ask the agent about this", value: "btw", extra: true, hint: q.thinking ? "The agent is answering your last side question" : undefined },
         ]
         let done = false
@@ -464,9 +470,23 @@ export function Board(props: { host: BoardHost }) {
         const [cursor, setCursor] = createSignal(Math.max(0, items.findIndex((item) => item.recommended)))
         const tint = (position: number) => (lit(cursor() === position) ? theme.selected.text : theme.text.base)
         const move = (delta: number) => (setKeyed(true), setCursor((i) => (i + delta + items.length) % items.length))
+        const choose = (item: (typeof items)[number]) => {
+          if (!q.multiple || item.extra) {
+            if (item.value === "send" && picked().size === 0) return host.toast("Nothing is selected", "warning")
+            return finish(item.value)
+          }
+          const index = Number(item.value.slice("option:".length))
+          setPicked((old) => {
+            const next = new Set(old)
+            if (!next.delete(index)) next.add(index)
+            return next
+          })
+        }
+        const lead = (item: (typeof items)[number], index: number) =>
+          item.extra ? " " : q.multiple ? ` ${picked().has(index) ? "[x]" : "[ ]"} ` : ` ${index + 1}. `
         let optionScroll: any
 
-        setDialogKeys({ up: () => move(-1), down: () => move(1), enter: () => finish(items[cursor()].value) })
+        setDialogKeys({ up: () => move(-1), down: () => move(1), enter: () => choose(items[cursor()]) })
         host.dialogs.show(
           () => {
             createEffect(() => {
@@ -498,15 +518,15 @@ export function Board(props: { host: BoardHost }) {
                         flexDirection="column"
                         marginBottom={item.hint && index() < items.length - 1 ? 1 : 0}
                         backgroundColor={lit(cursor() === index()) ? theme.selected.background : undefined}
-                        onMouseUp={() => finish(item.value)}
+                        onMouseUp={() => choose(item)}
                         onMouseMove={() => setCursor(index())}
                       >
                         <box flexDirection="row">
                           <text flexShrink={0} fg={tint(index())}>
-                            {item.extra ? " " : ` ${index() + 1}. `}
+                            {lead(item, index())}
                           </text>
                           <text flexGrow={1} flexShrink={1} wrapMode="word" fg={tint(index())}>
-                            {`${item.label}${item.recommended ? " (Recommended)" : ""}`}
+                            {`${item.label}${item.value === "send" ? ` (${picked().size})` : ""}${item.recommended ? " (Recommended)" : ""}`}
                           </text>
                         </box>
                         <Show when={item.hint}>
@@ -535,10 +555,14 @@ export function Board(props: { host: BoardHost }) {
         if (option) await send(() => api.answer({ id, answer: option.label }), "Answer sent to the agent.")
         return
       }
+      if (choice === "send") {
+        await send(() => api.answer({ id, answer: formatAnswer(labels(q)) }), "Answer sent to the agent.")
+        return
+      }
       if (choice === "custom") {
         const text = await askText(q, "Your answer:", "Type an answer")
         if (text) {
-          await send(() => api.answer({ id, answer: text }), "Answer sent to the agent.")
+          await send(() => api.answer({ id, answer: formatAnswer(labels(q), text) }), "Answer sent to the agent.")
           return
         }
         continue
