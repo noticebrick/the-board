@@ -14,7 +14,8 @@ export const gitOutput = async (directory: string, args: string[], { env, input 
     if (input !== undefined) running.child.stdin?.end(input)
     return (await running).stdout
   } catch (error) {
-    const said = (error as { stderr?: string }).stderr?.trim()
+    // Cut off for its size, git has said no more than a warning about line endings.
+    const said = (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? undefined : (error as { stderr?: string }).stderr?.trim()
     throw new Error(`git ${args.find((arg) => !arg.startsWith("-") && !arg.includes("="))} failed: ${said || (error instanceof Error ? error.message : String(error))}`)
   }
 }

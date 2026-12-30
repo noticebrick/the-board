@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { copiesDir, git, headOf, type Copy } from "./copies.js"
 
 // git cannot hold both `goal/x` and `goal/x/y`, so the steps of a goal have branches beside its own.
@@ -34,10 +34,10 @@ export async function createGoalBranch(directory: string, goal: string) {
   return branch
 }
 
-const same = (a: string, b: string) => {
-  const real = (path: string) => (existsSync(path) ? realpathSync.native(path) : path).replace(/\\/g, "/").toLowerCase()
-  return real(a) === real(b)
-}
+/** The full name of a path, also of one that is gone: Windows may know the folders above it by a short name such as RUNNER~1. */
+const real = (path: string): string => (existsSync(path) ? realpathSync.native(path) : dirname(path) === path ? path : join(real(dirname(path)), basename(path)))
+
+const same = (a: string, b: string) => real(a).toLowerCase() === real(b).toLowerCase()
 
 async function worktrees(directory: string) {
   const list = await git(directory, "worktree", "list", "--porcelain")
@@ -48,7 +48,11 @@ async function worktrees(directory: string) {
 }
 
 /** Forgets one worktree whose folder was deleted by hand. `git worktree prune` would forget the human's missing ones too. */
-const forget = (directory: string, path: string) => git(directory, "worktree", "remove", "--force", path)
+const forget = async (directory: string, path: string) => {
+  // By the name git has for it, which it cannot match to another once the folder is gone.
+  const known = (await worktrees(directory)).find((tree) => same(tree.path, path))
+  return git(directory, "worktree", "remove", "--force", known?.path ?? path)
+}
 
 async function place(directory: string, name: string) {
   const top = await git(directory, "rev-parse", "--show-toplevel")
