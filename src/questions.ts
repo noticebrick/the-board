@@ -94,7 +94,10 @@ export class QuestionStore extends JsonStore<Question[]> {
     await this.exclusive(async () => {
       await this.refresh()
       this.items.push(question)
-      this.items = this.items.slice(-KEEP)
+      // Only what is over and sent makes room: a waiting question or an unsent answer must not vanish.
+      const over = this.items.filter((q) => q.status !== "pending" && q.delivered)
+      const gone = new Set(over.slice(0, Math.max(0, this.items.length - KEEP)))
+      this.items = this.items.filter((q) => !gone.has(q))
       await this.save()
     })
     return question

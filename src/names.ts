@@ -46,11 +46,12 @@ const hash = (text: string) => {
 
 export function nameFor(sessionID: string, taken: ReadonlySet<string> = new Set()) {
   const start = hash(sessionID) % NAMES.length
-  for (let step = 0; step < NAMES.length; step++) {
-    const name = NAMES[(start + step) % NAMES.length]
-    if (!taken.has(name)) return name
-  }
-  return NAMES[start]
+  // With every name taken they come round again with a number: agents are addressed by name, so no two share one.
+  for (let round = 1; ; round++)
+    for (let step = 0; step < NAMES.length; step++) {
+      const name = NAMES[(start + step) % NAMES.length] + (round > 1 ? ` ${round}` : "")
+      if (!taken.has(name)) return name
+    }
 }
 
 export class NameStore extends JsonStore<Record<string, string>> {

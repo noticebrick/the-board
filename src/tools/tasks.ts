@@ -22,8 +22,10 @@ export const renderTree = (
     if (task.sessionID && task.sessionID === me) return ` · ${name ?? "you"} (you)`
     return name ? ` · ${name}` : ""
   }
+  const listed = new Set(all.map((t) => t.id))
   const walk = (parent: string | null, indent: string) => {
-    for (const task of all.filter((t) => t.parent === parent)) {
+    // A task whose parent is left out (an archived one) stands at the top, or it would not be listed at all.
+    for (const task of all.filter((t) => (parent === null ? !t.parent || !listed.has(t.parent) : t.parent === parent))) {
       const done = compact && isClosed(task)
       const attached = prs.filter((p) => p.task === task.id).map((p) => `#${p.pr ?? p.url}`)
       lines.push(

@@ -6,15 +6,15 @@ export type Storage = {
 }
 
 export class JsonStore<T> {
-  private serial = new Serial()
-
   constructor(
     protected storage: Storage,
     protected key: string,
   ) {}
 
+  // A project can have several plugin instances at once, each with its own stores: they take turns on one key, or a
+  // change made by one is written over by another that read before it.
   protected exclusive<R>(run: () => Promise<R>): Promise<R> {
-    return this.serial.run(run)
+    return globalState(`serial:${this.key}`, () => new Serial()).run(run)
   }
 
   protected readRaw() {
