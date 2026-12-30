@@ -1,4 +1,5 @@
 import type { ActivityItem } from "../activity.js"
+import type { ProjectAgent, ProjectBoard } from "../projects.js"
 import type { Question } from "../questions.js"
 import { tabParts, type Part } from "../sync.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
@@ -12,6 +13,7 @@ import { count } from "./format.js"
 import { createGoals } from "./goals.js"
 import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createOutput } from "./output.js"
+import { createProjects } from "./projects.js"
 import { createReview } from "./review.js"
 import { ACCESS_WORDS, addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
@@ -59,6 +61,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const answer = ctx.CreateEditor()
   const side = ctx.CreateEditor()
   const savedTab = Store.Value<string>("tab", "questions")
+  /** Whether the Agents tab shows every project of the server. */
+  const allProjects = Store.Value<boolean>("allProjects", false)
   // The questions a window has told the human about, shared by all windows so that only one does.
   const told = Store.Value<string[]>("told", [])
   const notify = Store.Value<boolean>("notify", true)
@@ -88,6 +92,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   let asked = ""
 
   const extras = createExtras(() => System.Now(), () => changed.Fire())
+  const projects = createProjects(() => System.Now(), () => changed.Fire())
   const isShown = (feed: Feed) => shown?.feed === feed && System.Now() - shown.at < TICK_MS * 2.5
   /** The tab on a board: a server without goals shows the questions in their place. */
   const tabOf = (feed: Feed): Tab => (tab() === "goals" && extras.of(feed).noGoals ? "questions" : tab())
@@ -118,6 +123,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const load = async (feed: Feed) => {
     lastLoad.set(feed, System.Now())
     if (isShown(feed)) void extras.load(feed, tab())
+    if (isShown(feed) && tab() === "agents") void projects.load(feed)
     await feed.refresh(partsFor(feed))
     const tries = early.get(feed) ?? 0
     if (feed.loadedAt() > 0 || tries >= FIRST_RETRIES) return
@@ -202,7 +208,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const looking = (id: string) => focused && !!shown && isShown(shown.feed) && tabOf(shown.feed) === "questions" && openQuestions(shown.feed.snapshot()).some((question) => question.id === id)
 
-  const reveal = (feed: Feed, question: Question) => {
+  const reveal = (feed: Feed, question: Pick<Question, "id" | "sessionID">) => {
     choose(question.id)
     savedTab.Set("questions")
     leaveWindow()
@@ -311,6 +317,18 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     if (!sessionID) return void Toast.Info(`${what} has no session`)
     leaveWindow()
     if (!Tabs.Open({ server: feed.server, sessionId: sessionID })) Toast.Error("Could not open the session")
+  }
+
+  /** An agent from the list of all projects: its session, with what it asks of the human open on that project's board. */
+  const openAgent = (server: string, project: ProjectBoard, agent: ProjectAgent) => {
+    const feed = feedFor(server, Sessions.Get(agent.sessionID)?.directory ?? agent.directory ?? project.directory)
+    if (agent.question) return reveal(feed, { id: agent.question, sessionID: agent.sessionID })
+    openSession(feed, agent.sessionID, agent.name)
+    if (!agent.goal) return
+    goals.actions(feed).show(agent.goal)
+    savedTab.Set("goals")
+    Layout.OpenPanel(PANEL, { sessionId: agent.sessionID })
+    changed.Fire()
   }
 
   const openUrl = (url: string) => {
@@ -562,6 +580,13 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     restart: (action) => void restart(feed, action),
     item: (item, anchorKey) => openItem(feed, item, anchorKey),
     goals: goals.actions(feed),
+    projects: {
+      scope(all) {
+        allProjects.Set(all)
+        changed.Fire()
+      },
+      agent: (project, agent) => openAgent(feed.server, project, agent),
+    },
   })
 
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
@@ -589,7 +614,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       })
     const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|")
     return view.Memo("board", version, () => {
-      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), answer, side }
+      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, answer, side }
       return drawPanel(ui, view, props, feed, state, actionsFor(feed))
     })
   }

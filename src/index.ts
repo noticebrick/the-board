@@ -5,6 +5,7 @@ import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { MERGE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, callsMerge, rawPrCommand, readsToken, refusalFor } from "./guard.js"
 import { reviewHandlers } from "./review-handlers.js"
+import { projectHandlers, rememberFolder } from "./projects.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
 import { registerAskTool } from "./tools/ask.js"
@@ -78,6 +79,7 @@ export default Plugin.define({
     const agentRoles = new AgentRoleStore(ctx.storage, `agent-roles/${projectID}`)
     await agentRoles.all()
     const roles = roleStore()
+    void rememberFolder(ctx.storage, projectID, ctx.location.project.canonical).catch(() => undefined)
     const envFile = options.nix === false ? undefined : projectEnvFile(ctx.location.project.canonical, options.nixEnvDir)
 
     // OpenCode keeps a session's folder under `location`.
@@ -210,6 +212,7 @@ export default Plugin.define({
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
+      ...projectHandlers(ctx, queue),
       list: () => board(),
       activity: async (input) => {
         const items = await recorder.list()

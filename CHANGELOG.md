@@ -4,6 +4,8 @@
 
 First public release.
 
+- The desktop and web panel lists the agents of every project on the server: **All projects** on the Agents tab, with the
+  ones that need you first. A press opens the agent's session, and its question or goal in that project's board.
 - Agent roles. `agent_dispatch` and the start of an agent take a role: Coordinator, Worker, Reviewer or one of your own, each with
   instructions, a model and limits that OpenCode's permission rules enforce. A Worker works in a git copy of the repository on its own
   branch, a Reviewer in a throwaway copy of the work it checks, and the board removes copies that are done with, keeping anything

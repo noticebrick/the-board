@@ -85,7 +85,7 @@ type Host = {
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 /** Text wraps between words only, so a long path or address is cut where it would leave the screen. */
-const fitted = (content: string, most: number) => content.replace(new RegExp(`\\S{${most}}(?=\\S)`, "g"), "$&\n")
+export const fitted = (content: string, most: number) => content.replace(new RegExp(`\\S{${most}}(?=\\S)`, "g"), "$&\n")
 
 /** What a person does on the Goals tab, and what of it is only on this screen. */
 export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {

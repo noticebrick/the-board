@@ -197,6 +197,12 @@ the panel closed, for every project on the servers the app is connected to.
 The panel shows the board of the session's project on the session's server. On another server the plugin has to be
 installed there too.
 
+Once the server has a second project, the Agents tab has a **This project | All projects** switch, and remembers your
+choice. **All projects** lists what needs you first, the longest waiting on top: a question, a plan to approve, a goal to
+decide, or a task or PR that waits for you. Each project with something going on follows, with its agents: what they work
+on, and whether they are working, stuck or at rest. Select an agent to go to its session. One with a question or a goal
+also opens that project's board on it.
+
 The **Board** page in Settings adds and edits agent roles, hides the built-in ones, and sets how many agents started by
 agents work at once.
 
