@@ -66,7 +66,7 @@ export type EngineGoal = Goal & {
 }
 
 /** `working` also covers an agent that something will wake: a command, a message, an answer or an agent it started. */
-export type AgentFact = { state: "working" | "stopped" | "gone"; /** When its last turn ended. */ idle?: number; stuck?: boolean }
+export type AgentFact = { state: "working" | "stopped" | "gone"; /** When its last turn ended. */ idle?: number; stuck?: boolean; /** When the server started that cut its last turn off by stopping before. */ cut?: number }
 
 export type Facts = {
   now: number
@@ -162,6 +162,8 @@ export function problemOf(mark: AgentMark | undefined, fact: AgentFact | undefin
   if (!fact) return undefined
   if (fact.state === "gone") return "gone"
   const told = mark?.told ?? 0
+  // One that was told something since then is on its way.
+  if (fact.cut && told < fact.cut) return "cut"
   if (fact.stuck && now - told >= STUCK_GRACE_MS) return "stuck"
   if (fact.state === "working") return undefined
   const stop = mark?.stop && mark.stop.at >= told ? mark.stop : undefined

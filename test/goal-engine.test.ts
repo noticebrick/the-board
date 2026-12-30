@@ -225,6 +225,12 @@ describe("recovery", () => {
     }
   })
 
+  test("continues an agent whose turn a restart ended without a word, once", () => {
+    const cut = { state: "stopped", idle: NOW - 60_000, cut: NOW - 5_000 } as const
+    expect(next(at({ nudged: true, told: NOW - 90_000 }), x(cut))).toEqual([{ type: "nudge", to: "x", step: "a", counted: false }])
+    expect(next(at({ told: NOW - 1_000 }), x(cut))).toEqual([])
+  })
+
   test("continues an agent that a restart cut off without using up its nudge", () => {
     expect(next(at({ nudged: true, stop: { at: NOW - 1, how: "shutdown" } }), x(stopped))).toEqual([{ type: "nudge", to: "x", step: "a", counted: false }])
   })

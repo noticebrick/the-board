@@ -1,4 +1,4 @@
-import { turnEnded, type SessionTimes } from "./agents.js"
+import { endCut, SERVER_START, turnEnded, type SessionTimes } from "./agents.js"
 import { inheritModel } from "./agent-messages.js"
 import type { Stop } from "./dispatches.js"
 import { mergeStep, removeStepWorktree, removeThrowaway, repoTop, reviewRange, stepBranch, stepWorktree, throwaway, type Tree } from "./goal-branches.js"
@@ -57,7 +57,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
   /** Null when the session no longer exists, undefined when OpenCode could not be asked. */
   const times = async (sessionID: string) => {
     try {
-      return ((await ctx.session.get({ sessionID })) as { time?: SessionTimes }).time ?? {}
+      return endCut(((await ctx.session.get({ sessionID })) as { time?: SessionTimes }).time ?? {})
     } catch (error) {
       return notFound(error) ? null : undefined
     }
@@ -70,6 +70,7 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     const turning = !turnEnded(time)
     const waiting = queue.willWake(sessionID) || asking.has(sessionID) || (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)))
     if (time.archived && !turning && !waiting) return { state: "gone" }
+    if (time.cut && !waiting) return { state: "stopped", idle: time.idle, cut: SERVER_START }
     const quiet = turning && !waiting && Date.now() - (time.updated ?? time.busy!) >= deps.quietMs()
     const stuck = quiet || deps.flagged(sessionID) ? { stuck: true } : {}
     return turning || waiting ? { state: "working", ...stuck } : { state: "stopped", ...(time.idle ? { idle: time.idle } : {}), ...stuck }

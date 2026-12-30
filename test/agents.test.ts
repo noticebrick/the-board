@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { activity, buildAgents, isActive, lastSeen, runningJobs, turnEnded } from "../src/agents.js"
+import { activity, buildAgents, endCut, isActive, lastSeen, runningJobs, turnEnded } from "../src/agents.js"
 import type { Entry } from "../src/store.js"
 import type { Task } from "../src/tasks.js"
 
@@ -147,6 +147,16 @@ describe("running commands make an agent active", () => {
       running: { ses_c: 1 },
     })
     expect(agents.map((a) => a.name)).toEqual(["Rune", "Alma", "Otis"])
+  })
+})
+
+describe("endCut", () => {
+  test("ends a turn that the server's last stop cut off, with the last thing it did", () => {
+    expect(endCut({ busy: 100, updated: 150 }, 200)).toEqual({ busy: 100, updated: 150, idle: 150, cut: true })
+    expect(endCut({ busy: 100, idle: 50 }, 200)).toEqual({ busy: 100, idle: 100, cut: true })
+  })
+  test("leaves a turn alone that ended, started since, or still changes its session", () => {
+    for (const time of [{}, { busy: 100, idle: 120 }, { busy: 250, updated: 250 }, { busy: 100, updated: 250 }]) expect(endCut(time, 200)).toBe(time)
   })
 })
 

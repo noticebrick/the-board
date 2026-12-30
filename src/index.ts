@@ -36,7 +36,7 @@ import { refusing } from "./refusal.js"
 import { hasHelp, rememberSubagent, workingSubagents } from "./subagents.js"
 import { STATES } from "./states.js"
 import { BoardStore, type Entry } from "./store.js"
-import { activity, buildAgents, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
+import { activity, buildAgents, endCut, runningJobs, turnEnded, type SessionTimes } from "./agents.js"
 import { DispatchStore, firstSight, formatStop, lastReply, readStop, type Stop } from "./dispatches.js"
 import { diffParts, hashPart } from "./sync-server.js"
 import { ActivityLog } from "./activity.js"
@@ -99,7 +99,7 @@ export default Plugin.define({
     // OpenCode keeps a session's folder under `location`.
     const sessionInfo = async (sessionID: string) => {
       const info = (await ctx.session.get({ sessionID }).catch(() => undefined)) as (NonNullable<Awaited<ReturnType<Services["sessionInfo"]>>> & { location?: { directory: string } }) | undefined
-      return info && { ...info, directory: info.location?.directory }
+      return info && { ...info, ...(info.time ? { time: endCut(info.time) } : {}), directory: info.location?.directory }
     }
 
     // When each named session last did something. The board asks every 5 seconds, so a short cache keeps it to one
@@ -110,7 +110,7 @@ export default Plugin.define({
       if (cached && Date.now() - cached.at < 4_000) return cached.value
       let value: SessionTimes | null | undefined
       try {
-        value = ((await ctx.session.get({ sessionID })) as { time?: SessionTimes }).time ?? {}
+        value = endCut(((await ctx.session.get({ sessionID })) as { time?: SessionTimes }).time ?? {})
       } catch (error) {
         value = notFound(error) ? null : undefined
       }
