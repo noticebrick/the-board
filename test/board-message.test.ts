@@ -21,7 +21,7 @@ test("says the answer itself when all of it fits", () => {
   const text = (answer: string, status = "answered") => wakeText({ question: "Which database?", answer, status } as never)
   expect(describeMessage(text("SQLite"))).toEqual({ label: 'The board: SQLite (answer to "Which database?")', failed: false, whole: true })
   expect(describeMessage(text("", "dismissed"))).toEqual({ label: 'The board: dismissed "Which database?"', failed: false, whole: true })
-  for (const long of ["x".repeat(31), "資".repeat(16), "SQLite\nbut only for now"]) expect(describeMessage(text(long))).toEqual({ label: "The board: Which database? (answered)", failed: false, whole: false })
+  for (const long of ["x".repeat(31), "W".repeat(16), "A".repeat(21), "資".repeat(16), "SQLite\nbut only for now"]) expect(describeMessage(text(long))).toEqual({ label: "The board: Which database? (answered)", failed: false, whole: false })
   expect(describeMessage(`${text("SQLite")}\n\n---\n\nOne more thing`).whole).toBe(false)
 })
 
