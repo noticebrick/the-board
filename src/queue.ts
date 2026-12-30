@@ -278,6 +278,8 @@ export class CommandQueue {
   private timer: ReturnType<typeof setInterval> | undefined
   private lastFlush = 0
   private flushTimer: ReturnType<typeof setTimeout> | undefined
+  /** Set while a restart waits (see restart.ts): no command starts and no message is sent. */
+  private heldSince: number | null = null
   // Two OpenCode servers on one machine share `logDir`. Only the one that holds `queue.lock` runs jobs and writes the
   // state file (two writers reused each other's job ids and overwrote each other's jobs). The other only mirrors it
   // and takes over when the owner is gone.
@@ -375,7 +377,41 @@ export class CommandQueue {
     }
     for (const [project, finish] of old?.finishers ?? []) if (!this.finishers.has(project)) this.finishers.set(project, finish)
     for (const listener of old?.listeners ?? []) this.listeners.add(listener)
+    this.heldSince = (previous as unknown as { heldSince?: number | null } | undefined)?.heldSince ?? null
     this.flush()
+  }
+
+  hold() {
+    if (this.heldSince !== null) return
+    this.heldSince = Date.now()
+    this.save()
+  }
+
+  release() {
+    if (this.heldSince === null) return
+    this.shiftQueued(this.heldSince)
+    this.heldSince = null
+    this.save()
+    this.flush()
+    this.pump()
+    this.ensureTimer()
+    this.emit()
+  }
+
+  // The time on hold does not count towards `maxWaitSec`.
+  private shiftQueued(since: number) {
+    const now = Date.now()
+    for (const job of this.jobs) if (job.state === "queued") job.queuedAt += Math.max(0, now - Math.max(job.queuedAt, since))
+  }
+
+  /** The commands of any project that a restart waits for. A watcher or a paused command is taken up again afterwards. */
+  blocking() {
+    return this.owner ? this.jobs.filter((j) => j.state === "running" && j.weight !== "watch" && !j.paused) : []
+  }
+
+  /** True while a message is on its way to a session. */
+  get sending() {
+    return this.inflight.size > 0
   }
 
   configure(options: Partial<QueueOptions>) {
@@ -410,6 +446,7 @@ export class CommandQueue {
       const saved: Undelivered[] = (state.undelivered ?? []).map((u: Undelivered) => ({ ...u, at: u.at ?? finished.get(u.id) ?? Date.now() }))
       // What this server queued while it only showed the queue is kept next to what the owner left.
       this.undelivered = [...saved, ...this.undelivered.filter((u) => !saved.some((s) => s.id === u.id))]
+      if (typeof state.heldSince === "number") this.shiftQueued(state.heldSince)
       if (state.boot && state.boot !== bootId()) this.afterReboot()
     } catch {}
   }
@@ -457,7 +494,7 @@ export class CommandQueue {
     const tmp = `${this.stateFile}.tmp`
     writeFileSync(
       tmp,
-      JSON.stringify({ boot: bootId(), counter: this.counter, jobs: this.jobs, recent: this.recent, learned: [...this.learned], undelivered: this.undelivered.filter((u) => !u.transient) }),
+      JSON.stringify({ boot: bootId(), heldSince: this.heldSince ?? undefined, counter: this.counter, jobs: this.jobs, recent: this.recent, learned: [...this.learned], undelivered: this.undelivered.filter((u) => !u.transient) }),
     )
     replaceFile(tmp, this.stateFile)
   }
@@ -723,7 +760,7 @@ export class CommandQueue {
    * one). What fits is decided in schedule.ts from the cost slots, the free memory and the memory the running jobs hold.
    */
   private pump() {
-    if (!this.owner) return
+    if (!this.owner || this.heldSince !== null) return
     for (;;) {
       const now = Date.now()
       const pick = pickNext(this.jobs, {
@@ -954,6 +991,7 @@ export class CommandQueue {
     if (this.flushTimer) clearTimeout(this.flushTimer)
     this.flushTimer = undefined
     this.lastFlush = Date.now()
+    if (this.heldSince !== null) return
     const groups = new Map<string, Undelivered[]>()
     for (const item of this.undelivered) {
       const key = `${item.projectID}|${item.sessionID}`
@@ -1009,7 +1047,7 @@ export class CommandQueue {
     let changed = false
     for (const job of [...this.jobs]) {
       if (job.state === "queued") {
-        if (now - job.queuedAt > this.options.maxWaitSec * 1000) this.drop(job, `waited more than ${this.options.maxWaitSec}s in the queue`)
+        if (this.heldSince === null && now - job.queuedAt > this.options.maxWaitSec * 1000) this.drop(job, `waited more than ${this.options.maxWaitSec}s in the queue`)
         continue
       }
       const code = readExit(job.exitFile)

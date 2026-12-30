@@ -4,6 +4,8 @@
 
 First public release.
 
+- **Restart when idle**: the board holds new commands and messages, waits until no agent is in a turn and no command runs, and restarts
+  OpenCode, after which the held work goes on. It restarts the background service on Linux itself, and shows **Ready to restart** elsewhere.
 - Five more task statuses: Needs you (`waiting_human`), Testing (`verifying`), Ready (`ready`: done, but not merged or live yet), On hold
   (`paused`) and Cancelled (`cancelled`, closed like a completed task). A task with a status the board does not know is kept as pending
   instead of being lost.

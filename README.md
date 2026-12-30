@@ -38,6 +38,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   so you can tell agents apart on the board.
 - **Subagents.** What a subagent does on the board belongs to the main agent that started it, and results and answers go to
   that agent, marked with the subagent's title.
+- **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
+  restarts OpenCode, and then the held work goes on.
 - **Terminal and web UI.** A panel in the OpenCode TUI (`/board`) and the same board in a browser, served on the
   OpenCode server's own port. The web board runs on a WebAssembly build of OpenTUI, vendored in this repository
   ([VENDORED.md](VENDORED.md)), and draws with its own monospace font ([Commit Mono](https://commitmono.com), OFL), so
@@ -101,6 +103,18 @@ Open the board with the `/board` slash command or **Open board** in the command 
 a task opens a menu with *Go to the session*, *Open the PR in the browser* and *Reveal the task*. Clicking a command in
 the queue panel at the bottom shows its output, live while it runs, and from there you can cancel it or go to the session that
 started it. Selecting an agent lets you go to its session, send it a message or stop it, and `n` starts a new agent with a task.
+
+### Restart when idle
+
+Press **Restart when idle** above the queue panel (also in the command palette), for example after updating OpenCode or a
+plugin. It covers every project on the server. While it waits, the board names the agents and commands it waits for, and
+offers **Cancel** and **Restart now**. Watchers and paused commands are taken up again after the restart.
+
+| OpenCode runs as                                          | When idle                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------------------ |
+| Background service (`opencode service`) on Linux | The board restarts it.                                |
+| Background service on Windows and macOS, including the one OpenCode Desktop uses | **Ready to restart**: run `opencode service restart`. |
+| `opencode serve`                                          | **Ready to restart**: stop it and start it again.                  |
 
 ### Web
 

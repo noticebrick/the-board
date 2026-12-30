@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { emptySnapshot, shareStructure, type Snapshot } from "../board.js"
 import { countsOf } from "../sync.js"
 import { createAccounts } from "./accounts.js"
+import { Restart } from "./Restart.js"
 import { fitStart } from "./fit.js"
 import { readableLog } from "./log.js"
 import type { ProjectChoice } from "./host.js"
@@ -1434,6 +1435,7 @@ export function Board(props: { host: BoardHost }) {
           <Roadmap />
         </Show>
       </scrollbox>
+      <Restart host={host} state={snapQueue().restart} reload={load} />
       <Queue />
     </box>
   )

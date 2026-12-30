@@ -13,7 +13,7 @@ export type Part = (typeof PARTS)[number]
 
 /** What the tab labels show. The server counts them, so a tab that is not on screen need not be loaded for its badge. */
 export type Counts = { prs: number; questions: number; roadmap: number; agents: number }
-export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent">
+export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent" | "restart">
 
 /** A waiting or running command, with what the board draws of it. The command line and folder stay on the server. */
 export type JobRow = Pick<JobInfo, "id" | "description" | "weight" | "sessionID" | "state" | "queuedAt" | "startedAt" | "restored" | "paused"> & {
@@ -52,6 +52,8 @@ const usageOf = (queue: Snapshot["queue"]): Usage => ({
   freeMemoryMb: queue.freeMemoryMb,
   memPercent: queue.memPercent,
   cpuPercent: queue.cpuPercent,
+  // Here and not a part of its own: a server that does not know the part would refuse the whole request.
+  ...(queue.restart ? { restart: queue.restart } : {}),
 })
 
 export const toJobRow = (job: JobRow): JobRow => ({

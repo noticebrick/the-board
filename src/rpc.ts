@@ -222,6 +222,21 @@ const agent = {
   additionalProperties: false,
 } as const
 
+// The waiting restart (see restart.ts).
+const restart = {
+  type: "object",
+  properties: {
+    phase: { enum: ["off", "waiting", "ready", "restarting"] },
+    auto: { type: "boolean" },
+    agents: { type: "array", items: { type: "string" } },
+    commands: { type: "array", items: { type: "string" } },
+    how: { type: "string" },
+    failed: { type: "string" },
+  },
+  required: ["phase", "auto", "agents", "commands"],
+  additionalProperties: false,
+} as const
+
 // The accounts the board signs in to git hosts with. A token goes in with `addAccount` and never comes back out: nothing here, and
 // nothing in the snapshot, carries one.
 const account = {
@@ -274,6 +289,7 @@ const snapshot = {
         cpuPercent: { type: "number" },
         jobs: { type: "array", items: job },
         recent: { type: "array", items: recent },
+        restart,
       },
       required: ["capacity", "used", "freeMemoryMb", "memPercent", "cpuPercent", "jobs", "recent"],
       additionalProperties: false,
@@ -330,6 +346,7 @@ const usage = {
     freeMemoryMb: { type: "number" },
     memPercent: { type: "number" },
     cpuPercent: { type: "number" },
+    restart,
   },
   required: ["capacity", "used", "freeMemoryMb", "memPercent", "cpuPercent"],
   additionalProperties: false,
@@ -493,6 +510,11 @@ export const TheBoard = Rpc.define({
     startAgent: {
       input: { type: "object", properties: { task: { type: "string" }, directory: { type: "string" } }, required: ["task"], additionalProperties: false },
       output: { type: "object", properties: { sessionID: { type: "string" }, name: { type: "string" } }, required: ["sessionID", "name"], additionalProperties: false },
+    },
+    // "Restart when idle", its cancel, and restarting at once. Only the board's view calls it.
+    restart: {
+      input: { type: "object", properties: { action: { enum: ["idle", "cancel", "now"] } }, required: ["action"], additionalProperties: false },
+      output: none,
     },
     archive: { input: idOnly, output: none },
     deleteTask: { input: idOnly, output: none },
