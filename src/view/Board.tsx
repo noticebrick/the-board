@@ -967,7 +967,7 @@ export function Board(props: { host: BoardHost }) {
               id={`agent-row-${index()}`}
               border
               borderStyle="rounded"
-              borderColor={selected() ? color("warning") : isActive(agent) ? color("success") : theme.border}
+              borderColor={selected() || agent.stuck ? color("warning") : isActive(agent) ? color("success") : theme.border}
               title={` ${clip(agent.name, 14)} · ${seen()} `}
               flexDirection="column"
               paddingLeft={1}
@@ -978,6 +978,11 @@ export function Board(props: { host: BoardHost }) {
               }}
               onMouseUp={() => void pickAgent(agent)}
             >
+              <Show when={agent.stuck}>
+                <text wrapMode="word" fg={color("warning")}>
+                  {`Stuck: ${agent.stuck!.reason} · ${age(agent.stuck!.since)}`}
+                </text>
+              </Show>
               <Show when={agent.tasks.length === 0 && agent.prs.length === 0}>
                 <text fg={color("muted")}>Nothing open.</text>
               </Show>
@@ -1201,6 +1206,9 @@ export function Board(props: { host: BoardHost }) {
                 </text>
                 <Show when={badge(item.id) > 0}>
                   <text fg={alert() ? color("warning") : color("muted")} wrapMode="none">{` (${badge(item.id)})`}</text>
+                </Show>
+                <Show when={item.id === "agents" && counts().stuck}>
+                  <text fg={color("warning")} wrapMode="none">{` !${counts().stuck}`}</text>
                 </Show>
                 <text fg={active() ? theme.action : color("muted")} wrapMode="none">{`${pad}]`}</text>
               </box>

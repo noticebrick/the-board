@@ -128,6 +128,8 @@ export type Recent = {
   overBudget: boolean
   projectID?: string
   sessionID?: string
+  /** Which command it ran (see commandKey). Kept on the server. */
+  command?: string
   /** The name of the agent whose session queued it. Filled in when the board is read, never stored. */
   agent?: string | null
 }
@@ -496,7 +498,7 @@ export class CommandQueue {
       used: this.usedCost(),
       freeMemoryMb: freeMemoryMb(),
       ...systemUsage(),
-      recent: this.recent.filter(mine),
+      recent: this.recent.filter(mine).map(({ command: _, ...row }): Recent => row),
       jobs: this.jobs.filter(mine).map(
         (j): JobInfo => ({
           id: j.id,
@@ -516,6 +518,12 @@ export class CommandQueue {
         }),
       ),
     }
+  }
+
+  /** The jobs and finished commands of a project, without reading the machine's load. */
+  history(projectID: string) {
+    if (!this.owner) this.refresh()
+    return { jobs: this.jobs.filter((j) => j.projectID === projectID), recent: this.recent.filter((r) => r.projectID === projectID) }
   }
 
   /** The output of a job of this project, running or finished, or undefined for an id the queue does not know. */
@@ -861,6 +869,7 @@ export class CommandQueue {
         overBudget: result.overBudget,
         projectID: job.projectID,
         sessionID: job.sessionID,
+        command: commandKey(job.projectID, job.command, job.cwd),
       },
       ...this.recent,
     ].filter((r, i, all) => all.slice(0, i).filter((o) => o.projectID === r.projectID).length < RECENT_LIMIT)

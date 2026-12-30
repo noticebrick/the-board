@@ -1,25 +1,68 @@
-import { turnEnded, type SessionTimes } from "./agents.js"
+import { turnEnded, type AgentInfo, type SessionTimes } from "./agents.js"
 import type { ActivityLog, Ended, Observed } from "./activity.js"
 import { firstSight, type Stop } from "./dispatches.js"
+import { globalState } from "./json-store.js"
+import { QUIET_MS, stuckReason, type Run, type Stuck } from "./stuck.js"
 
 export type RecorderDeps = {
   projectID: string
   log: ActivityLog
-  read: () => Promise<Observed>
+  read: () => Promise<
+    Omit<Observed, "stuck" | "recent"> & {
+      agents: AgentInfo[]
+      recent: (Observed["recent"][number] & { command?: string })[]
+      /** Which session started which agent, by the started agent's session. */
+      startedBy: Record<string, string>
+    }
+  >
   willWake: (sessionID: string) => boolean
   sessionTimes: (sessionID: string) => Promise<SessionTimes | null | undefined>
-  /** The feed changed. */
+  /** The feed or the flags changed. */
   changed: () => void
+  quietMs?: number
   settleMs?: number
 }
 
-/** Keeps the activity feed of a project up to date: it reads the board after each change and every few seconds. */
+/**
+ * Keeps the activity feed and the stuck flags of a project up to date: it reads the board after each change and every
+ * few seconds, so a silent agent is noticed too.
+ */
 export function createRecorder(deps: RecorderDeps) {
+  const quietMs = deps.quietMs ?? QUIET_MS
+  // Shared by the project's plugin instances: a tool call is heard by one of them only.
+  const shared = globalState(`recorder:${deps.projectID}`, () => ({ flags: {} as Record<string, Stuck>, signs: {} as Record<string, number> }))
   let pending: ReturnType<typeof setTimeout> | undefined
   let stopped = false
 
   const observe = async () => {
-    if (await deps.log.observe(deps.read)) deps.changed()
+    let moved = false
+    const added = await deps.log.observe(async () => {
+      const board = await deps.read()
+      const now = Date.now()
+      const stuck: Record<string, Stuck> = {}
+      for (const agent of board.agents) {
+        const id = agent.sessionID
+        const sign = shared.signs[id] ?? 0
+        const runs: Run[] = board.recent
+          .filter((r) => r.sessionID === id)
+          .map((r) => ({ command: r.command ?? r.description, description: r.description, failed: r.exitCode !== 0 || r.timedOut || r.overBudget, cancelled: r.cancelled, at: r.finishedAt }))
+        const flag = stuckReason({
+          agent: { ...agent, lastActive: agent.lastActive === null ? null : Math.max(agent.lastActive, sign) },
+          waiting:
+            deps.willWake(id) ||
+            board.questions.some((q) => q.sessionID === id && q.status === "pending") ||
+            board.agents.some((other) => board.startedBy[other.sessionID] === id && (other.busy || other.running > 0 || deps.willWake(other.sessionID))),
+          runs,
+          now,
+          quietMs,
+        })
+        if (flag) stuck[id] = flag
+      }
+      moved = JSON.stringify(stuck) !== JSON.stringify(shared.flags)
+      shared.flags = stuck
+      return { ...board, stuck }
+    })
+    if (added || moved) deps.changed()
   }
 
   /** Reads the board soon. Changes come in bursts, so those within a second are read together. */
@@ -31,7 +74,7 @@ export function createRecorder(deps: RecorderDeps) {
     }, 1000)
     pending.unref?.()
   }
-  const timer = setInterval(poke, 15_000)
+  const timer = setInterval(poke, Math.max(1000, Math.min(15_000, quietMs / 2)))
   timer.unref?.()
   poke()
 
@@ -39,6 +82,16 @@ export function createRecorder(deps: RecorderDeps) {
     observe,
     poke,
     list: () => deps.log.list(),
+    /** The agent, or a subagent working for it, just did something. */
+    sign(sessionID: string) {
+      shared.signs[sessionID] = Date.now()
+    },
+    /** The agent with its warning, when it has one. */
+    mark(agent: AgentInfo): AgentInfo {
+      const flag = shared.flags[agent.sessionID]
+      if (!flag || (flag.kind === "quiet" && (agent.busy || agent.running > 0))) return agent
+      return { ...agent, stuck: { kind: flag.kind, reason: flag.reason, since: flag.since } }
+    },
     prEnded(url: string, how: Ended) {
       deps.log.prEnded(url, how)
     },

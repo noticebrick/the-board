@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
-import { projectEnvFile, queueSingleton, type JobInfo } from "./queue.js"
+import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { QUESTION_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, asksOffBoard, rawPrCommand, readsToken } from "./guard.js"
 import { createSyncPr } from "./tools/sync.js"
@@ -75,7 +75,7 @@ export default Plugin.define({
     // Each folder's git remote is read at most once a minute: the project switcher asks about every project each time it opens.
     const originOf = cachedOrigins(gitOrigin)
 
-    const agentsOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], jobs: JobInfo[]) => {
+    const agentsOf = async (named: Record<string, string>, allTasks: Task[], entries: Entry[], jobs: Parameters<typeof runningJobs>[0]) => {
       const times: Record<string, SessionTimes | null | undefined> = {}
       await Promise.all(Object.keys(named).map(async (id) => void (times[id] = await sessionTimes(id))))
       return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), now: Date.now() })
@@ -83,18 +83,20 @@ export default Plugin.define({
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
 
-    // The activity feed. It is for the human: nothing here is sent to an agent.
+    // The activity feed and the stuck flags. They are for the human: nothing here is sent to an agent.
     let changed = () => {}
     const recorder = createRecorder({
       projectID,
       log: new ActivityLog(ctx.storage, `activity/${projectID}`),
       read: async () => {
-        const [named, allTasks, entries, asked] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list()])
-        return { names: named, tasks: allTasks, entries, questions: asked, ...queue.snapshot(projectID) }
+        const [named, allTasks, entries, asked, startedBy] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list(), dispatches.all()])
+        const { jobs, recent } = queue.history(projectID)
+        return { names: named, tasks: allTasks, entries, questions: asked, startedBy, jobs, recent, agents: await agentsOf(named, allTasks, entries, jobs) }
       },
       willWake: (sessionID) => queue.willWake(sessionID),
       sessionTimes,
       changed: () => changed(),
+      quietMs: options.stuckMinutes === undefined ? undefined : options.stuckMinutes * 60_000,
     })
 
     const board = async () => {
@@ -106,7 +108,7 @@ export default Plugin.define({
         entries: entries.map((e) => ({ ...e, agent: (e.sessionID && named[e.sessionID]) || null })),
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
         questions: await questions.list(),
-        agents: await agentsOf(named, allTasks, entries, queueSnapshot.jobs),
+        agents: (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark),
         account: await accountOfProject({ accounts, projectID, directory: ctx.location.directory, originOf, gitlabHosts: options.gitlabHosts }),
         queue: {
           ...queueSnapshot,
@@ -303,6 +305,7 @@ export default Plugin.define({
     const inToolCall = (sessionID: string) => tracker.busy(sessionID)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
+        void ownerOf(sessionInfo, event.sessionID).then((owner) => recorder.sign(owner.sessionID)).catch(() => undefined)
         const command = (event.input as { command?: unknown } | undefined)?.command
         if (asksOffBoard(event.tool) || (typeof command === "string" && rawPrCommand(command))) return
         tracker.begin(event.id, event.sessionID, event.tool)

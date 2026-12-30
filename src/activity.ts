@@ -4,6 +4,7 @@ import type { Question } from "./questions.js"
 import { Serial } from "./serial.js"
 import { STATES } from "./states.js"
 import type { Entry } from "./store.js"
+import type { Stuck } from "./stuck.js"
 import { TASK_STATUSES, type Task } from "./tasks.js"
 
 export type ActivityItem = {
@@ -36,6 +37,8 @@ export type Seen = {
   /** The finished commands already told. */
   done: string[]
   agents: Record<string, string>
+  /** The last stuck episode told of each agent. */
+  stuck: Record<string, string>
 }
 
 export type Observed = {
@@ -45,11 +48,13 @@ export type Observed = {
   names: Record<string, string>
   jobs: Pick<JobInfo, "id" | "state" | "description" | "sessionID" | "startedAt">[]
   recent: Pick<Recent, "id" | "description" | "sessionID" | "exitCode" | "timedOut" | "cancelled" | "overBudget" | "finishedAt">[]
+  /** The agents that are stuck now, by session. */
+  stuck: Record<string, Stuck>
 }
 
 export type Ended = "MERGED" | "CLOSED"
 
-const EMPTY: Seen = { tasks: {}, prs: {}, questions: {}, jobs: {}, done: [], agents: {} }
+const EMPTY: Seen = { tasks: {}, prs: {}, questions: {}, jobs: {}, done: [], agents: {}, stuck: {} }
 
 export const oneLine = (text: string, max = 200) => {
   const line = text.replace(/\s+/g, " ").trim()
@@ -71,7 +76,7 @@ function outcome(row: Observed["recent"][number]): Pick<NewItem, "text" | "tone"
 
 /**
  * What happened between two readings of the board. Without an earlier reading (the first one of a project) everything
- * on the board is already old.
+ * on the board is already old, so only who is stuck is told.
  */
 export function diffActivity(before: Seen | undefined, board: Observed, ended: Record<string, Ended>, now: number): { items: NewItem[]; seen: Seen } {
   const old = before ?? EMPTY
@@ -136,14 +141,21 @@ export function diffActivity(before: Seen | undefined, board: Observed, ended: R
     if (!jobs[id] && job.state === "queued" && !finished.has(id))
       add({ kind: "command", job: id, at: now, text: `Cancelled "${job.description}"`, session: job.sessionID })
 
+  // An episode stays noted after it ends, so a reading that could not ask about the session does not tell it twice.
+  const stuck: Seen["stuck"] = Object.fromEntries(Object.entries(old.stuck).filter(([id]) => board.names[id]))
+  for (const [id, flag] of Object.entries(board.stuck)) {
+    if (stuck[id] !== flag.key) add({ kind: "agent", at: now, text: `Stuck: ${flag.reason}`, tone: "warning", session: id })
+    stuck[id] = flag.key
+  }
+
   // An agent is noticed with its first change, so its start goes before what it did in the same reading.
   for (const item of items)
     if (item.kind === "agent" && item.text === "Started")
       item.at = Math.min(item.at, ...items.filter((other) => other !== item && other.session === item.session).map((other) => other.at - 1))
 
   return {
-    items: before ? items : [],
-    seen: { tasks, prs, questions, jobs, done, agents: { ...board.names } },
+    items: before ? items : items.filter((item) => item.tone === "warning" && item.kind === "agent"),
+    seen: { tasks, prs, questions, jobs, done, agents: { ...board.names }, stuck },
   }
 }
 

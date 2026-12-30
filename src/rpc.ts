@@ -217,6 +217,12 @@ const agent = {
         additionalProperties: false,
       },
     },
+    stuck: {
+      type: "object",
+      properties: { kind: { enum: ["quiet", "failing"] }, reason: { type: "string" }, since: { type: "number" } },
+      required: ["kind", "reason", "since"],
+      additionalProperties: false,
+    },
   },
   required: ["sessionID", "name", "busy", "running", "lastActive", "tasks", "prs"],
   additionalProperties: false,
@@ -337,7 +343,7 @@ const usage = {
 
 const counts = {
   type: "object",
-  properties: { prs: { type: "number" }, questions: { type: "number" }, roadmap: { type: "number" }, agents: { type: "number" } },
+  properties: { prs: { type: "number" }, questions: { type: "number" }, roadmap: { type: "number" }, agents: { type: "number" }, stuck: { type: "number" } },
   required: ["prs", "questions", "roadmap", "agents"],
   additionalProperties: false,
 } as const

@@ -1,9 +1,54 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { ActivityLog, diffActivity, type Observed } from "../src/activity.ts"
 import { activityLoader } from "../src/activity-client.ts"
+import type { AgentInfo } from "../src/agents.ts"
+import { CommandQueue } from "../src/queue.ts"
 import { createRecorder } from "../src/recorder.ts"
+import { stuckReason, type Run } from "../src/stuck.ts"
+import { countsOf } from "../src/sync.ts"
 
-const board = (over: Partial<Observed> = {}): Observed => ({ tasks: [], entries: [], questions: [], names: { s: "Alma" }, jobs: [], recent: [], ...over })
+const MINUTE = 60_000
+const NOW = 1_000_000_000
+
+describe("stuckReason", () => {
+  const agent = (over: Partial<AgentInfo> = {}) => ({ busy: false, running: 0, lastActive: NOW - 20 * MINUTE, tasks: [{ id: "a", title: "Fix it", status: "working" as const }], ...over })
+  const run = (at: number, over: Partial<Run> = {}): Run => ({ command: "k", description: "Run tests", failed: true, cancelled: false, at: NOW - at * MINUTE, ...over })
+  const reason = (input: Partial<Parameters<typeof stuckReason>[0]> = {}) => stuckReason({ agent: agent(), waiting: false, runs: [], now: NOW, ...input })
+
+  test("quiet with a task that is working or verifying", () => {
+    expect(reason()).toEqual({ kind: "quiet", reason: 'Quiet with unfinished task "Fix it"', since: NOW - 20 * MINUTE, key: `quiet:${NOW - 20 * MINUTE}` })
+    expect(reason({ agent: agent({ tasks: [{ id: "a", title: "A", status: "verifying" }, { id: "b", title: "B", status: "working" }] }) })?.reason).toBe("Quiet with unfinished 2 tasks")
+  })
+
+  test("not quiet while it works, waits, was just active or has nothing in progress", () => {
+    expect(reason({ agent: agent({ busy: true }) })).toBeUndefined()
+    expect(reason({ agent: agent({ running: 1 }) })).toBeUndefined()
+    expect(reason({ waiting: true })).toBeUndefined()
+    expect(reason({ agent: agent({ lastActive: NOW - 14 * MINUTE }) })).toBeUndefined()
+    expect(reason({ agent: agent({ lastActive: null }) })).toBeUndefined()
+    expect(reason({ agent: agent({ tasks: [{ id: "a", title: "A", status: "in_review" }] }) })).toBeUndefined()
+    expect(reason({ agent: agent({ lastActive: NOW - 2 * MINUTE }), quietMs: MINUTE })?.kind).toBe("quiet")
+  })
+
+  test("the same command failing three times in a row, busy or not", () => {
+    const flag = reason({ agent: agent({ busy: true }), waiting: true, runs: [run(1), run(3), run(2)] })
+    expect(flag).toEqual({ kind: "failing", reason: '"Run tests" failed 3 times in a row', since: NOW - 3 * MINUTE, key: `failing:${NOW - 3 * MINUTE}` })
+  })
+
+  test("a success, another command or an old streak ends it; a cancelled run does not count", () => {
+    const busy = { agent: agent({ busy: true }) }
+    expect(reason({ ...busy, runs: [run(1), run(2)] })).toBeUndefined()
+    expect(reason({ ...busy, runs: [run(1), run(2, { failed: false }), run(3), run(4)] })).toBeUndefined()
+    expect(reason({ ...busy, runs: [run(1), run(2, { command: "other" }), run(3), run(4)] })).toBeUndefined()
+    expect(reason({ ...busy, runs: [run(25 * 60), run(25 * 60 + 1), run(25 * 60 + 2)] })).toBeUndefined()
+    expect(reason({ ...busy, runs: [run(1), run(2, { cancelled: true }), run(3), run(4)] })?.kind).toBe("failing")
+  })
+})
+
+const board = (over: Partial<Observed> = {}): Observed => ({ tasks: [], entries: [], questions: [], names: { s: "Alma" }, jobs: [], recent: [], stuck: {}, ...over })
 const task = (status: "working" | "in_review", updatedAt = 5) => ({ id: "a", title: "Fix it", status, parent: null, note: "", sessionID: "s", archived: false, createdAt: 5, updatedAt })
 const entry = (state: "waiting_review" | "waiting_ci") => ({ url: "https://github.com/o/r/pull/3", pr: 3, task: "a", title: "Fix", state, note: "", sessionID: "s", updatedAt: 6 })
 const result = (over: object = {}) => ({ id: "q1", description: "Run tests", sessionID: "s", exitCode: 0, timedOut: false, cancelled: false, overBudget: false, finishedAt: 9, ...over })
@@ -12,8 +57,9 @@ const question = (status: "pending" | "answered") => ({ id: "x", sessionID: "s",
 describe("diffActivity", () => {
   const texts = (before: Observed, after: Observed, ended = {}) => diffActivity(diffActivity(undefined, before, {}, 1).seen, after, ended, 10).items.map((i) => i.text)
 
-  test("the first reading of a project tells nothing", () => {
-    expect(diffActivity(undefined, board({ tasks: [task("working")], recent: [result()] }), {}, 2).items).toEqual([])
+  test("the first reading tells only who is stuck", () => {
+    const first = diffActivity(undefined, board({ tasks: [task("working")], recent: [result()], stuck: { s: { kind: "quiet", reason: "Quiet", since: 1, key: "quiet:1" } } }), {}, 2)
+    expect(first.items.map((i) => [i.kind, i.text, i.agent])).toEqual([["agent", "Stuck: Quiet", "Alma"]])
   })
 
   test("an agent starts before what it did first", () => {
@@ -42,6 +88,13 @@ describe("diffActivity", () => {
     expect(texts(board(), board({ recent: [result({ exitCode: 2 })] }))).toEqual(['"Run tests" failed (exit 2)'])
     expect(texts(board({ jobs: [job("queued")] }), board())).toEqual(['Cancelled "Run tests"'])
     expect(texts(board({ recent: [result()] }), board({ recent: [result()] }))).toEqual([])
+  })
+
+  test("a stuck episode is told once", () => {
+    const stuck = { s: { kind: "quiet" as const, reason: "Quiet", since: 1, key: "quiet:1" } }
+    expect(texts(board(), board({ stuck }))).toEqual(["Stuck: Quiet"])
+    const seen = diffActivity(diffActivity(undefined, board({ stuck }), {}, 1).seen, board(), {}, 2).seen
+    expect(diffActivity(seen, board({ stuck }), {}, 3).items).toEqual([])
   })
 })
 
@@ -80,11 +133,46 @@ describe("ActivityLog", () => {
 })
 
 describe("recorder", () => {
-  const setup = (willWake = false) => {
+  const quietSince = Date.now() - 10 * MINUTE
+  const info = (over: Partial<AgentInfo> = {}): AgentInfo => ({ sessionID: "s", name: "Alma", busy: false, running: 0, lastActive: quietSince, tasks: [{ id: "a", title: "Fix it", status: "working" }], prs: [], ...over })
+  const setup = (over: { willWake?: boolean; agents?: () => AgentInfo[] } = {}) => {
     const log = new ActivityLog(memory(), unique())
-    const recorder = createRecorder({ projectID: unique(), log, read: async () => board(), willWake: () => willWake, sessionTimes: async () => ({ busy: 1, idle: 2 }), changed: () => {}, settleMs: 1 })
-    return { recorder, log }
+    let changes = 0
+    const recorder = createRecorder({
+      projectID: unique(),
+      log,
+      read: async () => ({ ...board(), startedBy: {}, agents: over.agents?.() ?? [info()] }),
+      willWake: () => over.willWake === true,
+      sessionTimes: async () => ({ busy: 1, idle: 2 }),
+      changed: () => void changes++,
+      quietMs: MINUTE,
+      settleMs: 1,
+    })
+    return { recorder, log, changes: () => changes }
   }
+
+  test("flags a quiet agent and records it once", async () => {
+    const { recorder, log, changes } = setup()
+    await recorder.observe()
+    await recorder.observe()
+    expect(recorder.mark(info()).stuck?.kind).toBe("quiet")
+    expect(recorder.mark(info({ busy: true })).stuck).toBeUndefined()
+    expect((await log.list()).map((i) => i.text)).toEqual(['Stuck: Quiet with unfinished task "Fix it"'])
+    expect(changes()).toBe(1)
+    recorder.dispose()
+  })
+
+  test("an agent that will be woken, or whose subagent just did something, is not flagged", async () => {
+    const woken = setup({ willWake: true })
+    await woken.recorder.observe()
+    expect(woken.recorder.mark(info()).stuck).toBeUndefined()
+    woken.recorder.dispose()
+    const helped = setup()
+    helped.recorder.sign("s")
+    await helped.recorder.observe()
+    expect(helped.recorder.mark(info()).stuck).toBeUndefined()
+    helped.recorder.dispose()
+  })
 
   test("records an agent that stopped, and not one that will be woken", async () => {
     const { recorder, log } = setup()
@@ -92,7 +180,7 @@ describe("recorder", () => {
     await recorder.stopped({ id: unique(), sessionID: "other", how: "failed" })
     expect((await log.list()).map((i) => [i.agent, i.text])).toEqual([["Alma", "Failed: no model"]])
     recorder.dispose()
-    const woken = setup(true)
+    const woken = setup({ willWake: true })
     await woken.recorder.stopped({ id: unique(), sessionID: "s", how: "finished" })
     expect(await woken.log.list()).toEqual([])
     woken.recorder.dispose()
@@ -112,3 +200,23 @@ test("the feed is sent again only when it changed", async () => {
   expect((await load())[0]!.id).toBe("2")
   expect(asked).toEqual([undefined, "1", "1"])
 })
+
+test("the Agents tab counts the stuck agents", () => {
+  const agent = { sessionID: "s", name: "A", busy: false, running: 0, lastActive: 1, tasks: [], prs: [] }
+  const counts = (agents: AgentInfo[]) => countsOf({ entries: [], questions: [], tasks: [], agents })
+  expect(counts([agent])).not.toHaveProperty("stuck")
+  expect(counts([{ ...agent, stuck: { kind: "quiet", reason: "r", since: 1 } }]).stuck).toBe(1)
+})
+
+test("a finished command says which command it ran on the server only", async () => {
+  const queue = new CommandQueue({ logDir: mkdtempSync(join(tmpdir(), "board-queue-")), batchMs: 50 })
+  try {
+    queue.attach("p", async () => {})
+    queue.runInBackground({ command: "false", wrapped: "false", description: "Fail", weight: "watch", cwd: tmpdir(), sessionID: "s", projectID: "p" })
+    for (const start = Date.now(); queue.history("p").recent.length === 0 && Date.now() - start < 15_000; ) await new Promise((r) => setTimeout(r, 50))
+    expect(queue.history("p").recent[0]!.command).toBeString()
+    expect(queue.snapshot("p").recent[0]).not.toHaveProperty("command")
+  } finally {
+    queue.dispose()
+  }
+}, 30_000)

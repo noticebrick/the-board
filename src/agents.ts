@@ -14,6 +14,8 @@ export type AgentInfo = {
   tasks: { id: string; title: string; status: TaskStatusID }[]
   /** Its pull requests on the board. */
   prs: { url: string; pr: number | null; title: string; state: string }[]
+  /** Set when the agent looks stuck (see stuck.ts). */
+  stuck?: { kind: "quiet" | "failing"; reason: string; since: number }
 }
 
 /** The times OpenCode keeps for a session. `busy` is when the last turn started and `idle` when the last one ended. */

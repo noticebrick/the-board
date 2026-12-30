@@ -12,7 +12,7 @@ export const PARTS = ["states", "entries", "tasks", "questions", "agents", "jobs
 export type Part = (typeof PARTS)[number]
 
 /** What the tab labels show. The server counts them, so a tab that is not on screen need not be loaded for its badge. */
-export type Counts = { prs: number; questions: number; roadmap: number; agents: number }
+export type Counts = { prs: number; questions: number; roadmap: number; agents: number; stuck?: number }
 export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent">
 
 /** A waiting or running command, with what the board draws of it. The command line and folder stay on the server. */
@@ -44,6 +44,7 @@ export const countsOf = (snapshot: Pick<Snapshot, "entries" | "questions" | "tas
   questions: snapshot.questions.filter((q) => q.status === "pending").length,
   roadmap: snapshot.tasks.filter((t) => !t.archived).length,
   agents: snapshot.agents.filter(isActive).length,
+  ...(snapshot.agents.some((a) => a.stuck) ? { stuck: snapshot.agents.filter((a) => a.stuck).length } : {}),
 })
 
 const usageOf = (queue: Snapshot["queue"]): Usage => ({

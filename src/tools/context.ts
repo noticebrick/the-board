@@ -25,6 +25,8 @@ export type BoardOptions = Partial<QueueOptions> & {
   gitlabHosts?: string[]
   /** Comment posted on a new PR to ask for a review; `false` posts none. Default asks @claude. */
   reviewRequest?: string | false
+  /** How many minutes an agent with unfinished work may be silent before the board flags it. Default 15. */
+  stuckMinutes?: number
 }
 
 export type Services = {
