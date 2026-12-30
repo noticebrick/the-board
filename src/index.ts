@@ -4,6 +4,8 @@ import { Plugin } from "@opencode/plugin"
 import { projectEnvFile, queueSingleton } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawPrCommand, readsToken, refusalFor } from "./guard.js"
+import { changesHandlers } from "./changes-handlers.js"
+import type { Sessions } from "./changes.js"
 import { reviewHandlers } from "./review-handlers.js"
 import { createSyncPr } from "./tools/sync.js"
 import { PrWatchers, SnapshotStore } from "./pr-watchers.js"
@@ -14,7 +16,7 @@ import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
 import { MAX_AGENTS, settingsStore, type Settings } from "./settings.js"
-import { AgentRoleStore, findRole, roleText } from "./roles.js"
+import { AgentRoleStore, findRole, requireCopy, roleText } from "./roles.js"
 import { roleStore, type RoleInput } from "./role-store.js"
 import { QUIET_MS } from "./stuck.js"
 import { REVIEW_REQUEST } from "./tools/watcher.js"
@@ -288,10 +290,12 @@ export default Plugin.define({
         notify()
         return {}
       },
+      ...changesHandlers({ agentOf, agentRoles, sessions: ctx.session as unknown as Sessions, prompt }),
       messageAgent: async (input) => {
         const { sessionID, text } = input as { sessionID: string; text: string }
-        await agentOf(sessionID)
+        const name = await agentOf(sessionID)
         if (!text.trim()) throw new Error("The message is empty.")
+        requireCopy(name, (await agentRoles.all())[sessionID]?.copy)
         await prompt(sessionID, text.trim())
         return {}
       },

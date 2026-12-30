@@ -26,6 +26,11 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   diff, and merge it there: merge commit, squash or rebase, whichever the repository allows, after a confirmation.
   Merging is the human's: agents have no tool for it, and their commands that call it are rejected. The merge names the
   commit you were looking at, so a PR that changed since is refused.
+- **Changes and comments.** On the Agents tab of the desktop panel, **View changes** in an agent's menu shows what it changed,
+  before there is a pull request. For an agent with a copy of its own that is everything since the commit it started from,
+  committed or not. For an agent in a shared folder it is what its editing tools and its subagents' recorded in their
+  sessions; changes made by shell commands are not listed. Comment on lines by their number, then send the comments
+  together: the agent gets them as one message and starts on them.
 - **A watcher on every PR.** A PR is watched from the moment it is on the board until it is merged or closed. The
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the

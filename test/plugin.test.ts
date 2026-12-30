@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DispatchStore } from "../src/dispatches.ts"
@@ -548,5 +548,68 @@ describe("messages", () => {
     expect(await board.call("agent_status", alma, {})).not.toContain(name)
     delete w.sessions.get(otis)!.time.archived
     await board.call("agent_send", alma, { to: name, message: "hello" })
+  })
+})
+
+describe("comments on an agent's changes", () => {
+  const comments = [{ file: "src/a.txt", line: 1, quote: "new", text: "Name it." }]
+
+  /** A repository with a Worker in its copy, whose turn has ended. */
+  const started = async () => {
+    const w = world()
+    git(w.root, "init", "-q", "-b", "main")
+    commit(w.root, "src/a.txt")
+    const board = await w.boot()
+    const { sessionID } = await board.rpc("startAgent", { task: "Do the thing", role: "Worker" })
+    const directory = w.created.at(-1)!.location.directory
+    w.sessions.get(sessionID)!.time = { created: 1, updated: Date.now(), busy: 1000, idle: 2000 }
+    w.prompts.length = 0
+    return { w, board, sessionID, directory }
+  }
+
+  let before: string | undefined
+  beforeAll(() => {
+    before = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), "board-data-"))
+  })
+  afterAll(() => {
+    if (before === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = before
+  })
+
+  test("reads the copy's changes, and sends the comments to the agent as one message", async () => {
+    const { w, board, sessionID, directory } = await started()
+    writeFileSync(join(directory, "src", "new.txt"), "new\n")
+    expect((await board.rpc("agentChanges", { sessionID })).files).toEqual([{ path: "src/new.txt", status: "added", additions: 1, deletions: 0 }])
+    expect((await board.rpc("agentDiff", { sessionID, path: "src/new.txt" })).patches[0]).toContain("+new")
+    await board.rpc("commentAgent", { sessionID, comments: [...comments, { file: "src/new.txt", text: "Remove it." }] })
+    expect(w.to(sessionID)).toHaveLength(1)
+    expect(w.to(sessionID)[0]).toContain("## src/a.txt, line 1\n\n    new\n\nName it.\n\n## src/new.txt\n\nRemove it.")
+  })
+
+  test("is refused for an archived agent, and for a session that is no agent", async () => {
+    const { w, board, sessionID } = await started()
+    w.sessions.get(sessionID)!.time.archived = Date.now()
+    await expect(board.rpc("commentAgent", { sessionID, comments })).rejects.toThrow("is archived")
+    await expect(board.rpc("commentAgent", { sessionID: "ses_nobody", comments })).rejects.toThrow("not an agent")
+    await expect(board.rpc("agentChanges", { sessionID: "ses_nobody" })).rejects.toThrow("not an agent")
+    expect(w.prompts).toEqual([])
+  })
+
+  test("is refused when the copy is gone, as the panel's message is", async () => {
+    const { w, board, sessionID, directory } = await started()
+    rmSync(directory, { recursive: true, force: true })
+    await expect(board.rpc("commentAgent", { sessionID, comments })).rejects.toThrow("has been removed")
+    await expect(board.rpc("messageAgent", { sessionID, text: "Go on" })).rejects.toThrow("has been removed")
+    await expect(board.rpc("agentChanges", { sessionID })).rejects.toThrow("its changes cannot be read")
+    expect(w.prompts).toEqual([])
+  })
+
+  test("lists what an agent in a shared folder recorded", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    await board.request(alma)
+    expect(await board.rpc("agentChanges", { sessionID: alma })).toMatchObject({ source: "session", files: [] })
   })
 })

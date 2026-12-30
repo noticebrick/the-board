@@ -191,12 +191,25 @@ export const callsMerge = (command: string) => calls(command, "mergePr")
 
 export const callsGoal = (command: string) => calls(command, GOAL_METHODS, "answer")
 
+export const callsComment = (command: string) => calls(command, "commentAgent")
+
+/** What the human sets for agents, and starts or tells them, on the board. */
+export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveSettings|startAgent|messageAgent|stopAgent")
+
 export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use agent_send."
+
+export const PANEL_MESSAGE = "Roles, settings and the panel's agent buttons are the human's, on the board. Use agent_dispatch to start an agent and agent_send to write to one."
 
 export const GOAL_MESSAGE = "Only a person starts, approves and steers a goal, and answers the board's questions, from the board. Wait for the human: the board tells you what they decided."
 
 /** The message for a command that makes a call only a person makes. */
-export const personsCall = (command: string) => (callsMerge(command) ? MERGE_MESSAGE : callsGoal(command) ? GOAL_MESSAGE : undefined)
+export const personsCall = (command: string) => {
+  if (callsMerge(command)) return MERGE_MESSAGE
+  if (callsGoal(command)) return GOAL_MESSAGE
+  if (callsComment(command)) return COMMENT_MESSAGE
+  return callsPanel(command) ? PANEL_MESSAGE : undefined
+}
 
 export function rawPrCommand(command: string) {
   const run = executed(command) ?? command

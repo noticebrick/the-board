@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { asksOffBoard, callsGoal, GOAL_MESSAGE, personsCall, QUESTION_MESSAGE, rawPrCommand, readsToken, refusalFor } from "../src/guard.ts"
+import { asksOffBoard, callsGoal, COMMENT_MESSAGE, GOAL_MESSAGE, PANEL_MESSAGE, personsCall, QUESTION_MESSAGE, rawPrCommand, readsToken, refusalFor } from "../src/guard.ts"
 
 describe("the board's calls that are a person's", () => {
   const methods = ["startGoal", "approveGoal", "changeGoal", "pauseGoal", "limitGoal", "cancelGoal", "decideStep", "answer"]
@@ -31,6 +31,12 @@ describe("the board's calls that are a person's", () => {
   })
 })
 
+test("roles, settings and the panel's agent buttons are the human's too, and reading the board is not", () => {
+  const call = (method: string) => `curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method} -d '{"input":{}}'`
+  for (const method of ["saveRole", "removeRole", "hideRole", "saveSettings", "startAgent", "messageAgent", "stopAgent"]) expect(personsCall(call(method))).toBe(PANEL_MESSAGE)
+  expect(personsCall(call("commentAgent"))).toBe(COMMENT_MESSAGE)
+  for (const method of ["list", "roles", "settings", "goals", "agentChanges"]) expect(personsCall(call(method))).toBeUndefined()
+})
 test("OpenCode's question tool is refused with a pointer to board_ask, and board_ask is not", () => {
   expect(asksOffBoard("question")).toBe(true)
   expect(asksOffBoard("board_ask")).toBe(false)

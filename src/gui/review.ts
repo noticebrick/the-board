@@ -1,7 +1,9 @@
 import type { FileDiff, MergeMethod, Review, ReviewFile } from "../forge/review.js"
 import type { Entry } from "../store.js"
+import { wholePatch } from "../patch.js"
 import { unpassed } from "../view/checks.js"
 import type { Feed } from "./feed.js"
+import { fileParts } from "./files.js"
 import { count, dots } from "./format.js"
 
 const REVIEW = "review"
@@ -21,14 +23,6 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : Str
 const mergeLabel = (method: Review["methods"][number]) =>
   method.id === "merge" ? "Merge" : method.id === "squash" ? "Squash and merge" : method.label === "Rebase" ? "Rebase and merge" : "Fast-forward merge"
 
-/** A file's patch with the header a host leaves out, which the app's diff needs to name the file. */
-export function wholePatch(file: Pick<ReviewFile, "path" | "oldPath" | "status">, patch: string): string {
-  const body = patch.endsWith("\n") ? patch : `${patch}\n`
-  if (/^(diff --git|--- )/.test(body)) return body
-  const before = file.oldPath ?? file.path
-  return `diff --git a/${before} b/${file.path}\n--- ${file.status === "added" ? "/dev/null" : `a/${before}`}\n+++ ${file.status === "removed" ? "/dev/null" : `b/${file.path}`}\n${body}`
-}
-
 /** The review window of a PR: its state, checks, changed files and diffs, and the merge, which only a person starts. */
 export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(feed: Feed, entry: Entry): void; browser(url: string): void; merged(feed: Feed): void; closed(): void }) {
   const Dialog = ctx.GetService("Dialog")
@@ -36,6 +30,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
   const System = ctx.GetService("System")
   const Toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
+  const { muted, heading, counts, note, card, fileList, fileBar, diffBox } = fileParts(ui)
   type Shown = {
     feed: Feed
     entry: Entry
@@ -122,21 +117,6 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
         mine.view = next
         changed.Fire()
       }
-      const muted = (content: string, more: UiTextProps = {}) => ui.text(content, { size: 12, lineHeight: 16, color: "text-muted", wrap: true, ...more })
-      const heading = (content: string, end?: UiNode) =>
-        ui.row({ w: "full", gap: 8, align: "center", pt: 4 }, [ui.text(content, { size: 13, lineHeight: 16, weight: "medium", color: "text-strong", role: "heading" }), end ?? null])
-      const counts = (item: { additions: number; deletions: number }) =>
-        ui.row({ gap: 6 }, [
-          ui.text(`+${item.additions}`, { size: 12, lineHeight: 16, color: "status-success", tabular: true }),
-          ui.text(`-${item.deletions}`, { size: 12, lineHeight: 16, color: "status-danger", tabular: true }),
-        ])
-      const note = (content: string, tone: "warning" | "danger") =>
-        ui.row({ w: "full", gap: 8, align: "start", role: tone === "danger" ? "alert" : "status" }, [
-          ui.icon("circle-exclamation", { size: 16, color: `status-${tone}` }),
-          ui.text(content, { size: 13, lineHeight: 16, color: "text-base", wrap: true, grow: 1, shrink: true, minW: 0 }),
-        ])
-      const card = (key: string, rows: UiNode[]) => ui.col({ key, w: "full", radius: 8, border: "border-weak", clip: true }, rows)
-
       const overview = (loaded: Review) =>
         ui.col({ key: "overview", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
           loaded.blocked && loaded.state === "OPEN" ? note(`Cannot merge: ${loaded.blocked}`, "warning") : null,
@@ -155,33 +135,7 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
               )
             : null,
           heading(count(loaded.fileCount, "changed file"), counts(loaded)),
-          card(
-            "files",
-            loaded.files.map((file) =>
-              ui.row(
-                {
-                  key: `file:${file.path}`,
-                  w: "full",
-                  gap: 8,
-                  px: 12,
-                  py: 7,
-                  align: "center",
-                  role: "button",
-                  label: `${file.path}, ${file.status}`,
-                  focusable: true,
-                  hover: "surface-hover",
-                  press: "surface-press",
-                  onPress: on(() => void openFile(mine, file)),
-                },
-                [
-                  ui.icon(`file:${file.path.split("/").at(-1)!}`, { size: 16 }),
-                  ui.text(file.path, { size: 13, lineHeight: 16, color: "text-chrome", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0, help: file.oldPath ? `Renamed from ${file.oldPath}` : undefined }),
-                  file.status === "modified" ? null : muted(file.status, { wrap: false }),
-                  counts(file),
-                ],
-              ),
-            ),
-          ),
+          fileList(loaded.files, (file) => on(() => void openFile(mine, file))),
           loaded.omitted ? muted(`${count(loaded.omitted, "more file")} not listed`) : null,
         ])
 
@@ -192,16 +146,10 @@ export function createReview(ctx: WindowContext, ui: UiLibrary, act: { session(f
           : "failed" in diff
             ? note(diff.failed, "danger")
             : diff.document
-              ? ui.col({ key: `diff:${file.path}`, w: "full", grow: 1, minH: 0, shrink: true, radius: 8, border: "border-weak", clip: true }, [
-                  ui.diffView({ w: "full", h: "full", diff: diff.document, mode: "unified", file: file.path }),
-                ])
+              ? diffBox(file.path, diff.document)
               : muted(diff.answer.note || "No text changes")
         return ui.col({ key: "file", w: "full", grow: 1, minH: 0, shrink: true, gap: 12 }, [
-          ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.iconButton({ key: "review-back", icon: "arrow-left", variant: "ghost", label: "All files", help: "All files", onPress: on(go("overview")) }),
-            ui.text(file.path, { size: 13, lineHeight: 16, weight: "medium", color: "text-strong", truncate: true, noWrap: true, grow: 1, shrink: true, minW: 0 }),
-            counts(file),
-          ]),
+          fileBar(file, on(go("overview"))),
           diff && "answer" in diff && diff.answer.cut ? note("The rest of this diff is left out (over 200 KB)", "warning") : null,
           body,
         ])
