@@ -132,6 +132,7 @@ the cost is unknown.
 template is started. **Edit templates** adds, changes and deletes them, and hides the built-in ones (fix a failing test,
 review a pull request, update dependencies). Templates are kept in `~/.local/share/opencode/the-board/templates.json`
 (or under `XDG_DATA_HOME`), so every project of the installation has them.
+
 ### Desktop
 
 OpenCode Desktop 2.7 or later adds a **Board** panel to every session. Open it with the checklist button in the title bar,
