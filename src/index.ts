@@ -540,6 +540,8 @@ export default Plugin.define({
         const { sessionID } = input as { sessionID: string }
         await agentOf(sessionID)
         await ctx.session.interrupt({ sessionID })
+        // OpenCode reports no stop for a turn that had already failed.
+        await resume.interrupted(sessionID, "user")
         timesCache.delete(sessionID)
         notify()
         return {}

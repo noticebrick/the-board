@@ -947,6 +947,23 @@ describe("resuming after a provider error", () => {
   const failed = (sessionID: string) => ({ sessionID, error: { type: "provider.internal", message: "Upstream failed: error code: 1033", status: 530 } })
   const row = async (board: any, sessionID: string) => (await board.rpc("list")).agents.find((agent: { sessionID: string }) => agent.sessionID === sessionID)
 
+  test("ends when the human stops the agent, though OpenCode reports no stop for a turn that had failed", async () => {
+    const w = world()
+    const alma = w.session("alma", { ended: true })
+    const board = await w.boot()
+    await board.request(alma)
+    await board.rpc("saveSettings", { autoResume: true })
+    try {
+      w.emit("session.execution.failed", failed(alma))
+      for (let i = 0; i < 100 && !(await row(board, alma))?.resume; i++) await sleep(30)
+      expect((await row(board, alma)).resume).toMatchObject([{ state: "waiting" }])
+      await board.rpc("stopAgent", { sessionID: alma })
+      expect((await row(board, alma))?.resume).toBeUndefined()
+    } finally {
+      await board.rpc("saveSettings", { autoResume: false })
+    }
+  }, 30_000)
+
   test("continues an agent and its subagent, and reports a started one only when the board leaves it", async () => {
     const w = world()
     const boss = w.session("boss", { ended: true })

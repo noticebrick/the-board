@@ -561,7 +561,8 @@ export class ResumeControl {
     if (may === "drop" || may === "spent") {
       this.drop(entry.sessionID)
       await host.record(entry.sessionID, entry.agent, logged(entry, `Not continued: ${NEVER[may]}`), "warning")
-      await this.tell(entry, NEVER[may], true)
+      // A subagent's main agent is past the same limit: it is told without a turn.
+      await this.tell(entry, NEVER[may], may !== "spent")
     }
     if (may !== "go") return false
     if (entry.key !== entry.provider && !(await host.listed(entry.provider, entry.model))) {

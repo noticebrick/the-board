@@ -465,6 +465,20 @@ describe("an agent that may not be continued any more", () => {
   })
 })
 
+describe("a waiting subagent that may not be continued any more", () => {
+  test("gives its main agent a turn, but not one that is past its spending limit", async () => {
+    for (const [may, quiet] of [["spent", true], ["drop", false]] as const) {
+      const r = await board("alma")
+      r.add("sub", { agent: "alma", root: "alma", parent: "alma", subagent: "Search the code" })
+      await r.fail("sub")
+      r.flags.may = may
+      await r.pass(2 * MINUTE)
+      expect(r.sent.at(-1)).toEqual({ sessionID: "alma", quiet, text: expect.stringContaining("# Subagent Not Continued") })
+      expect(r.woken()).toEqual(quiet ? [] : ["alma"])
+    }
+  })
+})
+
 describe("several agents of one provider", () => {
   test("one tries, and the others go on once it gets an answer", async () => {
     const r = await board("alma", "bo", "cy")
