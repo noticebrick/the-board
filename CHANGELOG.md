@@ -104,6 +104,8 @@ First public release.
   goes on from memory, saves again once it can, and the queue panel says why it cannot.
 - Fixed: a storage error while an answer was sent to an agent went unlogged, and could send the same answer again every
   30 seconds. The error is now logged, the answer is tried again, and it arrives once.
+- Fixed: starting an agent waited without end where `git fetch` asked for a password or the host stopped answering. Git
+  now asks for nothing and gives a host 120 seconds, then the start fails with the reason.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

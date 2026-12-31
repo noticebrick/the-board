@@ -49,7 +49,7 @@ export function goalPr({ projectID, goals, forge, gitlabHosts, add, madeWith }: 
         throw new Error("Only a finished goal that was started from an issue, with work on its branch, gets a pull request here.")
       const repo = await issueRepo(forge, goal.directory, gitlabHosts)
       const { title } = await repo.read("issue", number)
-      await gitOutput(goal.directory, ["push", repo.remote, `refs/heads/${goal.branch}:refs/heads/${goal.branch}`], { env: { GIT_TERMINAL_PROMPT: "0" } })
+      await gitOutput(goal.directory, ["push", repo.remote, `refs/heads/${goal.branch}:refs/heads/${goal.branch}`])
       const body = goalBody(goal, number)
       const { url } = await createPr(forge, { title, body: madeWith() ? signed(body) : body, head: goal.branch }, goal.directory, gitlabHosts)
       await goals.update(id, (g) => void (g.pr = url))

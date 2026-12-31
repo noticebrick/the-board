@@ -6,17 +6,24 @@ import { promisify } from "node:util"
 
 const run = promisify(execFile)
 
+const verbOf = (args: string[]) => args.find((arg) => !arg.startsWith("-") && !arg.includes("="))
+const NETWORK = new Set(["clone", "fetch", "ls-remote", "pull", "push"])
+/** How long a command that talks to a host may take. */
+export const timeLimit = (args: string[]) => (NETWORK.has(verbOf(args) ?? "") ? 120_000 : undefined)
+
 /** What git prints, untouched. `input` goes to its standard input. */
-export const gitOutput = async (directory: string, args: string[], { env, input }: { env?: Record<string, string>; input?: string } = {}) => {
+export const gitOutput = async (directory: string, args: string[], { env, input, timeoutMs = timeLimit(args) }: { env?: Record<string, string>; input?: string; timeoutMs?: number } = {}) => {
   try {
     // In English, so that what git says can be told apart.
-    const running = run("git", ["-C", directory, ...args], { env: { ...process.env, LC_ALL: "C", ...env }, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+    const running = run("git", ["-C", directory, ...args], { env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", ...env }, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
     if (input !== undefined) running.child.stdin?.end(input)
     return (await running).stdout
   } catch (error) {
     // Cut off for its size, git has said no more than a warning about line endings.
-    const said = (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? undefined : (error as { stderr?: string }).stderr?.trim()
-    throw new Error(`git ${args.find((arg) => !arg.startsWith("-") && !arg.includes("="))} failed: ${said || (error instanceof Error ? error.message : String(error))}`)
+    const cut = (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    const said = cut ? undefined : (error as { stderr?: string }).stderr?.trim()
+    const why = !cut && timeoutMs && (error as { killed?: boolean }).killed ? `no answer in ${timeoutMs / 1000} seconds` : said || (error instanceof Error ? error.message : String(error))
+    throw new Error(`git ${verbOf(args)} failed: ${why}`)
   }
 }
 
