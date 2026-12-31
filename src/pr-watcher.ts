@@ -1,5 +1,6 @@
 import type { ForgeApi } from "./forge/http.js"
 import type { PrRef } from "./github.js"
+import { named, plainRef } from "./rules.js"
 
 /**
  * One watcher per pull request on the board. Each poll asks GitHub once for everything that can change, compares the
@@ -214,9 +215,9 @@ const words = (item: Item) => [item.outsider ? OUTSIDE : "", quote(item.text)].f
 export function describeEvents(pr: Poll["pr"], events: Event[]): string {
   const label = `PR #${pr.number}`
   if (events.some((e) => e.type === "merged"))
-    return `# ${label} merged\n\n${label} "${pr.title}" was merged. It is no longer watched and is off the board.`
+    return `# ${label} merged\n\n${label} ${named(pr.title)} was merged. It is no longer watched and is off the board.`
   if (events.some((e) => e.type === "closed"))
-    return `# ${label} closed\n\n${label} "${pr.title}" was closed without being merged. It is no longer watched and is off the board.`
+    return `# ${label} closed\n\n${label} ${named(pr.title)} was closed without being merged. It is no longer watched and is off the board.`
   if (events.length === 0) return ""
 
   const asking = events.flatMap((e) => (e.type === "review" && e.item.state === "CHANGES_REQUESTED" ? [e.item] : []))
@@ -229,7 +230,7 @@ export function describeEvents(pr: Poll["pr"], events: Event[]): string {
       case "review":
         return `## ${by(e.item)}${e.item.outsider ? "," : ""} reviewed: ${e.item.state}${e.item.outsider || e.item.text ? `\n\n${words(e.item)}` : ""}`
       case "reply":
-        return `## New reply by ${by(e.item)}${e.item.outsider ? "," : ""} on ${e.item.path ?? "a review thread"}\n\n${words(e.item)}`
+        return `## New reply by ${by(e.item)}${e.item.outsider ? "," : ""} on ${e.item.path ? named(e.item.path) : "a review thread"}\n\n${words(e.item)}`
       case "decision":
         return e.to === "APPROVED"
           ? "## Review status: approved\n\nWhen CI is green and there are no conflicts, wait for the human to merge."
@@ -240,13 +241,13 @@ export function describeEvents(pr: Poll["pr"], events: Event[]): string {
             : `## Review status changed: ${e.from} → ${e.to}`
       case "ci":
         return e.failed.length
-          ? `## CI failed\n\n${e.failed.length} of ${e.total} checks failed: ${e.failed.join(", ")}. Fix it and push.`
+          ? `## CI failed\n\n${e.failed.length} of ${e.total} checks failed: ${e.failed.map(named).join(", ")}. Fix it and push. The names in quotation marks are the host's.`
           : e.approval
             ? `## CI is waiting for approval\n\n${e.approval} run${e.approval === 1 ? "" : "s"} will not start until someone approves ${e.approval === 1 ? "it" : "them"}. Ask the human with board_ask.`
             : `## CI passed\n\nAll ${e.total} checks passed.`
       case "conflict":
         return e.conflicting
-          ? `## Merge conflict\n\nThe PR conflicts with ${pr.base}. Resolve it and push; CI may not run until then.`
+          ? `## Merge conflict\n\nThe PR conflicts with ${plainRef(pr.base) ? pr.base : named(pr.base)}. Resolve it and push; CI may not run until then.`
           : "## Merge conflict resolved\n\nThe PR merges cleanly again."
       case "head":
         return `## New commit\n\nThe branch now points at ${e.head.slice(0, 9)}.`
@@ -256,5 +257,5 @@ export function describeEvents(pr: Poll["pr"], events: Event[]): string {
         return ""
     }
   })
-  return [`# ${label}: ${events.length === 1 ? "one change" : `${events.length} changes`}`, `"${pr.title}"`, ...sections.filter(Boolean)].join("\n\n")
+  return [`# ${label}: ${events.length === 1 ? "one change" : `${events.length} changes`}`, named(pr.title), ...sections.filter(Boolean)].join("\n\n")
 }

@@ -356,7 +356,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     const action = mine.findLast((item) => !item.result)
     if (!action) throw new Error(mine.length ? "Your result is already handed in." : "The board did not ask you for a result: say it in your reply.")
     const folders = [(await agentRoles.get(sessionID))?.copy?.directory ?? "", directory(), (await sessionInfo(sessionID))?.directory ?? "", homedir()]
-    const clean = (value: unknown, max = MAX_TEXT) => withoutFolders(defused(String(value ?? "")), folders).trim().slice(0, max)
+    const clean = (value: unknown, max = MAX_TEXT) => withoutFolders(defused(String(value ?? "")), folders, homedir()).trim().slice(0, max)
     const summary = clean(given.summary)
     const checked = clean(given.checked)
     if (!summary) throw new Error("`summary` is empty.")

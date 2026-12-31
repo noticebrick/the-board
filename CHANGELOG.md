@@ -22,6 +22,9 @@ First public release.
   GitHub, and accounts named in **Comment on new PRs**) stay as they are.
 - An agent's `gh`, `glab`, `tea` or `fj` command that adds a `board:` label or writes a comment starting with `/board` is
   rejected, and so is such a comment from the board's own tools: both ask the board for work, which is a person's.
+- Folders of the machine are cut out of posted results in every form they are written (Git Bash and WSL paths, any letter
+  case, doubled backslashes, `file:` URLs, `~`). Check names, branch names and file paths from the host reach agents
+  quoted.
 - Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
