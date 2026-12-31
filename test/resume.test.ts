@@ -376,6 +376,38 @@ describe("a try that is cut off", () => {
   })
 })
 
+describe("a failure the board cannot save", () => {
+  test("is not continued later, since its stop was told", async () => {
+    const storage = memory()
+    const save = storage.set
+    const r = rig(storage)
+    await r.attach()
+    r.add("alma")
+    storage.set = async () => {
+      throw new Error("disk full")
+    }
+    await expect(r.fail("alma")).rejects.toThrow("disk full")
+    storage.set = save
+    expect(r.control.holds("alma")).toBe(false)
+    await r.pass(HOUR)
+    expect(r.woken()).toEqual([])
+    expect(r.control.view("p")).toEqual({})
+  })
+
+  test("of a subagent takes back what its main agent was told", async () => {
+    const storage = memory()
+    const r = rig(storage)
+    await r.attach()
+    r.add("alma")
+    r.add("sub", { agent: "alma", root: "alma", parent: "alma", subagent: "Search the code" })
+    storage.set = async () => {
+      throw new Error("disk full")
+    }
+    await expect(r.fail("sub")).rejects.toThrow("disk full")
+    expect(r.sent.at(-1)).toEqual({ sessionID: "alma", quiet: true, text: expect.stringContaining("# Subagent Not Continued") })
+  })
+})
+
 describe("several agents of one provider", () => {
   test("one tries, and the others go on once it gets an answer", async () => {
     const r = await board("alma", "bo", "cy")

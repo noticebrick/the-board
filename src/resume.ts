@@ -356,6 +356,14 @@ export class ResumeControl {
       }
       if (outage.tries >= PAUSES.length || (tried && now - outage.since >= GIVE_UP_MS)) await this.giveUp(key)
       else if (this.resumed(sessionID) >= MOST_RESUMES) await this.stopFor(host, entry, `It failed again after ${MOST_RESUMES} tries.`, { final: true })
+      try {
+        await this.save()
+      } catch (error) {
+        // Unsaved, its stop is told like any other, so it is not to be continued later.
+        this.drop(sessionID)
+        await note("The board could not save that it waits.")
+        throw error
+      }
       return true
     }).finally(() => this.judging.delete(sessionID))
     this.seen.set(`${projectID}:${stop.id}`, taken)
