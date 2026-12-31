@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { elsewhere, headMarker, statusLine } from "../src/action-text.ts"
+import { unwaitedKey } from "../src/automation.ts"
 import { personsCall, refusalFor } from "../src/guard.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
 
@@ -1064,7 +1065,13 @@ describe("CI a merge waits for", () => {
   test("does not wait again on later pull requests for a base branch check a person did without", async () => {
     const { w, next } = await twice()
     await next(["ci"])
-    expect((await stored(w)).unwaited).toEqual({ [`${w.url("pulls/")}@main`]: ["deploy"] })
+    expect((await stored(w)).unwaited).toEqual({ [unwaitedKey(w.url("pulls/8"), "main")]: ["deploy"] })
+  })
+
+  // On a plain-http host the board keeps the https address the host's own answer does not have.
+  test("knows a check it was told to do without under either scheme", () => {
+    expect(unwaitedKey("https://git.lan/me/app/-/merge_requests/7", "main")).toBe(unwaitedKey("http://git.lan/me/app/merge_requests/8", "main"))
+    expect(unwaitedKey("https://git.lan/me/app/pull/7", "main")).not.toBe(unwaitedKey("https://git.lan/me/other/pull/7", "main"))
   })
 
   test("waits for it again once a pull request has reported it", async () => {

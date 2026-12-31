@@ -138,7 +138,8 @@ const hostTrouble = (error: unknown) => error instanceof ForgeError || error ins
 /** A merge that is not due yet, in the words its row shows. */
 class Waiting extends Error {}
 
-const unwaitedKey = (url: string, base: string) => `${url.replace(/\d+\/?$/, "")}@${base}`
+// Without the scheme and GitLab's `/-`: on a plain-http host the host's answers and the board's own address differ in both.
+export const unwaitedKey = (url: string, base: string) => `${url.replace(/^https?:\/\//i, "").replace("/-/", "/").replace(/\d+\/?$/, "").toLowerCase()}@${base}`
 
 const checks = (names: string[]) => `${names.length === 1 ? "the check" : "the checks"} ${few(names)}`
 
