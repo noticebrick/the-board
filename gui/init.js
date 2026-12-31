@@ -228,7 +228,7 @@ var holding = (view, url) => {
 var skipLabel = (check) => `Do not wait for ${check}`;
 var skipQuestion = (number, check) => ({
   title: `Merge #${number} without ${check}?`,
-  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`
+  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without. A check that only the base branch has had is not waited for on later pull requests either.`
 });
 var HOLD = "Hold: do not merge by itself";
 var RELEASE = "Release the hold";
