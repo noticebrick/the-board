@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { cpus, freemem, totalmem } from "node:os"
 import { processStart, WINDOWS, windowsBootId } from "./windows.js"
@@ -92,10 +93,20 @@ export function isAlive(job: { pid: number | null; pidStart: string | null }) {
   return !job.pidStart || proc.start === job.pidStart
 }
 
+/** The KB in a page of memory: 4 on most machines, 16 or 64 on some ARM ones. */
+let pageKb: number | undefined
+const readPageKb = () => {
+  try {
+    return Number(execFileSync("getconf", ["PAGESIZE"], { encoding: "utf8" })) / 1024 || 4
+  } catch {
+    return 4
+  }
+}
+
 export function sessionUsage(sid: number) {
   let kb = 0
   const pids: number[] = []
-  const page = 4
+  const page = (pageKb ??= readPageKb())
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue
     try {
