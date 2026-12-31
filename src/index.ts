@@ -147,7 +147,7 @@ export default Plugin.define({
     const hold = async (request: Parameters<typeof keepToFolder>[0] & { sessionID: string }) => {
       const info = await sessionInfo(request.sessionID)
       if (!info) throw new Error("The board could not check what this session may be told. Try again.")
-      if (isReading(info.permissions)) keepToFolder(request, heldTo(info.permissions) ?? info.directory)
+      if (isReading(info.permissions)) keepToFolder(request, heldTo(info.permissions) ?? info.directory, info.directory)
     }
     const holding = await Promise.all([
       ctx.session.hook("context", hold),

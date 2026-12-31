@@ -9,6 +9,7 @@ import {
   numberIn,
   otherPulls,
   parseLimit,
+  FOLDER_LABEL,
   POST_BUTTON,
   POST_CHECKBOX,
   rowButtons,
@@ -254,8 +255,10 @@ export function createItems(input: {
     const [instruction, setInstruction] = createSignal("")
     const [post, setPost] = createSignal((target && acts()?.post[kind]) ?? false)
     const [limit, setLimit] = createSignal("")
+    const [folder, setFolder] = createSignal("")
+    const asksFolder = () => kind === "audit" && !!acts()?.asksFolder
     const title = target ? `${KINDS[kind].label} ${what(target.on)} #${target.number}` : finding ? `Fix finding ${finding.id}` : "Audit the codebase"
-    const about = target?.title ?? finding?.title ?? "The whole repository"
+    const about = target?.title ?? finding?.title ?? (asksFolder() ? "One folder" : "The whole repository")
     const named = target ? `#${target.number}` : (finding?.id ?? "the codebase")
     let sending = false
     const submit = async () => {
@@ -270,6 +273,7 @@ export function createItems(input: {
           ...(role() && !owner ? { role: role() } : {}),
           ...(instruction() ? { instruction: instruction() } : {}),
           ...(budget ? { budget } : {}),
+          ...(asksFolder() && folder() ? { folder: folder() } : {}),
           ...(target && kind !== "implement" ? { post: post() } : {}),
         })
         host.toast(`${agent} is ${KINDS[kind].doing} ${named}`, "success")
@@ -292,6 +296,20 @@ export function createItems(input: {
           })
         },
       },
+      ...(asksFolder()
+        ? [
+            {
+              label: `Folder: ${folder() ? clip(folder(), 60) : "none"}`,
+              run: () => {
+                shut()
+                void input.ask({ question: title, context: FOLDER_LABEL }, "Folder:", "projects/app").then((typed) => {
+                  if (typed !== undefined) setFolder(typed.trim())
+                  show()
+                })
+              },
+            },
+          ]
+        : []),
       ...(kind === "audit"
         ? [
             {
@@ -316,7 +334,7 @@ export function createItems(input: {
         title,
         () => {
           const found = target && detail(target.url)
-          return [{ text: about }, { text: finding ? FINDING_HINT : startHint(kind, owner) }, ...(found?.writer === false ? [{ text: noWriteAccess(found.author), warn: true }] : [])]
+          return [{ text: about }, { text: finding ? FINDING_HINT : startHint(kind, owner, asksFolder()) }, ...(found?.writer === false ? [{ text: noWriteAccess(found.author), warn: true }] : [])]
         },
         rows,
         rows().length - 2,

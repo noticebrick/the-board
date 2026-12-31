@@ -46,10 +46,11 @@ First public release.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
   the board.
 - A session that only reads is held to the folder it was started for, also when it is moved. It opens nothing outside
-  that folder, whether by a path, a link or a search that walks through one, and no credential files; in a home folder
-  it opens no hidden files or application data. It has no web, skill, MCP or other board tools. Its instructions are
-  the board's, its role's, your standing wishes and its folder's `AGENTS.md` or `CLAUDE.md`, in place of your own
-  instruction files, agent prompt and references.
+  that folder, whether by a path, a link or a search that walks through one, and no credential files, by their places
+  and names (`.ssh`, `.env`, `*.key`, `*.pem`, `secrets.json`, `*.tfstate` and the like; source code called `secrets`
+  is read). It has no web, skill, MCP or other board tools. Its instructions are the board's, its role's, your
+  standing wishes and its folder's `AGENTS.md` or `CLAUDE.md`, in place of your own instruction files, agent prompt
+  and references.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
@@ -73,7 +74,8 @@ First public release.
 - On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
   of a pull request shows its work, findings and wait.
 - In a project without git, an audit reads the folder itself, in a session that only reads and runs no commands, and a fix
-  of a finding is refused: there is no copy to fix in.
+  of a finding is refused: there is no copy to fix in. Where the project is your home folder or above it, **Audit** asks
+  for a folder below it and reads that one.
 - A change that the board's storage is slow to answer says that it may have been saved, so look before trying again.
 - A queued command whose exit code could not be saved, as on a full disk, is reported with an unknown exit code and not run
   a second time.

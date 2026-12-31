@@ -62,8 +62,8 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
  * in `directory`, a folder inside it. `goal` is the goal it works for. `reading` holds the session to reading and handing in, whatever its role may do.
  * The caller sends the first prompt.
  */
-export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean; alone?: boolean }) {
-  const { directory, role, goal, at, reading, alone } = input
+export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean; held?: string; alone?: boolean }) {
+  const { directory, role, goal, at, reading, held, alone } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
   const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, at, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
@@ -72,7 +72,7 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
     const missing = made !== undefined && (await isDirty(directory))
     const folder = made ? await folderIn(made, directory) : directory
     if (made && reading) dropOutsideLinks(made.directory)
-    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: readingRules(folder) } : alone ? { more: ALONE_RULES } : {}), asked: directory })
+    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: readingRules(folder, held) } : alone ? { more: ALONE_RULES } : {}), asked: directory })
     const name = await names.assign(sessionID, async () => true)
     await ctx.session.update({ sessionID, title: markedName(name, role?.name) }).catch(() => undefined)
     const copy = input.copy ?? made

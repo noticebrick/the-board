@@ -77,7 +77,7 @@ export interface BoardApi {
   actions?(): Promise<ActionsView>
   hostItems?(input: { fresh?: boolean }): Promise<HostItems>
   hostItem?(input: { on: On; number: number }): Promise<HostDetail>
-  startAction?(input: { kind: ActionKind; number?: number; role?: string; instruction?: string; post?: boolean; budget?: number; finding?: string }): Promise<{ id: string; agent: string; sessionID: string }>
+  startAction?(input: { kind: ActionKind; number?: number; role?: string; instruction?: string; post?: boolean; budget?: number; finding?: string; folder?: string }): Promise<{ id: string; agent: string; sessionID: string }>
   createIssues?(input: { ids: string[]; publicOK?: boolean }): Promise<{ created: { id: string; number: number; url: string }[]; ask?: string[]; problem?: string }>
   dismissFinding?(input: { id: string; reason?: string; reopen?: boolean }): Promise<unknown>
   commentItem?(input: { on: On; number: number; body: string }): Promise<unknown>

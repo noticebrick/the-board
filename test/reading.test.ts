@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { READING_RULES, readingRules } from "../src/roles.ts"
@@ -196,6 +196,78 @@ describe.skipIf(process.platform === "win32")("a session on the reading rules", 
       await allowed({ note: read("notes.txt"), code: read("code/app/src/a.ts"), grep: ask("grep", { pattern: "code", path: `${below}code/app/src` }), glob: ask("glob", { pattern: "**/*.md", path: `${below}code/app` }) })
     }
     rmSync(home, { recursive: true, force: true })
+  })
+})
+
+describe("a reading session and keys by their names", () => {
+  test("opens none, and reads source code called secrets", async () => {
+    const keys = ["ca/root.pem", "ca/root.key", "a.pfx", "a.p12", "vault.kdbx", "putty.ppk", "credentials.json", "credentials-prod.json", "secrets.json", "secrets.yaml", "secrets.env", "secrets.py", "infra/terraform.tfstate", "terraform.tfstate.backup", ".pgpass", ".htpasswd", ".envrc"]
+    const source = ["src/secrets.ts", "src/secrets.test.ts", "src/secrets.go", "src/credentials.ts", "docs/key.md"]
+    const { read } = await session(Object.fromEntries([...keys, ...source].map((name) => [name, "FAKE"])))
+    await refused(Object.fromEntries(keys.map((name) => [name, read(name)])))
+    await allowed(Object.fromEntries(source.map((name) => [name, read(name)])))
+  })
+})
+
+describe("an audit of a project that is the home folder or above it", () => {
+  const home = process.env.HOME
+  afterEach(() => void (process.env.HOME = home))
+
+  /** A project without git that is the home folder, with a folder to audit and notes beside it. */
+  async function atHome() {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    tree({ "work/app/a.ts": "code", "work/app/AGENTS.md": "PROJECTRULE-app", "work/AGENTS.md": "FAKESECRET-above", "Documents/notes.txt": "FAKE", ".ssh/id": "FAKE", "AppData/x": "FAKE", "repo/a.ts": "code" }, w.root)
+    git(join(w.root, "repo"), "init", "-q")
+    git(join(w.root, "repo"), "add", "-A")
+    git(join(w.root, "repo"), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start")
+    process.env.HOME = w.root
+    return { w, app: realpathSync(join(w.root, "work/app")) }
+  }
+  const audit = (w: Awaited<ReturnType<typeof world>>, folder?: string) => w.rpc("startAction", { kind: "audit", ...(folder === undefined ? {} : { folder }) })
+
+  test("asks for a folder below it, and takes no other", async () => {
+    const { w } = await atHome()
+    expect((await w.rpc("actions")).asksFolder).toBe(true)
+    await expect(audit(w)).rejects.toThrow("Give a folder below it")
+    await expect(audit(w, " ")).rejects.toThrow("Give a folder below it")
+    for (const folder of [".", "~", w.root, "..", "/", tmpdir(), "nothing", "work/app/a.ts", ".ssh", "AppData"]) await expect(audit(w, folder), folder).rejects.toThrow()
+    await expect(audit(w, "repo")).rejects.toThrow("Open the board there")
+    expect(w.prompts).toEqual([])
+  }, 30_000)
+
+  test("holds the session to the folder given, and to what is in it", async () => {
+    const { w, app } = await atHome()
+    const { sessionID } = await audit(w, "~/work/app")
+    expect(w.sessions.get(sessionID).location.directory).toBe(w.root)
+    expect(w.sessions.get(sessionID).permissions).toEqual(readingRules(w.root, app))
+    expect(readingRules(w.root, app).filter((rule) => rule.action === "read").map((rule) => `${rule.effect} ${rule.resource}`)).toEqual(["allow *", "deny *", "allow work/app", "allow work/app/*"])
+    expect(await w.told(sessionID, "Audit the codebase")).toContain(app)
+    const read = async (path: string) => {
+      for (const before of w.hooks.get("execute.before")!) await before({ id: `call-${++ids}`, sessionID, tool: "read", input: { path }, info: {} })
+    }
+    await read(join(app, "a.ts"))
+    await read("work/app/a.ts")
+    for (const path of ["Documents/notes.txt", join(w.root, "work/AGENTS.md")]) await expect(read(path)).rejects.toThrow(`Your folder is ${app}`)
+    const request = {
+      sessionID,
+      system: [{ type: "text", text: "FAKESECRET-agentprompt" }],
+      messages: [
+        { role: "user", content: [], metadata: { instruction: { paths: [join(w.root, "work/AGENTS.md")] } } },
+        { role: "user", content: [], metadata: { instruction: { paths: [join(app, "AGENTS.md")] } } },
+      ],
+    }
+    for (const hook of w.hooks.get("context")!) await hook(request)
+    expect(request.system[0]!.text).toContain("PROJECTRULE-app")
+    expect(request.system[0]!.text).toContain(`Your folder is ${app}`)
+    expect(request.system.map((part) => part.text).join()).not.toContain("FAKESECRET")
+    expect(request.messages.map((message) => message.metadata.instruction.paths)).toEqual([[join(app, "AGENTS.md")]])
+  }, 30_000)
+
+  test("is not asked for a folder where the project is narrower", async () => {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    expect((await w.rpc("actions")).asksFolder).toBeUndefined()
   })
 })
 

@@ -278,7 +278,9 @@ what it has, and at one and a half times the limit it is stopped. The limit coun
 a price does not reach it.
 
 In a project without git the Reviewer reads the project's own folder, in a session that only reads: it runs no commands.
-It opens nothing outside that folder and no credential files, and in a home folder no hidden files or application data.
+It opens nothing outside that folder and no credential files, by their places and names (`.ssh`, `.env`, `*.key`, `*.pem`,
+`secrets.json`, `*.tfstate` and the like). Where the project is your home folder or above it, **Audit** asks for a folder
+below it, and the Reviewer reads that one. A repository there is audited from its own board.
 
 For each finding:
 

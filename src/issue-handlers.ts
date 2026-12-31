@@ -40,7 +40,7 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
     })
 
   return {
-    actions: async () => ({ ...(await actions().views()), ...(await rows()), roles: rolesFor() }),
+    actions: async () => ({ ...(await actions().views()), ...(await rows()), roles: rolesFor(), ...((await actions().asksFolder()) ? { asksFolder: true } : {}) }),
     hostItems: async (input: unknown) => {
       try {
         return await lists((input as { fresh?: boolean }).fresh === true)
