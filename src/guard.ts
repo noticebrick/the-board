@@ -310,11 +310,12 @@ export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
 export function refusalFor(tool: string, input: unknown, directory = process.cwd()): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-  const { command, code, body, comment, path, patchText } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown; path?: unknown; patchText?: unknown }
+  const { command, code, body, comment, replies, path, patchText } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown; replies?: unknown; path?: unknown; patchText?: unknown }
   // `read`, `grep`, `glob` and the editing tools, also when Code Mode calls them: each of those calls comes here by itself.
   const files = [...(typeof path === "string" ? [path] : []), ...(typeof patchText === "string" ? patched(patchText) : [])]
   if (files.some((file) => opensTokenFile(file, directory))) return TOKEN_MESSAGE
-  if (WRITERS.includes(tool) && [body, comment].some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
+  const words = [body, comment, ...(Array.isArray(replies) ? replies.map((reply) => reply?.body) : [])]
+  if (WRITERS.includes(tool) && words.some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
   if (typeof command === "string" && asksBoard(command)) return ASKS_MESSAGE
   if (typeof command === "string" && checksOut(command)) return CHECKOUT_MESSAGE
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
