@@ -292,6 +292,8 @@ export class Automation {
     await this.note(repo, pulls)
     if (this.deps.holding()) return
     for (const pull of pulls.toSorted((a, b) => a.createdAt - b.createdAt)) {
+      // A board that was closed in the middle of a round asks nothing further.
+      if (!this.lead) return
       // Read for each: what was started for the one before is part of it.
       const views = await this.deps.actions().views()
       const round = { repo, actions: views.actions, findings: views.findings }

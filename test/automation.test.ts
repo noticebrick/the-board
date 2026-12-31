@@ -520,6 +520,22 @@ describe("merging by itself", () => {
     expect(merges(w)).toEqual([])
   }, 30_000)
 
+  test("asks the host nothing while everything is off, and nothing once the board is closed", async () => {
+    const off = await world(QUICK)
+    off.request(7, fresh("bot"))
+    await quiet()
+    expect(off.requests).toEqual([])
+
+    const { w } = await candidate()
+    await until(async () => w.requests.length, "a look")
+    await w.restart(async () => {
+      await sleep(300)
+      const before = w.requests.length
+      await quiet()
+      expect(w.requests.length).toBe(before)
+    })
+  }, 20_000)
+
   test("leaves a pull request from a fork to the human", async () => {
     const { w } = await candidate({ author: "bot", from: "bot/app" })
     await judged(w)

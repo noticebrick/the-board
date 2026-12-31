@@ -11,7 +11,10 @@ export const sleep = (ms: number) => new Promise<void>((resolve) => void setTime
 
 const disposals: (() => unknown)[] = []
 const servers: { stop(force?: boolean): void }[] = []
-/** For each file's `afterAll`: a hook in this module would run for the first file that loads it, and no other. */
+/**
+ * For `afterAll` in every file that makes a world: a hook set here would only run for the first file that loads this one, and the
+ * boards of the others would go on working through all later tests.
+ */
 export async function closeWorlds() {
   for (const dispose of disposals.splice(0)) await dispose()
   for (const server of servers.splice(0)) server.stop(true)
@@ -22,7 +25,9 @@ let worlds = 0
 export async function world(options: object = {}) {
   const projectID = `issues-${++worlds}-${Date.now()}`
   const forge = standIn()
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => forge.fetch(request) })
+  /** Every request the host got. */
+  const requests: string[] = []
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => (requests.push(request.url), forge.fetch(request)) })
   servers.push(server)
   const name = `127.0.0.1:${server.port}`
   accountStoreSingleton().add({ kind: "gitea", host: name, login: "bot", token: "t", http: true })
@@ -141,5 +146,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }
