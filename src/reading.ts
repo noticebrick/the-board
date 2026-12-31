@@ -3,7 +3,7 @@
  * posted. OpenCode's own rules check a path as it is written, so a link leads anywhere, and they know nothing of what a
  * folder holds. The board therefore looks at every call of such a session itself.
  */
-import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs"
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -149,6 +149,26 @@ export async function readingRefusal(tool: string, input: unknown, directory: st
       if (block) return refused(`this search would go through ${block}. Give a narrower \`path\`${tool === "grep" ? ", or an `include` such as \"*.ts\" that leaves such files out" : ""}`)
     }
   }
+}
+
+/**
+ * Puts what a reading session is told in place of what OpenCode put together, which holds the human's own: their global
+ * and configured instruction files, their agent prompt and their references. Of instruction files only its folder's
+ * stays, and OpenCode's notices of changed instructions go. The board adds its rules and the role after this.
+ */
+export function keepToFolder(request: { system: { type: "text"; text: string }[]; messages: { role: string }[] }, directory: string | undefined) {
+  const root = directory && real(directory)
+  let own: string | undefined
+  // As OpenCode does: CLAUDE.md counts where there is no AGENTS.md.
+  for (const name of root ? INSTRUCTIONS : []) {
+    const found = real(join(root!, name))
+    if (!found || barred(found, { path: root!, home: false }) || !statSync(found).isFile()) continue
+    own = `Instructions from: ${join(directory!, name)}\n${readFileSync(found, "utf8")}`
+    break
+  }
+  const base = `You are a coding agent in OpenCode. This session reads code and reports on it.\n\nWorking directory: ${directory}\nPlatform: ${process.platform}`
+  request.system.splice(0, request.system.length, { type: "text", text: [base, own].filter(Boolean).join("\n\n") })
+  request.messages.splice(0, request.messages.length, ...request.messages.filter((message) => message.role !== "system"))
 }
 
 /**

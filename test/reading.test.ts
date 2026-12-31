@@ -180,6 +180,68 @@ describe.skipIf(process.platform === "win32")("a session on the reading rules", 
   })
 })
 
+describe("what a reading session is told", () => {
+  /** A request as OpenCode 2.7.0 puts it together, with the human's own files all through it. */
+  const request = () => ({
+    system: [
+      { type: "text", text: "You are the build agent. FAKESECRET-agentprompt" },
+      { type: "text", text: "# Your Model\n- Name: Scripted" },
+      { type: "text", text: "Available references: FAKESECRET-reference\nInstructions from: /home/x/.config/opencode/AGENTS.md\nFAKESECRET-global\nInstructions from: /home/x/notes.md\nFAKESECRET-configured" },
+    ],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Review pull request #7" }] },
+      { role: "system", content: [{ type: "text", text: "The instructions changed:\nInstructions from: /home/x/.config/opencode/AGENTS.md\nFAKESECRET-changed" }] },
+      { role: "assistant", content: [{ type: "text", text: "Reading." }] },
+    ],
+  })
+  const KINDS = ["context", "compaction", "generate", "title"]
+
+  async function told(w: Awaited<ReturnType<typeof world>>, kind: string, sessionID: string) {
+    const event = { sessionID, agent: "build", ...request() }
+    for (const hook of w.hooks.get(kind) ?? []) await hook(event)
+    return { system: event.system.map((part) => part.text).join("\n\n"), messages: event.messages }
+  }
+
+  test("has nothing of the human's, on every kind of request, and keeps the board's words and its folder's instructions", async () => {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    writeFileSync(join(w.root, "AGENTS.md"), "PROJECTRULE: tabs.\n")
+    const { sessionID } = await w.rpc("startAction", { kind: "audit" })
+    for (const restarted of [false, true]) {
+      if (restarted) await w.restart()
+      for (const kind of KINDS) {
+        const { system, messages } = await told(w, kind, sessionID)
+        expect(system + JSON.stringify(messages)).not.toContain("FAKESECRET")
+        expect(system).toContain("PROJECTRULE: tabs.")
+        expect(system).toContain(w.root)
+        expect(messages.map((message) => message.role)).toEqual(["user", "assistant"])
+      }
+      const { system } = await told(w, "context", sessionID)
+      expect(system).toContain("# The board")
+      expect(system).toContain("This session only reads")
+    }
+  }, 30_000)
+
+  test.skipIf(process.platform === "win32")("has no instruction file of its folder that is a link out of it", async () => {
+    const w = await world()
+    const id = w.session("reader", tree({ "AGENTS.md": `->${tree({ "notes.md": "FAKESECRET-linked" })}/notes.md` }))
+    w.sessions.get(id).permissions = READING_RULES
+    expect((await told(w, "context", id)).system).not.toContain("FAKESECRET")
+  })
+
+  test("is sent nothing while the board cannot tell what the session may be told", async () => {
+    const w = await world()
+    await expect(told(w, "context", "gone")).rejects.toThrow("could not check")
+  })
+
+  test("is left to other sessions", async () => {
+    const w = await world()
+    const { system, messages } = await told(w, "context", w.session("alma"))
+    expect(system).toContain("FAKESECRET-global")
+    expect(messages).toHaveLength(3)
+  })
+})
+
 describe("what the board starts to read only", () => {
   test("an audit of a folder without git has no shell", async () => {
     const w = await world()

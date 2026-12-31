@@ -75,7 +75,7 @@ import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 import { ActionStore, createActions, type Actions } from "./actions.js"
 import { sameURL } from "./action-text.js"
-import { FILE_TOOLS, isReading, readingRefusal } from "./reading.js"
+import { FILE_TOOLS, isReading, keepToFolder, readingRefusal } from "./reading.js"
 import type { Heard } from "./outside.js"
 import { Automation, AutomationStore } from "./automation.js"
 import type { PullSettings } from "./automation-text.js"
@@ -133,6 +133,20 @@ export default Plugin.define({
       const info = (await ctx.session.get({ sessionID }).catch(() => undefined)) as (NonNullable<Awaited<ReturnType<Services["sessionInfo"]>>> & { location?: { directory: string } }) | undefined
       return info && { ...info, ...(info.time ? { time: endCut(info.time) } : {}), directory: info.location?.directory }
     }
+
+    // What a session that only reads is told, see reading.ts. Registered before the board adds its own words to a
+    // request, which therefore stay. A hook that throws sends no request.
+    const hold = async (request: Parameters<typeof keepToFolder>[0] & { sessionID: string }) => {
+      const info = await sessionInfo(request.sessionID)
+      if (!info) throw new Error("The board could not check what this session may be told. Try again.")
+      if (isReading(info.permissions)) keepToFolder(request, info.directory)
+    }
+    const holding = await Promise.all([
+      ctx.session.hook("context", hold),
+      ctx.session.hook("compaction", hold),
+      ctx.session.hook("generate", hold),
+      ctx.session.hook("title", hold),
+    ])
 
     // When each named session last did something. The board asks every 5 seconds, so a short cache keeps it to one
     // lookup per session per few seconds however many boards are open.
@@ -1079,6 +1093,7 @@ export default Plugin.define({
       usage.stop()
       userActive.abort()
       for (const guard of rawGuards) void guard.dispose()
+      for (const hook of holding) void hook.dispose()
       void rules?.dispose()
       void roleRules.dispose()
       void wishRules.dispose()

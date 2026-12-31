@@ -47,7 +47,8 @@ First public release.
   the board.
 - A session that only reads opens nothing outside its own folder, whether by a path, a link or a search that walks through
   one, and no credential files; in a home folder it opens no hidden files or application data. It has no web, skill, MCP
-  or other board tools.
+  or other board tools. Its instructions are the board's, its role's, your standing wishes and its folder's `AGENTS.md`
+  or `CLAUDE.md`, in place of your own instruction files, agent prompt and references.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.

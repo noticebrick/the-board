@@ -177,7 +177,9 @@ board's account wrote. It gets the fix and the reviews.
 OpenCode runs the plugins and MCP servers that the files of a session's folder name. So a review gets the commit checked
 out only when you press **Review** on a pull request of the board's account; every other one works in a session that only
 reads (no shell, edit, Code Mode, subagent or other agent), with the diff in its first message and `board_change_read` for
-the rest. It reads inside its own copy: a path or link that leads out is refused, and so are credential files. A commit
+the rest. It reads inside its own copy: a path or link that leads out is refused, and so are credential files. Its
+instructions are the board's, its role's, your standing wishes and the copy's `AGENTS.md` or `CLAUDE.md`, in place of
+your own instruction files, agent prompt and references. A commit
 that is on no branch of this repository may be a stranger's and is never checked out. See
 [what a pull request cannot do](#what-a-pull-request-cannot-do-on-your-machine). Agents' `gh pr checkout` and its
 counterparts in `glab`, `tea` and `fj` are rejected.
