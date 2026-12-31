@@ -539,6 +539,9 @@ provider error stopped: a network failure or timeout, 408, 429, 5xx, an overload
 - A waiting agent's row says so, such as **Provider error, trying again in 4 min**, with **Show error**, **Try now** and
   **Stop trying**.
 - After 15 tries or 6 hours the board stops and asks you, which sends the notification for a new question.
+- When OpenCode shuts down three times in a row while the board continues a session, with no answer in between, the board
+  stops trying, since the agent's own work may be what restarts it.
+- An agent whose audit, review or other work from the board was stopped stays stopped.
 - Errors that stay, such as refused credentials, no credit, a conversation that is too long or a refused request, show on
   the agent's row with the reason.
 - Your message to the session, a new turn, stopping the turn and archiving end the waiting. What waits is kept across
