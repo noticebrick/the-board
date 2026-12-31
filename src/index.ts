@@ -1020,7 +1020,7 @@ export default Plugin.define({
           if (stop || event.type === "session.execution.started") void concernsOthers(sessionID).catch(() => undefined)
           if (!stop) continue
           if (stop.how === "finished") void resume.answered(sessionID, created).catch(() => undefined)
-          if (stop.how === "interrupted") void resume.interrupted(sessionID, reason === "user").catch(() => undefined)
+          if (stop.how === "interrupted") void resume.interrupted(sessionID, reason).catch(() => undefined)
           const taken = stop.how === "failed" && error ? resume.failed(projectID, stop, error).catch(() => false) : Promise.resolve(false)
           void taken.then((taken) => {
             if (taken) return

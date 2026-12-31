@@ -399,12 +399,22 @@ export class ResumeControl {
     })
   }
 
-  interrupted(sessionID: string, byHuman: boolean) {
+  /** `reason` is why OpenCode cut the turn off. */
+  interrupted(sessionID: string, reason?: string) {
     return this.change(async () => {
       const entry = this.state.entries[sessionID]
-      if (!byHuman) {
-        // Cut off, as by a shutdown: the try did not happen.
-        if (entry?.state === "trying") Object.assign(entry, { state: "waiting", failedAt: this.now() })
+      if (reason !== "user") {
+        if (entry?.state !== "trying") return
+        const now = this.now()
+        Object.assign(entry, { state: "waiting", failedAt: now })
+        // A shutdown took the try with it, so it is not counted.
+        if (reason !== "inactivity") return void this.state.resumes[sessionID]?.pop()
+        // A turn that did nothing until it was cut off failed.
+        const outage = this.outage(entry.key)
+        outage.tries++
+        outage.next = now + this.pause(outage.tries)
+        entry.after = now + this.pause(this.resumed(sessionID))
+        if (outage.tries >= PAUSES.length) await this.giveUp(entry.key)
         return
       }
       this.drop(sessionID)
@@ -585,6 +595,10 @@ export class ResumeControl {
         for (const entry of this.order(waiting(key))) {
           const host = this.host(entry.projectID)
           if (!host || !host.enabled() || host.holding() || this.notBefore(entry) > now || !(await this.check(host, entry))) continue
+          if (this.resumed(entry.sessionID) >= MOST_RESUMES) {
+            await this.stopFor(host, entry, `It failed again after ${MOST_RESUMES} tries.`, { wake: true, final: true })
+            continue
+          }
           await this.send(host, entry)
           break
         }

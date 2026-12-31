@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Stop } from "../src/dispatches.ts"
 import { judge, resetTime, type ModelError } from "../src/resume-error.ts"
 import { resumeLine, shownStops } from "../src/resume-text.ts"
-import { GIVE_UP_MS, LEAVE, LOST_MS, PAUSES, ResumeControl, TRY_AGAIN, type ResumeHost, type ResumeSession, type Who } from "../src/resume.ts"
+import { GIVE_UP_MS, LEAVE, LOST_MS, MOST_RESUMES, PAUSES, ResumeControl, TRY_AGAIN, type ResumeHost, type ResumeSession, type Who } from "../src/resume.ts"
 
 const NOW = Date.parse("2026-12-31T12:00:00Z")
 const HOUR = 60 * 60_000
@@ -301,7 +301,7 @@ describe("waiting is over", () => {
     const r = await board("alma", "bo", "cy", "dee")
     for (const id of ["alma", "bo", "cy", "dee"]) await r.fail(id)
     await r.control.wrote("alma")
-    await r.control.interrupted("bo", true)
+    await r.control.interrupted("bo", "user")
     await r.control.gone("cy")
     await r.control.started("dee")
     await r.pass(HOUR)
@@ -326,9 +326,53 @@ describe("waiting is over", () => {
     await r.pass(2 * MINUTE)
     await r.control.started("alma")
     r.sessions.get("alma")!.time = { busy: r.clock.now, idle: r.clock.now }
-    await r.control.interrupted("alma", false)
+    await r.control.interrupted("alma", "shutdown")
     await r.pass(HOUR)
     expect(r.woken()).toEqual(["alma", "alma"])
+  })
+})
+
+describe("a try that is cut off", () => {
+  /** The turn the board started begins, and OpenCode cuts it off. */
+  const cut = async (r: ReturnType<typeof rig>, reason: string) => {
+    await r.control.started("alma")
+    r.sessions.get("alma")!.time = { busy: r.clock.now, idle: r.clock.now }
+    await r.control.interrupted("alma", reason)
+  }
+
+  test("for inactivity counts as failed: the next one waits, and after the last the human is asked", async () => {
+    const r = await board("alma")
+    await r.fail("alma")
+    for (let i = 0; i < 2 * MOST_RESUMES; i++) {
+      await r.pass(16 * MINUTE)
+      const woken = r.woken().length
+      await cut(r, "inactivity")
+      await r.pass(1000)
+      expect(r.woken().length).toBe(woken)
+    }
+    expect(r.woken().length).toBe(MOST_RESUMES)
+    expect(r.questions.length).toBe(1)
+  })
+
+  test("by a shutdown costs nothing", async () => {
+    const r = await board("alma")
+    await r.fail("alma")
+    for (let i = 0; i < MOST_RESUMES + 5; i++) {
+      await r.pass(16 * MINUTE)
+      await cut(r, "shutdown")
+    }
+    expect(r.woken().length).toBe(MOST_RESUMES + 5)
+  })
+
+  test("no try is sent by itself past the most, however the earlier ones ended", async () => {
+    const r = await board("alma")
+    await r.fail("alma")
+    for (let i = 0; i < 2 * MOST_RESUMES; i++) {
+      await r.pass(16 * MINUTE)
+      await r.pass(LOST_MS)
+    }
+    expect(r.woken().length).toBe(MOST_RESUMES)
+    expect(r.control.view("p").alma![0]).toMatchObject({ state: "stopped", why: expect.stringContaining(`${MOST_RESUMES} tries`) })
   })
 })
 
@@ -503,7 +547,7 @@ describe("a subagent that a provider error stopped", () => {
   test("is dropped when the human stops or archives its main agent", async () => {
     const r = await family()
     await r.fail("sub")
-    await r.control.interrupted("alma", true)
+    await r.control.interrupted("alma", "user")
     await r.pass(HOUR)
     expect(r.woken()).toEqual([])
     await r.fail("sub")
