@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { diskConfigs, loadedChanges } from "../src/loaded.ts"
 import { git, repository } from "./repository.ts"
+
+// Each runs git many times, which takes seconds on a slow Windows machine.
+setDefaultTimeout(30_000)
 
 /** A commit of these files, on top of what the index holds. `link:` makes a symbolic link to what follows. */
 function commit(root: string, files: Record<string, string>) {
