@@ -194,6 +194,26 @@ describe("the pill above a session's composer", () => {
     expect(host.pill().label).toStartWith("Waiting for Test")
   })
 
+  test("goes when the board cannot be read any more, and comes back with it", async () => {
+    const host = await chat([command("Test")])
+    await drawn(host)
+    host.server.fail({ ok: false, status: 0, text: "", error: "connection refused" })
+    host.event("/app")
+    const draw = async (times: number, ms: number) => {
+      for (let i = 0; i < times; i++) {
+        await host.pass(ms)
+        host.pill()
+      }
+    }
+    await draw(1, 2000)
+    expect(host.pill().label).toStartWith("Waiting for Test")
+    await draw(10, 2000)
+    expect(host.pill()).toBeNull()
+    host.server.fail(undefined)
+    await draw(4, 5000)
+    expect(host.pill().label).toStartWith("Waiting for Test")
+  })
+
   test("is left out where the board is older, without asking again and again", async () => {
     const host = await chat([], (h) => h.server.unknown.add("waits"))
     expect(await drawn(host)).toBeNull()

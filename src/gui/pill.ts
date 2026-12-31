@@ -110,6 +110,8 @@ export function createPill(
         without.add(one.server)
         one.items = []
       } else if (++one.failures <= FIRST_RETRIES) task.delay(FIRST_RETRY_SEC, () => void (one.failures && load(one)))
+      // What it waited for is not known any more, and its time must not count on.
+      else one.items = []
     }
     delete one.loading
     pill.Refresh()
