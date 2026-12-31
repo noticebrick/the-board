@@ -776,7 +776,7 @@ export function createItems(input: {
               </box>
             }
           >
-            <Group title={`Open issues (${issues().length})`}>
+            <Group title={`Open issues (${issues().length}${items()!.cut?.issues ? "+" : ""})`}>
               <For each={issues()}>
                 {(item, at) => <Row target={issueTarget(item)} id={`issue-row-${at()}`} first={at() === 0} selected={index() === at()} hover={() => setSelected(item.number)} />}
               </For>
@@ -792,7 +792,7 @@ export function createItems(input: {
     const list = () => otherPulls(items(), input.entries())
     return (
       <Show when={list().length}>
-        <Group title={`Open on the repository (${list().length})`}>
+        <Group title={`Open on the repository (${list().length}${items()?.cut?.pulls ? "+" : ""})`}>
           <For each={list()}>
             {(item, at) => <Row target={otherTarget(item)} id={`pr-row-${props.from + at()}`} first={at() === 0} selected={props.selected === item.url} hover={() => props.select(item.url)} />}
           </For>

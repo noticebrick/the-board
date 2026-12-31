@@ -217,7 +217,7 @@ export const RELEASE = "Release the hold"
 export const HELD = "On hold: the board does not merge it"
 
 /** The open issues and pull requests of the repository, as the `hostItems` call answers. */
-export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[] }
+export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[]; cut?: { issues?: boolean; pulls?: boolean } }
 
 /** The agent that has a pull request in one of these states is on it already. */
 const BROKEN = ["resolving_conflicts", "fixing_ci"]

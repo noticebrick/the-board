@@ -17,7 +17,7 @@ export type IssueDeps = {
   now?: () => number
 }
 
-type Lists = { repo: string; at: number; issues: Item[]; pulls: Item[] }
+type Lists = { repo: string; at: number; issues: Item[]; pulls: Item[]; cut?: { issues?: boolean; pulls?: boolean } }
 
 export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.now }: IssueDeps) {
   // The lists are read only when the panel asks, and kept a minute: a host limits how often it is asked.
@@ -28,8 +28,9 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
   const lists = async (fresh: boolean) => {
     if (!fresh && kept && now() - kept.at < FRESH_MS) return kept
     const repo = await actions().repository()
-    const [issues, pulls] = await Promise.all([repo.list("issue"), repo.list("pr")])
-    return (kept = { repo: repo.name, at: now(), issues, pulls })
+    const cut: NonNullable<Lists["cut"]> = {}
+    const [issues, pulls] = await Promise.all([repo.list("issue", () => (cut.issues = true)), repo.list("pr", () => (cut.pulls = true))])
+    return (kept = { repo: repo.name, at: now(), issues, pulls, cut })
   }
 
   const rolesFor = () =>

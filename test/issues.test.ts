@@ -689,3 +689,46 @@ describe("a goal started from an issue", () => {
     expect(await w.task("goal-fix")).toMatchObject({ status: "in_review" })
   })
 })
+
+/** A page of `rows`, of the size the request asks for. */
+const page = (rows: unknown[], request: string) => {
+  const query = new URL(request.split(" ")[1]!).searchParams
+  const size = Number(query.get("per_page") ?? query.get("limit"))
+  const at = Number(query.get("page"))
+  return rows.slice((at - 1) * size, at * size)
+}
+const numbered = <T>(count: number, row: (at: number) => T) => Array.from({ length: count }, (_, at) => row(at + 1))
+
+describe("long lists", () => {
+  const comment = (at: number) => ({ id: at, body: `Comment ${at}`, user: { login: "max" } })
+
+  test("a thread is read to its end", async () => {
+    const hub = await host("github", "github.com", (request) => (request.includes("/issues/3/comments?") ? page(numbered(460, comment), request) : undefined))
+    expect((await hub.repo.said("issue", 3)).map((item) => item.body).slice(-1)).toEqual(["Comment 460"])
+    const lab = await host("gitlab", "gitlab.com", (request) => (request.includes("/merge_requests/4/notes?") ? page(numbered(460, comment), request) : undefined))
+    expect(await lab.repo.said("pr", 4)).toHaveLength(460)
+  })
+
+  test("comments a host gives all at once are taken once", async () => {
+    for (const count of [50, 130]) {
+      const tea = await host("forgejo", "codeberg.org", (request) => (request.includes("/issues/3/comments?") ? numbered(count, comment) : undefined))
+      expect(await tea.repo.said("issue", 3)).toHaveLength(count)
+    }
+  })
+
+  test("issues are counted without the pull requests, and a cut list says so", async () => {
+    const row = (at: number) => ({ id: at, number: at, title: "T", user: { login: "eve" }, created_at: made, html_url: `u${at}` })
+    let rows = numbered(600, (at) => (at % 2 ? { ...row(at), pull_request: {} } : row(at)))
+    const hub = await host("github", "github.com", (request) => (request.includes("/issues?") ? page(rows, request) : request.includes("/pulls?") ? page(rows, request) : undefined))
+    let cut = 0
+    expect(await hub.repo.list("issue", () => cut++)).toHaveLength(300)
+    expect(cut).toBe(0)
+    rows = numbered(1000, row)
+    expect(await hub.repo.list("pr", () => cut++)).toHaveLength(1000)
+    expect(cut).toBe(0)
+    rows = numbered(1001, row)
+    expect(await hub.repo.list("pr", () => cut++)).toHaveLength(1000)
+    expect(await hub.repo.list("issue", () => cut++)).toHaveLength(1000)
+    expect(cut).toBe(2)
+  })
+})

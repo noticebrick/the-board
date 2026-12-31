@@ -67,6 +67,8 @@ First public release.
 - On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
   of a pull request shows its work, findings and wait.
 - In a project without git, an audit reads the folder itself and a fix of a finding is refused: there is no copy to fix in.
+- Long threads are read to their end, so the board finds what it posted and another board's review. Lists hold up to 1000
+  open issues and 1000 open pull requests and say when there are more.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.

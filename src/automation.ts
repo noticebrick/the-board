@@ -5,7 +5,7 @@ import { oneLine, type NewItem } from "./activity.js"
 import { login, parsePr, type Context } from "./forge.js"
 import { knownChecks, requiredChecks } from "./forge/checks.js"
 import { ForgeError } from "./forge/http.js"
-import type { Item, Repo } from "./forge/issues.js"
+import { LISTED, type Item, type Repo } from "./forge/issues.js"
 import { MAX_FILES, mergeRequest, readHeader, type Header } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import type { Question } from "./questions.js"
@@ -357,7 +357,8 @@ export class Automation {
     const repo = await this.deps.actions().repository()
     if (!this.lead) return
     await this.cutOff(repo, actions)
-    const pulls = await repo.list("pr")
+    let cut = false
+    const pulls = await repo.list("pr", () => (cut = true))
     await this.note(repo, pulls)
     if (this.deps.holding()) return
     for (const pull of pulls.toSorted((a, b) => a.createdAt - b.createdAt)) {
@@ -378,7 +379,7 @@ export class Automation {
       }
     }
     for (const url of this.waits.keys()) if (!pulls.some((pull) => pull.url === url)) this.waits.delete(url)
-    await this.trouble(this.waits.values().next().value?.why)
+    await this.trouble(this.waits.values().next().value?.why ?? (cut ? `Only the first ${LISTED} open pull requests are looked at.` : undefined))
   }
 
   private async note(repo: Repo, pulls: Item[]) {

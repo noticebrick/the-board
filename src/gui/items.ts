@@ -100,6 +100,8 @@ function auditRow(kit: ListKit, acts: Acts, act: RowActions): UiNode {
   )
 }
 
+const cutNote = (kit: ListKit, what: string) => kit.strip({ key: `cut:${what}`, direction: "row", px: 16, py: 6 }, [kit.muted(`The host has more open ${what} than are listed here`, { grow: 1, shrink: true, minW: 0 })])
+
 /** The Issues tab. */
 export function drawIssues(kit: ListKit, data: Pick<Extras, "items" | "acts">, act: RowActions): UiNode {
   const { ui, on } = kit
@@ -125,7 +127,8 @@ export function drawIssues(kit: ListKit, data: Pick<Extras, "items" | "acts">, a
     ui.iconButton({ key: "issues-reload", icon: "refresh", variant: "ghost-muted", size: "small", label: "Read the issues again", help: "Read the issues again", onPress: on(act.reload) }),
   ])
   if (!items.issues.length) return body([audit, head, kit.message("info", "No open issues", "Open issues of the repository appear here")])
-  return body([audit, head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))])
+  const more = items.cut?.issues ? cutNote(kit, "issues") : null
+  return body([audit, head, more, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))])
 }
 
 /** The open pull requests nobody on the board opened, under the board's own. */
@@ -134,6 +137,7 @@ export function drawOtherPulls(kit: ListKit, data: Pick<Extras, "items" | "acts"
   if (!others.length) return null
   return kit.ui.col({ key: "others", w: "full" }, [
     kit.listHeading("Open on the repository", others.length),
+    data.items?.cut?.pulls ? cutNote(kit, "pull requests") : null,
     ...others.map((item) => itemRow(kit, data.acts, pullTarget(item), `other:${item.number}`, hostLines(kit, item), act)),
   ])
 }
