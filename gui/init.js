@@ -2476,6 +2476,222 @@ function createOutput(ctx, ui, act) {
   };
 }
 
+// src/resume-text.ts
+var shownStops = (agent) => (agent.resume ?? []).filter((row) => row.state !== "stopped" || !agent.busy);
+function until(at, now) {
+  const minutes = Math.ceil((at - now) / 60000);
+  return minutes <= 1 ? "in under a minute" : minutes < 90 ? `in ${minutes} min` : minutes < 2880 ? `in ${Math.round(minutes / 60)} h` : `in ${Math.round(minutes / 1440)} days`;
+}
+function resumeLine(row, now) {
+  const what = row.limit ? "Usage limit" : "Provider error";
+  const line = row.state === "stopped" ? `Stopped on an error. ${row.why ?? ""}`.trim() : row.state === "trying" ? `${what}, trying again now` : row.at === undefined ? `${what}, waiting for the provider` : `${what}, trying again ${until(row.at, now)}`;
+  return row.subagent ? `Subagent "${row.subagent}": ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line;
+}
+
+// src/work.ts
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
+function workLine(work, now) {
+  const [first] = work.waits;
+  if (first?.you)
+    return { text: timed(first.text, first.since, now), alert: true };
+  if (work.stuck)
+    return { text: `Looks stuck: ${work.stuck}`, alert: true };
+  const commands = work.now.filter((r) => r.kind === "command");
+  const helpers = work.now.filter((r) => r.kind === "subagent");
+  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
+  if (first && (work.held || work.now.length === 0))
+    return { text: timed(first.text, first.since, now) };
+  if (commands.length)
+    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
+  if (helpers.length)
+    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
+  if (work.now.length)
+    return { text: timed(work.now[0].text, work.now[0].since, now) };
+  if (work.idle !== undefined)
+    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
+  if (work.done.length)
+    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
+  return;
+}
+function workSections(work, now) {
+  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
+  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
+  if (work.stuck)
+    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
+  if (work.idle !== undefined)
+    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
+  const sections = [
+    { heading: "Now", lines: running },
+    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
+    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
+  ];
+  return sections.filter((section) => section.lines.length);
+}
+
+// src/gui/pill.ts
+var SEEN_MS = 12000;
+var FORGET_MS = 10 * 60000;
+var SOON_SEC = 0.3;
+var FIRST_RETRY_SEC = 1.5;
+var FIRST_RETRIES = 8;
+var RETRY_MS = 15000;
+var NAME_CHARS = 24;
+var cut = (text, chars) => text.length > chars ? `${text.slice(0, chars - 1).trimEnd()}…` : text;
+var named = (item) => `${item.note === "paused" ? "paused " : ""}${item.name}`;
+var PLURAL = { command: "commands", subagent: "subagents", agent: "agents", goal: "steps", pr: "pull requests" };
+var ICONS = { question: "speech-bubble", resume: "clock", command: "console", subagent: "bubble-5", agent: "brain", goal: "checklist", pr: "branch" };
+function pillLabel(items, now) {
+  const [first, ...rest] = items;
+  const questions = items.filter((item) => item.kind === "question").length;
+  if (questions)
+    return { label: questions === 1 ? "Needs your answer" : `Needs ${questions} answers`, icon: ICONS.question, tone: "warning" };
+  const more = rest.length ? ` +${rest.length}` : "";
+  if (first.resume)
+    return { label: `${resumeLine({ ...first.resume, subagent: undefined }, now)}${more}`, icon: ICONS.resume, tone: "warning" };
+  const alike = rest.length > 0 && items.every((item) => item.kind === first.kind && !item.you);
+  const times = (alike ? items : [first]).flatMap((item) => item.since === undefined ? [] : [item.since]);
+  const what = alike ? `${items.length} ${PLURAL[first.kind]}` : `${cut(named(first), NAME_CHARS)}${more}`;
+  return { label: `Waiting for ${what}${times.length ? ` · ${span(now - Math.min(...times))}` : ""}`, icon: ICONS[first.kind], tone: first.you ? "warning" : "accent" };
+}
+function pillRows(items, now, act) {
+  const rows = items.flatMap((item, index) => {
+    const id = `${item.kind}:${index}`;
+    const time = item.since === undefined ? undefined : span(now - item.since);
+    const row = item.resume;
+    if (!row) {
+      const detail = item.note === "queued" && time ? `queued · ${time}` : time;
+      return [{ id, label: cut(named(item), 60), icon: ICONS[item.kind], ...item.you ? { tone: "warning" } : {}, ...detail ? { detail } : {}, run: () => act.open(item) }];
+    }
+    const who = row.subagent ? { detail: cut(row.subagent, 24) } : {};
+    return [
+      { id, label: resumeLine({ ...row, subagent: undefined }, now), icon: ICONS.resume, tone: "warning", ...who, run: () => act.open(item) },
+      ...row.state === "waiting" ? [{ id: `${id}:now`, label: "Try now", icon: "refresh", ...who, run: () => act.resume(row.sessionID, "now") }] : [],
+      { id: `${id}:stop`, label: "Stop trying", icon: "stop", ...who, run: () => act.resume(row.sessionID, "stop") }
+    ];
+  });
+  return [...rows, { id: "board", label: "Open board", icon: "checklist", run: () => act.board() }];
+}
+function createPill(ctx, deps) {
+  if (typeof ctx.AddComposerPill !== "function")
+    return;
+  const Sessions = ctx.GetService("Sessions");
+  const Servers = ctx.GetService("Servers");
+  const System = ctx.GetService("System");
+  const sessions = new Map;
+  const without = new Set;
+  const onScreen = (one) => System.Now() - one.seenAt < SEEN_MS || Sessions.Routed()?.id === one.sessionID;
+  const load = async (one) => {
+    if (without.has(one.server))
+      return;
+    if (one.loading)
+      return void (one.again = true);
+    one.loading = true;
+    one.stale = false;
+    one.askedAt = System.Now();
+    try {
+      const { waits, turns } = await deps.feed(one.server, one.directory).run("waits", { sessionIDs: [one.sessionID] });
+      one.items = waits?.[one.sessionID] ?? [];
+      one.turn = !!turns?.includes(one.sessionID);
+      one.failures = 0;
+    } catch (error) {
+      if (lacksMethod(error)) {
+        without.add(one.server);
+        one.items = [];
+      } else if (++one.failures <= FIRST_RETRIES)
+        task.delay(FIRST_RETRY_SEC, () => void (one.failures && load(one)));
+    }
+    delete one.loading;
+    pill.Refresh();
+    if (one.again) {
+      delete one.again;
+      load(one);
+    }
+  };
+  const soon = (one) => {
+    if (one.pending)
+      return;
+    one.pending = true;
+    task.delay(SOON_SEC, () => {
+      delete one.pending;
+      load(one);
+    });
+  };
+  const turned = (one, busy) => {
+    if (one.busy === busy)
+      return;
+    one.busy = busy;
+    soon(one);
+  };
+  const pill = ctx.AddComposerPill({
+    id: "waits",
+    show: (props) => {
+      if (!props.sessionId)
+        return null;
+      const session = Sessions.Get(props.sessionId);
+      const server = session?.serverId ?? Servers.Current() ?? "local";
+      const key = `${server}\x00${props.sessionId}`;
+      let one = sessions.get(key);
+      if (!one)
+        sessions.set(key, one = { server, sessionID: props.sessionId, directory: session?.directory ?? props.directory, items: [], busy: !!session?.busy, seenAt: 0, askedAt: 0, stale: true, failures: 0 });
+      one.seenAt = System.Now();
+      turned(one, !!session?.busy);
+      if (one.stale) {
+        one.stale = false;
+        soon(one);
+      }
+      const items = one.turn ? one.items.filter((item) => item.kind === "question") : one.items;
+      if (!items.length)
+        return null;
+      const now = System.Now();
+      const feed = deps.feed(one.server, one.directory);
+      const label = pillLabel(items, now);
+      const rows = pillRows(items, now, {
+        open: (item) => deps.open(feed, item),
+        resume: (sessionID, action) => deps.resume(feed, sessionID, action),
+        board: () => deps.board(props.sessionId)
+      });
+      return { ...label, title: label.label, rows };
+    }
+  });
+  Sessions.Changed?.Connect((session) => {
+    const one = sessions.get(`${session.serverId}\x00${session.id}`);
+    if (one)
+      turned(one, session.busy);
+  });
+  const changed = (server) => {
+    for (const one of sessions.values()) {
+      if (one.server !== server)
+        continue;
+      if (onScreen(one))
+        soon(one);
+      else
+        one.stale = true;
+    }
+  };
+  return {
+    changed,
+    reconnected(server) {
+      without.delete(server);
+      changed(server);
+    },
+    tick() {
+      for (const [key, one] of sessions) {
+        if (!onScreen(one)) {
+          if (System.Now() - one.seenAt > FORGET_MS)
+            sessions.delete(key);
+        } else if (one.failures && System.Now() - one.askedAt >= RETRY_MS)
+          load(one);
+      }
+      if (sessions.size)
+        pill.Refresh();
+    }
+  };
+}
+
 // src/gui/projects.ts
 var MISSING_MS = 60000;
 function createProjects(now, onChange) {
@@ -3760,18 +3976,6 @@ function addSettings(ctx, ui, input) {
   });
 }
 
-// src/resume-text.ts
-var shownStops = (agent) => (agent.resume ?? []).filter((row) => row.state !== "stopped" || !agent.busy);
-function until(at, now) {
-  const minutes = Math.ceil((at - now) / 60000);
-  return minutes <= 1 ? "in under a minute" : minutes < 90 ? `in ${minutes} min` : minutes < 2880 ? `in ${Math.round(minutes / 60)} h` : `in ${Math.round(minutes / 1440)} days`;
-}
-function resumeLine(row, now) {
-  const what = row.limit ? "Usage limit" : "Provider error";
-  const line = row.state === "stopped" ? `Stopped on an error. ${row.why ?? ""}`.trim() : row.state === "trying" ? `${what}, trying again now` : row.at === undefined ? `${what}, waiting for the provider` : `${what}, trying again ${until(row.at, now)}`;
-  return row.subagent ? `Subagent "${row.subagent}": ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line;
-}
-
 // src/roadmap.ts
 var taskUrgency = (task2) => TASK_STATUSES.find((s) => s.id === task2.status)?.urgency ?? 1;
 var ROOT_ORDER = ["waiting_human", "working", "verifying", "blocked", "ready", "pending", "in_review", "paused", "completed", "cancelled"];
@@ -3853,50 +4057,6 @@ function outline(everything, toggled, filter) {
   };
   walk("", 0);
   return rows;
-}
-
-// src/work.ts
-function span(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
-}
-var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
-function workLine(work, now) {
-  const [first] = work.waits;
-  if (first?.you)
-    return { text: timed(first.text, first.since, now), alert: true };
-  if (work.stuck)
-    return { text: `Looks stuck: ${work.stuck}`, alert: true };
-  const commands = work.now.filter((r) => r.kind === "command");
-  const helpers = work.now.filter((r) => r.kind === "subagent");
-  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
-  if (first && (work.held || work.now.length === 0))
-    return { text: timed(first.text, first.since, now) };
-  if (commands.length)
-    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
-  if (helpers.length)
-    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
-  if (work.now.length)
-    return { text: timed(work.now[0].text, work.now[0].since, now) };
-  if (work.idle !== undefined)
-    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
-  if (work.done.length)
-    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
-  return;
-}
-function workSections(work, now) {
-  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
-  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
-  if (work.stuck)
-    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
-  if (work.idle !== undefined)
-    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
-  const sections = [
-    { heading: "Now", lines: running },
-    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
-    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
-  ];
-  return sections.filter((section) => section.lines.length);
 }
 
 // src/update-words.ts
@@ -4541,9 +4701,9 @@ var WATCHED = ["questions", "counts"];
 var TICK_MS = 5000;
 var POLL_BUSY_MS = 5000;
 var POLL_QUIET_MS = 14000;
-var RETRY_MS = 15000;
-var FIRST_RETRY_SEC = 1.5;
-var FIRST_RETRIES = 8;
+var RETRY_MS2 = 15000;
+var FIRST_RETRY_SEC2 = 1.5;
+var FIRST_RETRIES2 = 8;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
@@ -4625,10 +4785,10 @@ function setup(ctx, ui) {
       projects.load(feed);
     await feed.refresh(partsFor(feed));
     const tries = early.get(feed) ?? 0;
-    if (feed.loadedAt() > 0 || tries >= FIRST_RETRIES)
+    if (feed.loadedAt() > 0 || tries >= FIRST_RETRIES2)
       return;
     early.set(feed, tries + 1);
-    task.delay(FIRST_RETRY_SEC, () => {
+    task.delay(FIRST_RETRY_SEC2, () => {
       if (feed.loadedAt() === 0)
         load(feed);
     });
@@ -5229,6 +5389,28 @@ function setup(ctx, ui) {
       agent: (project, agent) => openAgent(feed.server, project, agent)
     }
   });
+  const openWaiting = (feed, item) => {
+    if (item.kind === "question")
+      return reveal(feed, { id: item.question, sessionID: item.sessionID });
+    if (item.kind === "command")
+      return output(feed, { id: item.job, description: item.name, sessionID: item.sessionID });
+    if (item.kind === "pr") {
+      if (!item.pr)
+        return openUrl(item.url);
+      return void feed.refresh(["entries", "tasks"]).then(() => openPull(feed, { on: "pr", number: item.pr, url: item.url, title: item.name }));
+    }
+    if (item.sessionID)
+      return openSession(feed, item.sessionID, item.name);
+    savedTab.Set("goals");
+    Layout.OpenPanel(PANEL);
+    changed.Fire();
+  };
+  const pill = createPill(ctx, {
+    feed: feedFor,
+    open: openWaiting,
+    resume: (feed, sessionID, action) => actionsFor(feed).resume(sessionID, action),
+    board: (sessionId) => Layout.OpenPanel(PANEL, { sessionId })
+  });
   answer.KeyPressed.Connect((key) => {
     if (key === "Shift+Enter")
       return answer.Insert(`
@@ -5356,6 +5538,7 @@ function setup(ctx, ui) {
   };
   updates().Connect((event) => {
     const server = event.server ?? event.serverId;
+    pill?.changed(server);
     if (event.directory)
       loadSoon(feedFor(server, event.directory));
     const routed = routedFeed();
@@ -5372,6 +5555,7 @@ function setup(ctx, ui) {
         for (const feed of feeds.values())
           if (feed.server === info.key)
             loadSoon(feed);
+        pill?.reconnected(info.key);
       }
       ready.set(info.key, up);
     }
@@ -5384,6 +5568,8 @@ function setup(ctx, ui) {
         if (feed.server === current)
           loadSoon(feed);
     }
+    if (up && current)
+      pill?.reconnected(current);
   });
   Sessions.RoutedChanged.Connect(follow);
   App.RouteChanged.Connect(follow);
@@ -5392,8 +5578,9 @@ function setup(ctx, ui) {
     focused = now;
   });
   setInterval(() => {
+    pill?.tick();
     const near = nearFeed();
-    if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS)
+    if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS2)
       load(near);
     if (!shown || !isShown(shown.feed))
       return;
