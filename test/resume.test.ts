@@ -68,7 +68,7 @@ function rig(storage = memory(), start = NOW) {
   const questions: { id: string; sessionID: string; question: string; context: string; options: string[] }[] = []
   const closed: string[] = []
   const left: string[] = []
-  const flags = { enabled: true, holding: false, standby: false, may: "go" as "go" | "wait" | "drop", listed: true }
+  const flags = { enabled: true, holding: false, standby: false, may: "go" as "go" | "wait" | "drop" | "spent", listed: true }
   const control = new ResumeControl({ now: () => clock.now, random: () => 0.5 })
   const host: ResumeHost = {
     projectID: "p",
@@ -447,6 +447,21 @@ describe("a failure the board cannot save", () => {
     }
     await expect(r.fail("sub")).rejects.toThrow("disk full")
     expect(r.sent.at(-1)).toEqual({ sessionID: "alma", quiet: true, text: expect.stringContaining("# Subagent Not Continued") })
+  })
+})
+
+describe("an agent that may not be continued any more", () => {
+  test("is dropped with a line saying why, as it fails or while it waits", async () => {
+    const r = await board("alma", "bo")
+    await r.fail("bo")
+    r.flags.may = "spent"
+    expect(await r.fail("alma")).toBe(false)
+    await r.pass(2 * MINUTE)
+    expect(r.woken()).toEqual([])
+    expect(r.records.filter((line) => line.includes("Not continued"))).toEqual(["alma: Not continued: It is past its spending limit.", "bo: Not continued: It is past its spending limit."])
+    r.flags.may = "drop"
+    expect(await r.fail("alma")).toBe(false)
+    expect(r.records.at(-1)).toBe("alma: Not continued: Its goal has moved on.")
   })
 })
 

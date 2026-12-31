@@ -222,6 +222,56 @@ describe("a codebase audit", () => {
     }
   }, 30_000)
 
+  describe("whose action was stopped", () => {
+    const down = { type: "provider.internal", message: "Upstream failed: error code: 1033", status: 530 }
+    const row = async (w: World, sessionID: string) => (await w.rpc("list")).agents.find((agent: { sessionID: string }) => agent.sessionID === sessionID)?.resume
+    /** A turn of the session ends with this, and the board is given time to act on it. */
+    const turn = async (w: World, sessionID: string, type: string, more: object = {}) => {
+      w.sessions.get(sessionID).time = { created: 1, updated: Date.now(), busy: Date.now() - 100, idle: Date.now() }
+      w.announce(type, { sessionID, ...more })
+      await sleep(100)
+    }
+    const resuming = async (run: (w: World) => Promise<void>) => {
+      const w = await world()
+      await w.rpc("saveSettings", { autoResume: true })
+      try {
+        await run(w)
+      } finally {
+        await w.rpc("saveSettings", { autoResume: false })
+      }
+    }
+    const ended = async (w: World, sessionID: string) => {
+      await turn(w, sessionID, "session.execution.succeeded")
+      for (let i = 0; i < 100 && (await w.rpc("actions")).actions.find((action: { sessionID: string }) => action.sessionID === sessionID).state === "working"; i++) await sleep(50)
+      expect((await w.rpc("actions")).actions.find((action: { sessionID: string }) => action.sessionID === sessionID).state).toBe("stopped")
+    }
+
+    test("is continued like any other when the stop was not the spending limit", () =>
+      resuming(async (w) => {
+        w.forge.keepPrivate()
+        await audited(w)
+        const { sessionID: fix } = await w.rpc("startAction", { kind: "fix", finding: "F1" })
+        await ended(w, fix)
+        await turn(w, fix, "session.execution.failed", { error: down })
+        expect(await row(w, fix)).toMatchObject([{ state: "waiting" }])
+        const { sessionID: audit } = await w.rpc("startAction", { kind: "audit", budget: 2 })
+        w.used(audit, 0.5)
+        await ended(w, audit)
+        await turn(w, audit, "session.execution.failed", { error: down })
+        expect(await row(w, audit)).toMatchObject([{ state: "waiting" }])
+      }), 30_000)
+
+    test("is left alone, and the feed says why, when an audit that ended otherwise is past its limit", () =>
+      resuming(async (w) => {
+        const { sessionID } = await w.rpc("startAction", { kind: "audit", budget: 2 })
+        await ended(w, sessionID)
+        w.used(sessionID, 2.5)
+        await turn(w, sessionID, "session.execution.failed", { error: down })
+        expect(await row(w, sessionID)).toBeUndefined()
+        expect((await w.rpc("activity", {})).items.map((item: { text: string }) => item.text)).toContain("Not continued: It is past its spending limit.")
+      }), 30_000)
+  })
+
   test("runs from a schedule, with its instruction and limit", async () => {
     const w = await world()
     const { id } = await w.rpc("saveRule", { name: "Weekly audit", trigger: { type: "hours", hours: 168 }, role: "", task: "Mind the parser.", perDay: 1, anyone: false, audit: true, budget: 4 })

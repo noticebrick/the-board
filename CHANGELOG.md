@@ -10,7 +10,7 @@ First public release.
 - Resume agents after an error, a setting on the Board page that is off until you turn it on. The board continues the
   agents and subagents that a passing provider error stopped: it waits, longer each time, lets one agent per provider try,
   waits out a usage limit that says when it resets, and asks you after 15 tries or 6 hours. It stops after three restarts
-  of OpenCode in a row cut a try off, and leaves alone an agent whose audit or other work was stopped. A waiting agent's
+  of OpenCode in a row cut a try off, and leaves alone an audit that has used up its spending limit. A waiting agent's
   row has **Show error**, **Try now** and **Stop trying**.
 - The rules every agent gets from the board are less than a quarter as long, sorted by subject, and leave to the tools what
   their descriptions say. The longest tool descriptions are shorter too.

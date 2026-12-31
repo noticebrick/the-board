@@ -24,6 +24,9 @@ const STOPPED_KEEP_MS = 7 * 24 * 60 * 60_000
 export const TRY_AGAIN = "Try again now"
 export const LEAVE = "Leave it stopped"
 
+/** Why a session is not to be continued at all, as `may` has it. */
+const NEVER = { drop: "Its goal has moved on.", spent: "It is past its spending limit." }
+
 export type ResumeSession = { time?: SessionTimes; outcome?: string }
 
 /** Who a session is: an agent of the board, or a subagent of one. `root` is the agent's session. */
@@ -46,8 +49,8 @@ export type ResumeHost = {
   model(sessionID: string): Promise<{ provider: string; model: string } | undefined>
   /** Whether OpenCode lists the model. */
   listed(provider: string, model: string): Promise<boolean>
-  /** Whether it may be continued now: its goal, and the limit on agents at work. */
-  may(sessionID: string, root: string): Promise<"go" | "wait" | "drop">
+  /** Whether it may be continued now: its goal, its spending limit, and the limit on agents at work. */
+  may(sessionID: string, root: string): Promise<"go" | "wait" | keyof typeof NEVER>
   /** A message of the board. A quiet one starts no turn. */
   send(sessionID: string, text: string, quiet: boolean): Promise<void>
   record(sessionID: string, agent: string, text: string, tone?: "warning"): Promise<void>
@@ -315,8 +318,10 @@ export class ResumeControl {
       const note = async (why: string) => {
         if (who.parent && (told || resumable(old))) await host.send(who.parent, leftNote(who.subagent!, sessionID, why), true).catch(() => undefined)
       }
-      if ((await host.may(sessionID, who.root)) === "drop") {
-        await note("What it was part of is over.")
+      const may = await host.may(sessionID, who.root)
+      if (may === "drop" || may === "spent") {
+        await host.record(sessionID, who.agent, logged(who, `Not continued: ${NEVER[may]}`), "warning")
+        await note(NEVER[may])
         return false
       }
       // OpenCode's own "model unavailable" names the model, and no request went out for it.
@@ -553,9 +558,10 @@ export class ResumeControl {
       return false
     }
     const may = await host.may(entry.sessionID, entry.root)
-    if (may === "drop") {
+    if (may === "drop" || may === "spent") {
       this.drop(entry.sessionID)
-      await this.tell(entry, "What it was part of is over.", true)
+      await host.record(entry.sessionID, entry.agent, logged(entry, `Not continued: ${NEVER[may]}`), "warning")
+      await this.tell(entry, NEVER[may], true)
     }
     if (may !== "go") return false
     if (entry.key !== entry.provider && !(await host.listed(entry.provider, entry.model))) {

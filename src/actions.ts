@@ -887,9 +887,15 @@ export function createActions({ store, services, directory, waits, record, holdi
       return (await store.read()).actions.filter((item) => item.state === "working")
     },
 
-    /** Whether what the board started the session for was stopped. */
-    async over(sessionID: string) {
-      return (await store.read()).actions.findLast((item) => item.sessionID === sessionID)?.state === "stopped"
+    /**
+     * Whether the session is that of an audit which used up its spending limit and no longer works on it, whatever ended
+     * it. Any other stop leaves the agent the person's to go on with, and the board's to continue.
+     */
+    async spent(sessionID: string) {
+      const action = (await store.read()).actions.findLast((item) => item.sessionID === sessionID)
+      // One that still works is told to hand in at the limit, and `watch` stops it well past that.
+      if (action?.budget === undefined || action.state === "working") return false
+      return !!action.limited || (await spend(sessionID)) >= action.budget
     },
 
     /** The issue an agent was started to implement. */
