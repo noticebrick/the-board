@@ -284,7 +284,8 @@ For each finding:
 
 - **Create issue** opens an issue for it, once, and links it. Pick several to create theirs together. For a security finding
   in a public repository the board asks you first.
-- **Fix** starts a Worker on it, whose pull request closes the finding's issue.
+- **Fix** starts a Worker on it, whose pull request closes the finding's issue. The finding then shows as **Fixed, not
+  checked yet**.
 - **Mark as fixed** closes it on your word, and **Reopen** takes that back.
 - **Dismiss** takes a reason.
 

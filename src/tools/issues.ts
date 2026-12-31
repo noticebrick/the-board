@@ -122,12 +122,12 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
   editor.add({
     name: "board_findings",
     options: { codemode: false },
-    description: "Findings of the codebase audit. With no input it lists the open ones. Report the ones you fixed in `fixed`.",
+    description: "Lists the open findings of the codebase audit. Report those you fixed in `fixed`.",
     input: {
       type: "object",
       properties: {
         fixed: { type: "array", items: { type: "object", properties: { id: line, how: { type: "string", description: "The commit, or a sentence on how." } }, required: ["id", "how"], additionalProperties: false } },
-        confirm: { type: "array", items: line, description: "For a Reviewer or audit agent: ids you checked are fixed." },
+        confirm: { type: "array", items: line, description: "Reviewers and audit agents: ids you checked are fixed." },
       },
       additionalProperties: false,
     },

@@ -120,6 +120,11 @@ describe("a codebase audit", () => {
       await sleep(30)
     }
     expect((await view(w)).fix("F1")).toMatchObject({ state: "done", finding: "F1" })
+    // The pull request is its report: nobody has checked it yet.
+    const [claimed] = (await view(w)).claimed
+    expect(claimed).toMatchObject({ id: "F1", report: { session: sessionID, how: `PR #${w.forge.pulls.at(-1)!.number}` } })
+    expect(findingState(claimed!)).toBe("fixed, not checked yet")
+    await expect(w.call("board_findings", sessionID, { confirm: ["F1"] })).rejects.toThrow("Only a Reviewer or an audit agent")
     await w.rpc("dismissFinding", { id: "F2", reason: "No." })
     await expect(w.rpc("startAction", { kind: "fix", finding: "F2" })).rejects.toThrow("F2 is dismissed")
   }, 30_000)

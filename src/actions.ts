@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { AUDIT_ONLY, auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { digest, fromOutside, type Heard } from "./outside.js"
-import { at, AUDIT, auditOf, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, reopenFinding, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { at, AUDIT, auditOf, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, numberIn, patchLines, PRIORITIES, reopenFinding, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput, headOf } from "./copies.js"
@@ -238,13 +238,21 @@ export function createActions({ store, services, directory, waits, record, holdi
   }
 
   const finish = async (action: Action, state: "done" | "stopped", reason?: string) => {
-    await store.update(action.id, { state, finishedAt: now(), reason })
+    const stored = await store.update(action.id, { state, finishedAt: now(), reason })
+    // The pull request of an audit finding's fix is its report that it is fixed, when it made none itself.
+    if (state === "done" && stored?.finding && stored.pr)
+      await store.change((book) => {
+        const finding = book.findings[AUDIT]?.find((item) => item.id === stored.finding)
+        if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, `PR #${numberIn(stored.pr!)}`)
+      })
     if (state === "stopped") {
       await move(action, "blocked", reason)
       await record({ at: now(), agent: action.agent, kind: "agent", tone: "warning", text: `Did not finish: ${KINDS[action.kind].label} ${about(action)}. ${reason}`.slice(0, 200), session: action.sessionID })
     }
     notify()
   }
+
+  const claim = (finding: Finding, by: string, session: string, how: string) => Object.assign(finding, { state: "fixed" as const, claimed: now(), report: { by, session, how } })
 
   /** Looks at a working action whose agent may be over. `stop` is how its turn ended, when that is known. */
   const settle = async (action: Action, stop?: Stop) => {
@@ -666,7 +674,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         const finding = all.find((item) => item.id === id)
         if (finding?.state !== "open") refused(id, finding)
         else {
-          Object.assign(finding, { state: "fixed" as const, claimed: now(), report: { by: agent, session: sessionID, how } })
+          claim(finding, agent, sessionID, how)
           reported.push(id)
         }
       }
