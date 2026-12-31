@@ -46,14 +46,18 @@ export function forSubagent(text: string, title: string | undefined) {
   return end < 0 ? `${text}\n\n${line}` : `${text.slice(0, end)}\n\n${line}${text.slice(end)}`
 }
 
+/** The line for a command the human queued again from the board. */
+export const ranAgain = (job: { repeats?: string }) => (job.repeats ? [`The human ran ${job.repeats} again from the board.`] : [])
+
 export function formatWake(
-  job: { id: string; description: string; command: string },
+  job: { id: string; description: string; command: string; repeats?: string },
   r: JobResult,
 ) {
   const { tier, stats, advice } = describeResult(r)
   return [
     "# Queued Command Result",
     `Your board_run_queued command "${job.description}" (${job.id}) has finished.`,
+    ...ranAgain(job),
     fence(job.command, "sh"),
     "## Status",
     ...tier.map((line) => `> ${line}`),
