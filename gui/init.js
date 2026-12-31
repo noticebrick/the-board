@@ -3634,6 +3634,7 @@ function addSettings(ctx, ui, input) {
       { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
+      { id: "resume", title: "Resume agents after an error", description: "Continues agents a provider error stopped", keywords: "provider error retry outage usage limit auto continue subagent" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
@@ -3690,6 +3691,7 @@ function addSettings(ctx, ui, input) {
           ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
           options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
           ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
+          options.autoResume === undefined ? null : ui.settingsRow({ key: "row:resume", id: "resume", title: "Resume agents after an error", description: "After a passing provider error or a usage limit, continues the agents and subagents it stopped once the provider answers" }, ui.switch({ key: "resume", label: "Resume agents after an error", checked: options.autoResume, onChange: (event) => void set(feed, { autoResume: !!event.checked }) })),
           ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) })),
           options.madeWith === undefined ? null : ui.settingsRow({ key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" }, ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed, { madeWith: !options.madeWith }) })),
           options.autoUpdate === undefined ? null : ui.settingsRow({ key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" }, ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed, { autoUpdate: !!event.checked }) }))
@@ -3718,6 +3720,18 @@ function addSettings(ctx, ui, input) {
       ]);
     }
   });
+}
+
+// src/resume-text.ts
+var shownStops = (agent) => (agent.resume ?? []).filter((row) => row.state !== "stopped" || !agent.busy);
+function until(at, now) {
+  const minutes = Math.ceil((at - now) / 60000);
+  return minutes <= 1 ? "in under a minute" : minutes < 90 ? `in ${minutes} min` : minutes < 2880 ? `in ${Math.round(minutes / 60)} h` : `in ${Math.round(minutes / 1440)} days`;
+}
+function resumeLine(row, now) {
+  const what = row.limit ? "Usage limit" : "Provider error";
+  const line = row.state === "stopped" ? `Stopped on an error. ${row.why ?? ""}`.trim() : row.state === "trying" ? `${what}, trying again now` : row.at === undefined ? `${what}, waiting for the provider` : `${what}, trying again ${until(row.at, now)}`;
+  return row.subagent ? `Subagent "${row.subagent}": ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line;
 }
 
 // src/roadmap.ts
@@ -4265,13 +4279,27 @@ function drawPanel(ui, view, props, feed, state, act) {
         ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" })
       ]);
     };
+    const stopRow = (row) => {
+      const open = state.toggled.has(`error:${row.sessionID}`);
+      const choose = (key, label, variant, run) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) });
+      return strip({ key: `resume:${row.sessionID}`, direction: "col", gap: 6, pl: 40, pr: 16, py: 8 }, [
+        muted(resumeLine(row, now), { color: "status-warning" }),
+        open ? small(row.error, { color: "text-muted", selectable: true }) : null,
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
+          row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now")),
+          row.state === "stopped" ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
+          choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`))
+        ])
+      ]);
+    };
     return [scope, start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-      listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined), [
+      listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck || shownStops(agent).length ? "warning" : isActive(agent) ? "success" : undefined), [
         title(markedName(agent.name, agent.role), { weight: "medium" }),
         origin(agent),
         small(lastSeen(agent, now)),
         agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
       ], [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]) : null]),
+      ...shownStops(agent).map(stopRow),
       ...agent.tasks.map((item) => {
         const key = `agent:${agent.sessionID}:task:${item.id}`;
         const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
@@ -5150,6 +5178,7 @@ function setup(ctx, ui) {
     output: (job) => output(feed, job),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
+    resume: (sessionID, action) => void act(feed, "resumeAgent", { sessionID, action }, action === "now" ? "Continuing" : "Left stopped", "Could not do that"),
     restart: (action) => void restart(feed, action),
     update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),
