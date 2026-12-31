@@ -48,7 +48,7 @@ export async function world(options: object = {}) {
     set: async (key: string, value: unknown) => void data.set(key, JSON.stringify(value)),
   }
   const sessions = new Map<string, any>()
-  const prompts: { sessionID: string; text: string }[] = []
+  const prompts: { sessionID: string; text: string; quiet?: boolean }[] = []
   /** By session, what OpenCode has recorded as its context. */
   const recorded = new Map<string, any[]>()
   const record = (sessionID: string, message: object) => void recorded.set(sessionID, [...(recorded.get(sessionID) ?? []), message])
@@ -100,9 +100,13 @@ export async function world(options: object = {}) {
         return structuredClone(found)
       },
       remove: async () => {},
-      update: async () => {},
+      update: async ({ sessionID, archived }: { sessionID: string; archived?: boolean }) => {
+        // `keeps`: an OpenCode that ignores the request.
+        if (archived && !sessions.get(sessionID).keeps) sessions.get(sessionID).time.archived = Date.now()
+      },
       prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => void (prompts.push({ sessionID, text }), record(sessionID, { type: "user", text })),
-      synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void (prompts.push({ sessionID, text }), record(sessionID, { type: "synthetic", text })),
+      // `quiet`: it was to start no turn.
+      synthetic: async ({ sessionID, text, resume }: { sessionID: string; text: string; resume?: boolean }) => void (prompts.push({ sessionID, text, ...(resume === false ? { quiet: true } : {}) }), record(sessionID, { type: "synthetic", text })),
       context: async ({ sessionID }: { sessionID: string }) => structuredClone(recorded.get(sessionID) ?? []),
       generate: async () => ({ text: "" }),
       interrupt: async ({ sessionID }: { sessionID: string }) => void interrupted.push(sessionID),

@@ -79,6 +79,17 @@ export const roadmapReminder = (stale: Task[], now: number) =>
         "Update each one with board_task_update now: completed if it is done, ready if it only has to be merged or go live, in_review if its PR is open, waiting_human or blocked if something stops it, paused if it was put aside, pending if you have not started. If its status is still right, call board_task_update once more so the board knows.",
       ].join("\n\n")
 
+/** What the human gives for a task from the panel. */
+export type TaskEdit = { id?: string; title?: string; status?: TaskStatusID; note?: string; parent?: string }
+
+/** An id no task has, made from the title of one the human adds. */
+const freeId = (all: Task[], title: string) => {
+  const slug = title.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 48).replace(/-+$/, "") || "task"
+  let id = slug
+  for (let n = 2; all.some((t) => t.id === id); n++) id = `${slug}-${n}`
+  return id
+}
+
 /** What deleting a task takes with it: its subtasks, and the PRs on the board attached to it or to them. */
 export const deletionScope = <E extends { task: string }>(all: Task[], entries: E[], id: string) => {
   const subtasks: Task[] = []
@@ -137,18 +148,7 @@ export class TaskStore extends JsonStore<Task[]> {
     if (!title) throw new Error("title is required")
     if (!TASK_STATUS_IDS.includes(input.status)) throw new Error(`unknown status ${input.status}`)
 
-    let parent: string | null | undefined
-    if (input.parent !== undefined) {
-      if (input.parent.trim() === "") parent = null
-      else {
-        parent = normalizeTaskId(input.parent)
-        if (parent === id) throw new Error("a task cannot be its own parent")
-        if (!this.tasks.some((t) => t.id === parent))
-          throw new Error(`unknown parent task "${parent}": create it with board_task_update first`)
-        for (let up = this.tasks.find((t) => t.id === parent); up; up = this.tasks.find((t) => t.id === up!.parent))
-          if (up.parent === id) throw new Error(`"${parent}" is a subtask of "${id}", so it cannot become its parent`)
-      }
-    }
+    const parent = input.parent === undefined ? undefined : this.parentFor(id, input.parent, ": create it with board_task_update first")
 
     let task = this.tasks.find((t) => t.id === id)
     const created = !task
@@ -170,6 +170,55 @@ export class TaskStore extends JsonStore<Task[]> {
     task.updatedAt = now
     await this.save()
     return { task, created }
+  }
+
+  /** The parent a task `id` is given: null for none. It must exist and not be the task or one below it. */
+  private parentFor(id: string, raw: string, hint = "") {
+    if (raw.trim() === "") return null
+    const parent = normalizeTaskId(raw)
+    if (parent === id) throw new Error("a task cannot be its own parent")
+    if (!this.tasks.some((t) => t.id === parent)) throw new Error(`unknown parent task "${parent}"${hint}`)
+    for (let up = this.tasks.find((t) => t.id === parent); up; up = this.tasks.find((t) => t.id === up!.parent))
+      if (up.parent === id) throw new Error(`"${parent}" is a subtask of "${id}", so it cannot become its parent`)
+    return parent
+  }
+
+  /**
+   * The human's change: only what is given changes, and the owner stays. Without an id it makes a task nobody owns.
+   * `before` is the task as it was, left out for a new one.
+   */
+  edit(input: TaskEdit) {
+    return this.exclusive(async () => {
+      await this.refresh()
+      const title = input.title?.replace(/\s+/g, " ").trim()
+      if (title === "") throw new Error("title is required")
+      if (input.status !== undefined && !TASK_STATUS_IDS.includes(input.status)) throw new Error(`unknown status ${input.status}`)
+      const key = input.id === undefined ? undefined : normalizeTaskId(input.id)
+      let task = this.tasks.find((t) => t.id === key)
+      if (key !== undefined && !task) throw new Error(`unknown task "${key}"`)
+      if (!task && !title) throw new Error("title is required")
+      const id = task?.id ?? freeId(this.tasks, title!)
+      const parent = input.parent === undefined ? undefined : this.parentFor(id, input.parent)
+      const before = task && { ...task }
+      const now = Date.now()
+      if (!task) {
+        task = { id, title: title!, status: "pending", parent: null, note: "", sessionID: null, archived: false, createdAt: now, updatedAt: now }
+        this.tasks.push(task)
+      }
+      if (title !== undefined) task.title = title
+      const status = input.status ?? (before ? undefined : "pending")
+      if (status !== undefined && status !== before?.status) {
+        move(task, status, now)
+        if (!isClosed(task)) task.archived = false
+      }
+      if (input.note !== undefined) task.note = input.note.trim()
+      if (parent !== undefined) task.parent = parent
+      if (!before || before.title !== task.title || before.status !== task.status || before.note !== task.note || before.parent !== task.parent) {
+        task.updatedAt = now
+        await this.save()
+      }
+      return { task: { ...task }, before }
+    })
   }
 
   /** Gives a task to the agent that works on it now, whoever had it before. */
@@ -264,6 +313,21 @@ export class TaskStore extends JsonStore<Task[]> {
       for (const item of gone) item.archived = true
       await this.save()
       return gone.length
+    })
+  }
+
+  /** The opposite of `archive`: brings back the whole tree that was put away with this task. Returns what came back, its top first. */
+  unarchive(id: string) {
+    return this.exclusive(async () => {
+      await this.refresh()
+      const key = normalizeTaskId(id)
+      let top = this.tasks.find((t) => t.id === key)
+      if (!top) throw new Error(`unknown task "${key}"`)
+      for (let up = this.tasks.find((t) => t.id === top!.parent); up?.archived; up = this.tasks.find((t) => t.id === up!.parent)) top = up
+      const back = [top, ...this.below(top.id)].filter((t) => t.archived)
+      for (const item of back) item.archived = false
+      if (back.length) await this.save()
+      return back
     })
   }
 

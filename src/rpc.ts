@@ -833,12 +833,15 @@ export const TheBoard = Rpc.define({
       input: { type: "object", properties: { id: { type: "string" }, offset: { type: "number" } }, required: ["id"], additionalProperties: false },
       output: {
         type: "object",
-        properties: { text: { type: "string" }, next: { type: "number" }, skipped: { type: "boolean" }, state: { enum: ["queued", "running", "finished"] }, exitCode: { type: ["number", "null"] } },
+        // `command` is left out for a finished command the queue no longer has the line of.
+        properties: { text: { type: "string" }, next: { type: "number" }, skipped: { type: "boolean" }, state: { enum: ["queued", "running", "finished"] }, exitCode: { type: ["number", "null"] }, command: { type: "string" } },
         required: ["text", "next", "skipped", "state", "exitCode"],
         additionalProperties: false,
       },
     },
     cancelJob: { input: idOnly, output: none },
+    // Queues a finished command once more, as it was. The id is the new job's.
+    rerunJob: { input: idOnly, output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } },
     // What each of these sessions waits for, for the pill above its chat. One that is no agent of the board is left out.
     waits: {
       input: { type: "object", properties: { sessionIDs: { type: "array", items: { type: "string" }, maxItems: 20 } }, required: ["sessionIDs"], additionalProperties: false },
@@ -868,6 +871,11 @@ export const TheBoard = Rpc.define({
       input: { type: "object", properties: { sessionID: { type: "string" }, action: { enum: ["now", "stop"] } }, required: ["sessionID", "action"], additionalProperties: false },
       output: none,
     },
+    // Archives the agent's session in OpenCode.
+    archiveAgent: {
+      input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"], additionalProperties: false },
+      output: none,
+    },
     startAgent: {
       input: { type: "object", properties: { task: { type: "string" }, directory: { type: "string" }, role: { type: "string" } }, required: ["task"], additionalProperties: false },
       output: { type: "object", properties: { sessionID: { type: "string" }, name: { type: "string" } }, required: ["sessionID", "name"], additionalProperties: false },
@@ -878,6 +886,12 @@ export const TheBoard = Rpc.define({
       output: none,
     },
     archive: { input: idOnly, output: none },
+    unarchive: { input: idOnly, output: none },
+    // With `id` it changes what is given of that task (`parent` "" makes it top-level). Without, it makes a new one, which needs a title.
+    saveTask: {
+      input: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, status: { enum: [...TASK_STATUS_IDS] }, note: { type: "string" }, parent: { type: "string" } }, additionalProperties: false },
+      output: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    },
     deleteTask: { input: idOnly, output: none },
     // Goals. All but `goals` are a person's: no agent has a tool for them, and the guard keeps the shell from calling them.
     goals: {

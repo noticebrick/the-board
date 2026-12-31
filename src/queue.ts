@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createJail, jailName, killJail, readJail, removeJail, sweepJails } from "./cgroup.js"
-import { fence, formatWake, forSubagent } from "./format.js"
+import { fence, formatWake, forSubagent, ranAgain } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
 import { bootId, canWriteBeside, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, readShared, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
@@ -133,11 +133,16 @@ export type Recent = {
   sessionID?: string
   /** Which command it ran (see commandKey). Kept on the server. */
   command?: string
+  /** What runs it once more (see `rerun`). Kept on the server. */
+  again?: Again
   /** The name of the agent whose session queued it. Filled in when the board is read, never stored. */
   agent?: string | null
 }
 
-export type Wake = ((sessionID: string, text: string, about?: { human: boolean; own?: boolean }) => Promise<void>) & {
+/** What a finished command was queued with, beyond what its row says. */
+export type Again = { command: string; /** Left out when it is the command itself. */ wrapped?: string; cwd: string; subagent?: string; timeoutMs: number; pauseAfterMs?: number }
+
+export type Wake = ((sessionID: string, text: string, about?: { human: boolean; own?: boolean; quiet?: boolean }) => Promise<void>) & {
   /** Since when the human waits for a reply in the session: routine news is left for after that turn. */
   waitingSince?: (sessionID: string) => Promise<number | undefined>
 }
@@ -152,6 +157,8 @@ export type News = {
   human?: boolean
   /** Holds nothing of another's: a review that is sent only such messages still counts. */
   own?: boolean
+  /** It starts no turn: the session reads it in its next one. */
+  quiet?: boolean
 }
 
 export type JobTag = { kind: string; url: string; watch?: string }
@@ -174,6 +181,8 @@ export type RunInput = {
   projectID: string
   timeoutSec?: number
   pauseAfterSec?: number
+  /** The finished command this one runs once more, at the human's word. */
+  repeats?: string
 }
 
 type Persisted = Omit<JobInfo, "budgetMb" | "paused"> & {
@@ -194,6 +203,7 @@ type Persisted = Omit<JobInfo, "budgetMb" | "paused"> & {
   hardMb?: number
   /** Saved, so that a server that restarts while the job is being killed does not run it again. */
   cancelled?: boolean
+  repeats?: string
 }
 
 type Undelivered = News & {
@@ -617,7 +627,7 @@ export class CommandQueue {
       freeMemoryMb: freeMemoryMb(),
       ...systemUsage(),
       ...(this.unsaved || this.failure ? { error: this.unsaved ?? this.failure } : {}),
-      recent: this.recent.filter(mine).map(({ command: _, ...row }): Recent => row),
+      recent: this.recent.filter(mine).map(({ command: _, again: __, ...row }): Recent => row),
       jobs: this.jobs.filter(mine).map(
         (j): JobInfo => ({
           id: j.id,
@@ -654,9 +664,38 @@ export class CommandQueue {
   log(id: string, projectID: string, offset?: number) {
     if (!this.owner) this.refresh()
     const job = this.jobs.find((j) => j.id === id && j.projectID === projectID)
-    if (job) return { ...readLog(job.logFile, offset), state: job.state, exitCode: null }
+    if (job) return { ...readLog(job.logFile, offset), state: job.state, exitCode: null, command: job.command }
     const done = this.recent.find((r) => r.id === id && r.projectID === projectID)
-    return done && { ...readLog(done.logFile, offset), state: "finished" as const, exitCode: done.exitCode }
+    return done && { ...readLog(done.logFile, offset), state: "finished" as const, exitCode: done.exitCode, ...(done.again ? { command: done.again.command } : {}) }
+  }
+
+  /** A finished command of this project that can run once more. Throws why it cannot. */
+  finished(id: string, projectID: string) {
+    if (!this.promote()) throw this.standbyError()
+    if (this.jobs.some((j) => j.id === id && j.projectID === projectID)) throw new Error(`The command "${id}" has not finished yet.`)
+    const done = this.recent.find((r) => r.id === id && r.projectID === projectID)
+    if (!done) throw new Error(`The queue no longer knows the command "${id}".`)
+    const { again, sessionID, description, weight } = done
+    if (!again || !sessionID) throw new Error(`The queue no longer has the command line of "${id}", so it cannot run it again.`)
+    return { again, sessionID, description, weight }
+  }
+
+  /** Queues a finished command once more, as it was, and returns the new job's id. */
+  rerun(id: string, projectID: string) {
+    const { again, sessionID, description, weight } = this.finished(id, projectID)
+    return this.runInBackground({
+      command: again.command,
+      wrapped: again.wrapped ?? again.command,
+      description,
+      weight,
+      cwd: again.cwd,
+      sessionID,
+      subagent: again.subagent,
+      projectID,
+      timeoutSec: again.timeoutMs / 1000,
+      pauseAfterSec: again.pauseAfterMs === undefined ? undefined : again.pauseAfterMs / 1000,
+      repeats: id,
+    })
   }
 
   details(projectID: string, sessionID?: string) {
@@ -735,6 +774,7 @@ export class CommandQueue {
       pidStart: null,
       logFile,
       exitFile: logFile.replace(/\.log$/, ".exit"),
+      repeats: input.repeats,
     }
     this.jobs.push(job)
     this.save()
@@ -1019,6 +1059,14 @@ export class CommandQueue {
         projectID: job.projectID,
         sessionID: job.sessionID,
         command: commandKey(job.projectID, job.command, job.cwd),
+        again: {
+          command: job.command,
+          ...(job.wrapped === job.command ? {} : { wrapped: job.wrapped }),
+          cwd: job.cwd,
+          subagent: job.subagent,
+          timeoutMs: job.timeoutMs,
+          pauseAfterMs: job.pauseAfterMs,
+        },
       },
       ...this.recent,
     ].filter((r, i, all) => all.slice(0, i).filter((o) => o.projectID === r.projectID).length < RECENT_LIMIT)
@@ -1049,7 +1097,7 @@ export class CommandQueue {
     this.jobs = this.jobs.filter((j) => j !== job)
     this.notify(
       job,
-      ["# Queued Command Dropped", `Your queued command "${job.description}" (${job.id}) was dropped: ${reason}.`, fence(job.command, "sh")].join("\n\n"),
+      ["# Queued Command Dropped", `Your queued command "${job.description}" (${job.id}) was dropped: ${reason}.`, ...ranAgain(job), fence(job.command, "sh")].join("\n\n"),
       news,
     )
     this.emit()
@@ -1077,7 +1125,7 @@ export class CommandQueue {
   /** True while something will still wake the session: a command of its own, or a message on its way. */
   willWake(sessionID: string) {
     if (!this.owner) this.refresh()
-    return this.jobs.some((j) => j.sessionID === sessionID) || this.undelivered.some((u) => u.sessionID === sessionID)
+    return this.jobs.some((j) => j.sessionID === sessionID) || this.undelivered.some((u) => u.sessionID === sessionID && !u.quiet)
   }
 
   /**
@@ -1154,7 +1202,8 @@ export class CommandQueue {
     const ids = `(${due.map((i) => i.id).join(", ")})`
     const sent = new Set(due)
     try {
-      await wake(to, due.map((item) => item.text).join("\n\n---\n\n"), { human: due.some((item) => item.human), own: due.every((item) => item.own) })
+      // One message that may start a turn takes the quiet ones along.
+      await wake(to, due.map((item) => item.text).join("\n\n---\n\n"), { human: due.some((item) => item.human), own: due.every((item) => item.own), ...(due.every((item) => item.quiet) ? { quiet: true } : {}) })
       this.note(`sent:${key}`, `sent ${due.length} message(s) to session ${to.slice(4, 12)} ${ids}`)
       // Recorded as delivered first, so the same answer is not queued again in between.
       for (const item of due) await Promise.resolve(item.done?.()).catch(() => {})

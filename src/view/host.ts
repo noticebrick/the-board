@@ -16,7 +16,7 @@ import type { Detail, On } from "../forge/issues.js"
  * tab on OpenTUI's wasm build (host: the web entry). Nothing here may mention OpenCode, Node or the DOM.
  */
 
-export type JobLog = { text: string; next: number; skipped: boolean; state: "queued" | "running" | "finished"; exitCode: number | null }
+export type JobLog = { text: string; next: number; skipped: boolean; state: "queued" | "running" | "finished"; exitCode: number | null; command?: string }
 
 export type HostDetail = Detail & { writer?: boolean; failing?: string[]; conflicts?: boolean }
 
