@@ -17,6 +17,8 @@ export const TICK_MS = 5000
 export const LOST_MS = 2 * 60_000
 /** A session that was continued this often within `GIVE_UP_MS` fails for a reason of its own. */
 export const MOST_RESUMES = PAUSES.length
+/** A session that this many shutdowns in a row cut off, with no answer in between, may be what restarts OpenCode. */
+export const MOST_CUTS = 3
 const STOPPED_KEEP_MS = 7 * 24 * 60 * 60_000
 
 export const TRY_AGAIN = "Try again now"
@@ -72,6 +74,8 @@ type Entry = Who & {
   limit?: number
   /** A try of its own failed: its next one is no sooner than this, though others get answers. */
   after?: number
+  /** How many shutdowns in a row cut off a try of its, since it last got an answer. */
+  cuts?: number
   why?: string
   /** The board gave up, or the human told it to: a next failure is not taken on. */
   final?: true
@@ -322,7 +326,7 @@ export class ResumeControl {
       const listed = verdict.resume === "listed"
       if (listed) verdict = (await host.listed(used.provider, used.model)) ? { resume: "soon" } : { resume: "no", why: "OpenCode no longer lists the model." }
       const key = listed ? `${used.provider}/${used.model}` : used.provider
-      const entry: Entry = { ...who, projectID, directory: host.directory, sessionID, provider: used.provider, model: used.model, key, error, state: "waiting", stopID: stop.id, failedAt: now }
+      const entry: Entry = { ...who, projectID, directory: host.directory, sessionID, provider: used.provider, model: used.model, key, error, state: "waiting", stopID: stop.id, failedAt: now, ...(old?.cuts ? { cuts: old.cuts } : {}) }
       this.state.entries[sessionID] = entry
       const tried = old?.state === "trying"
       if (verdict.resume === "no") {
@@ -415,8 +419,13 @@ export class ResumeControl {
         if (entry?.state !== "trying") return
         const now = this.now()
         Object.assign(entry, { state: "waiting", failedAt: now })
-        // A shutdown took the try with it, so it is not counted.
-        if (reason !== "inactivity") return void this.state.resumes[sessionID]?.pop()
+        if (reason !== "inactivity") {
+          // A shutdown took the try with it, so it is not counted. But its own work may be what shuts OpenCode down.
+          this.state.resumes[sessionID]?.pop()
+          entry.cuts = (entry.cuts ?? 0) + 1
+          entry.after = now + this.pause(entry.cuts - 1)
+          return
+        }
         // A turn that did nothing until it was cut off failed.
         const outage = this.outage(entry.key)
         outage.tries++
@@ -491,6 +500,7 @@ export class ResumeControl {
     delete entry.why
     delete entry.final
     delete entry.after
+    delete entry.cuts
     delete entry.question
     delete this.state.resumes[entry.sessionID]
     this.state.outages[entry.key] = { began: now, since: now, next: now, tries: 0 }
@@ -605,6 +615,10 @@ export class ResumeControl {
           if (!host || !host.enabled() || host.holding() || this.notBefore(entry) > now || !(await this.check(host, entry))) continue
           if (this.resumed(entry.sessionID) >= MOST_RESUMES) {
             await this.stopFor(host, entry, `It failed again after ${MOST_RESUMES} tries.`, { wake: true, final: true })
+            continue
+          }
+          if ((entry.cuts ?? 0) >= MOST_CUTS) {
+            await this.stopFor(host, entry, `OpenCode was shut down ${MOST_CUTS} times in a row while it was being continued.`, { wake: true, final: true })
             continue
           }
           await this.send(host, entry)

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Stop } from "../src/dispatches.ts"
 import { judge, resetTime, type ModelError } from "../src/resume-error.ts"
 import { resumeLine, shownStops } from "../src/resume-text.ts"
-import { GIVE_UP_MS, LEAVE, LOST_MS, MOST_RESUMES, PAUSES, ResumeControl, TRY_AGAIN, type ResumeHost, type ResumeSession, type Who } from "../src/resume.ts"
+import { GIVE_UP_MS, LEAVE, LOST_MS, MOST_CUTS, MOST_RESUMES, PAUSES, ResumeControl, TRY_AGAIN, type ResumeHost, type ResumeSession, type Who } from "../src/resume.ts"
 
 const NOW = Date.parse("2026-12-31T12:00:00Z")
 const HOUR = 60 * 60_000
@@ -354,14 +354,56 @@ describe("a try that is cut off", () => {
     expect(r.questions.length).toBe(1)
   })
 
-  test("by a shutdown costs nothing", async () => {
+  test("by one shutdown costs no try, and waits a pause", async () => {
     const r = await board("alma")
     await r.fail("alma")
-    for (let i = 0; i < MOST_RESUMES + 5; i++) {
+    await r.pass(16 * MINUTE)
+    await cut(r, "shutdown")
+    await r.pass(1000)
+    expect(r.woken().length).toBe(1)
+    for (let i = 0; i < 2 * MOST_RESUMES; i++) {
+      await r.pass(16 * MINUTE)
+      await cut(r, "inactivity")
+    }
+    expect(r.woken().length).toBe(MOST_RESUMES + 1)
+  })
+
+  test("by shutdowns in a row is not continued into another", async () => {
+    const r = await board("alma")
+    await r.fail("alma")
+    for (let i = 0; i < 2 * MOST_CUTS; i++) {
       await r.pass(16 * MINUTE)
       await cut(r, "shutdown")
     }
-    expect(r.woken().length).toBe(MOST_RESUMES + 5)
+    expect(r.woken().length).toBe(MOST_CUTS)
+    expect(r.control.view("p").alma![0]).toMatchObject({ state: "stopped", why: expect.stringContaining("shut down") })
+    await r.control.act("p", "alma", "now")
+    await cut(r, "shutdown")
+    await r.pass(16 * MINUTE)
+    expect(r.woken().length).toBe(MOST_CUTS + 2)
+  })
+
+  test("by shutdowns counts them across provider errors, and anew after an answer", async () => {
+    const r = await board("alma")
+    const shutDown = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        await r.pass(16 * MINUTE)
+        await cut(r, "shutdown")
+        await r.pass(16 * MINUTE)
+        await r.control.started("alma")
+        await r.fail("alma")
+      }
+    }
+    await r.fail("alma")
+    await shutDown(MOST_CUTS - 1)
+    await r.pass(16 * MINUTE)
+    await r.answer("alma")
+    await r.fail("alma")
+    await shutDown(MOST_CUTS)
+    const woken = r.woken().length
+    await r.pass(16 * MINUTE)
+    expect(r.woken().length).toBe(woken)
+    expect(r.control.view("p").alma![0]).toMatchObject({ state: "stopped", why: expect.stringContaining("shut down") })
   })
 
   test("no try is sent by itself past the most, however the earlier ones ended", async () => {
