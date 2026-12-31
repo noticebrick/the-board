@@ -71,6 +71,7 @@ First public release.
   of a pull request shows its work, findings and wait.
 - In a project without git, an audit reads the folder itself, in a session that only reads and runs no commands, and a fix
   of a finding is refused: there is no copy to fix in.
+- A change that the board's storage is slow to answer says that it may have been saved, so look before trying again.
 - Long threads are read to their end, so the board finds what it posted and another board's review. Lists hold up to 1000
   open issues and 1000 open pull requests and say when there are more.
 - The web board loads a project whose path holds Chinese, Japanese or other characters outside Latin-1.

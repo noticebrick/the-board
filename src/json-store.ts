@@ -19,7 +19,7 @@ export class JsonStore<T> {
 
   /** What was last handed to storage for this key, and how many writes of it have not come back. */
   private get written() {
-    return globalState(`writes:${this.key}`, () => ({ out: 0, latest: undefined as unknown }))
+    return globalState(`writes:${this.key}`, () => ({ out: 0, latest: undefined as unknown, count: 0 }))
   }
 
   protected async readRaw() {
@@ -33,11 +33,19 @@ export class JsonStore<T> {
     const written = this.written
     written.latest = value
     written.out++
+    // Counted, because a store may hand over the same object again, changed.
+    const mine = (written.count = (written.count ?? 0) + 1)
     const write = this.storage.set(this.key, value).finally(() => written.out--)
     return within(write, "Writing the board's storage").catch((error) => {
-      // A write cannot be taken back: one that lands late may be on top of a newer one, which is then written again.
-      void write.then(() => (written.latest === value ? undefined : this.persist(written.latest as T))).catch(() => undefined)
-      throw error
+      // A write cannot be taken back: one that lands late may be on top of a newer one, which is then written again, in
+      // turn with the other changes. Until then readers get the newer one from memory.
+      written.out++
+      void write
+        .then(() => (written.count === mine ? undefined : this.exclusive(() => this.persist(written.latest as T))))
+        .catch(() => undefined)
+        .finally(() => written.out--)
+      if (!/did not answer/.test(error?.message)) throw error
+      throw new Error(`${error.message} The change may have been saved all the same: check before you try again.`)
     })
   }
 }
