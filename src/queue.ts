@@ -825,12 +825,15 @@ export class CommandQueue {
         process.kill(-pid, "SIGTERM")
       } catch {}
     }
-    const jail = job.jail
-    setTimeout(() => this.reap(pid, jail), KILL_GRACE_MS).unref()
+    const { pidStart, jail } = job
+    setTimeout(() => this.reap(pid, pidStart, jail), KILL_GRACE_MS).unref()
   }
 
-  private reap(pid: number, jail?: string) {
+  private reap(pid: number, start: string | null, jail?: string) {
     if (jail) killJail(jail)
+    // The id is free again once the whole group has ended: a process that has it and started at another time is not the job.
+    const holder = readProc(pid)
+    if (holder && start && holder.start !== start) return
     try {
       process.kill(-pid, "SIGKILL")
     } catch {}

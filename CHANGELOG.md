@@ -106,6 +106,7 @@ First public release.
   30 seconds. The error is now logged, the answer is tried again, and it arrives once.
 - Fixed: starting an agent waited without end where `git fetch` asked for a password or the host stopped answering. Git
   now asks for nothing and gives a host 120 seconds, then the start fails with the reason.
+- Fixed: stopping a command could, in a rare case, kill another process group that had taken over its id.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.
