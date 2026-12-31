@@ -591,7 +591,7 @@ describe("asked for on the host", () => {
 describe("what was asked for and waited", () => {
   test("starts only for the commit and the text that were there when it was asked", async () => {
     const w = await world()
-    const sha = w.request(7)
+    const sha = w.request(7, { author: "bot" })
     const updated = "2026-12-30T10:00:00Z"
     Object.assign(w.forge.pulls[0]!, { updated_at: updated })
     await w.rpc("saveRule", {
@@ -616,7 +616,10 @@ describe("what was asked for and waited", () => {
       ["edited", "failed", "#7 changed after me asked. Ask again."],
       ["same", "started", undefined],
     ])
+    const [made] = (await w.rpc("actions")).actions
     expect((await w.rpc("actions")).actions).toHaveLength(1)
+    // Nobody pressed for it, so also the board's own pull request is not checked out.
+    expect(w.sessions.get(made.sessionID).permissions).toContainEqual({ action: "shell", resource: "*", effect: "deny" })
   }, 20_000)
 })
 
