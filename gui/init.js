@@ -320,78 +320,127 @@ var outcome = (findings, verdict) => {
 };
 var SEP = String.raw`(?:\\|/|%5c|%2f)`;
 
-// src/patch.ts
-function wholePatch(file, patch) {
-  const body = patch.endsWith(`
-`) ? patch : `${patch}
-`;
-  if (/^(diff --git|--- )/.test(body))
-    return body;
-  const before = file.oldPath ?? file.path;
-  return `diff --git a/${before} b/${file.path}
---- ${file.status === "added" ? "/dev/null" : `a/${before}`}
-+++ ${file.status === "removed" ? "/dev/null" : `b/${file.path}`}
-${body}`;
-}
-function codeLines(patch) {
-  const lines = [];
-  let before = 0;
-  let after = 0;
-  let left = 0;
-  let right = 0;
-  for (const line of patch.split(`
-`)) {
-    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (hunk) {
-      before = Number(hunk[1]);
-      left = Number(hunk[2] ?? 1);
-      after = Number(hunk[3]);
-      right = Number(hunk[4] ?? 1);
-      continue;
-    }
-    if (left <= 0 && right <= 0)
-      continue;
-    const sign = line[0];
-    if (sign === "\\")
-      continue;
-    const text = line.slice(1);
-    if (sign === "-")
-      lines.push({ old: before++, text }), left--;
-    else if (sign === "+")
-      lines.push({ new: after++, text }), right--;
-    else
-      lines.push({ old: before++, new: after++, text }), left--, right--;
+// src/roadmap.ts
+var taskUrgency = (task2) => TASK_STATUSES.find((s) => s.id === task2.status)?.urgency ?? 1;
+var ROOT_ORDER = ["waiting_human", "working", "verifying", "blocked", "ready", "pending", "in_review", "paused", "completed", "cancelled"];
+var rootRank = (task2) => ROOT_ORDER.indexOf(task2.status);
+var buildRoadmap = (everything) => [
+  ...buildSection(everything.filter((t) => !t.archived), false),
+  ...buildSection(everything.filter((t) => t.archived), true)
+];
+var buildSection = (all, archived) => {
+  const known = new Set(all.map((t) => t.id));
+  const order = (a, b) => taskUrgency(a) - taskUrgency(b) || a.createdAt - b.createdAt;
+  const rootOrder = (a, b) => rootRank(a) - rootRank(b) || a.createdAt - b.createdAt;
+  const rows = [];
+  const walk = (parent, trail) => {
+    const kids = all.filter((t) => parent === null ? !t.parent || !known.has(t.parent) : t.parent === parent).toSorted(parent === null ? rootOrder : order);
+    kids.forEach((task2, index) => {
+      const last = index === kids.length - 1;
+      const prefix = trail.length === 0 ? "" : trail.slice(1).map((more) => more ? "│  " : "   ").join("") + (last ? "└─ " : "├─ ");
+      rows.push({ task: task2, depth: trail.length, prefix, archived });
+      walk(task2.id, [...trail, !last]);
+    });
+  };
+  walk(null, []);
+  return rows;
+};
+var ROADMAP_PARTS = [
+  { tone: "success", label: "Completed" },
+  { tone: "accent", label: "In progress" },
+  { tone: "warning", label: "Waiting" },
+  { tone: "danger", label: "Blocked" },
+  { tone: "muted", label: "Not started" }
+];
+var counted = (task2) => !task2.archived && task2.status !== "cancelled";
+var roadmapParts = (all) => ROADMAP_PARTS.map((part) => ({ ...part, count: all.filter((task2) => counted(task2) && taskTone(task2.status) === part.tone).length })).filter((part) => part.count > 0);
+function outline(everything, toggled, filter) {
+  const sorted = buildRoadmap(everything.filter((task2) => !task2.archived));
+  if (filter) {
+    const title = new Map(everything.map((task2) => [task2.id, task2.title]));
+    return sorted.filter(({ task: task2 }) => counted(task2) && taskTone(task2.status) === filter).map(({ task: task2 }) => ({ kind: "task", key: task2.id, task: task2, depth: 0, under: task2.parent ? title.get(task2.parent) : undefined }));
   }
-  return lines;
+  const known = new Set(sorted.map(({ task: task2 }) => task2.id));
+  const below = new Map;
+  for (const { task: task2 } of sorted) {
+    const parent = task2.parent && known.has(task2.parent) ? task2.parent : "";
+    below.set(parent, [...below.get(parent) ?? [], task2]);
+  }
+  const progressOf = (id) => (below.get(id) ?? []).reduce((sum, task2) => {
+    const deeper = progressOf(task2.id);
+    return { done: sum.done + deeper.done + (task2.status === "completed" ? 1 : 0), total: sum.total + deeper.total + (counted(task2) ? 1 : 0) };
+  }, { done: 0, total: 0 });
+  const settled = (task2) => isClosed(task2) && (below.get(task2.id) ?? []).every(settled);
+  const rows = [];
+  const add = (task2, depth) => {
+    const parent = below.has(task2.id);
+    const folded = parent && toggled.has(task2.id);
+    rows.push({ kind: "task", key: task2.id, task: task2, depth, ...parent ? { progress: progressOf(task2.id), folded } : {} });
+    if (!parent || folded)
+      return;
+    if (settled(task2))
+      for (const child of below.get(task2.id))
+        add(child, depth + 1);
+    else
+      walk(task2.id, depth + 1);
+  };
+  const walk = (parent, depth) => {
+    const all = below.get(parent) ?? [];
+    const closed = all.filter(settled);
+    for (const task2 of all)
+      if (!settled(task2))
+        add(task2, depth);
+    if (closed.length === 0)
+      return;
+    const key = `closed:${parent}`;
+    const folded = !toggled.has(key);
+    rows.push({ kind: "closed", key, depth, count: closed.length, completed: closed.every((task2) => task2.status === "completed"), folded });
+    if (!folded)
+      for (const task2 of closed)
+        add(task2, depth);
+  };
+  walk("", 0);
+  return rows;
 }
 
-// src/comments.ts
-var MAX_COMMENTS = 50;
-var MAX_COMMENT_CHARS = 4000;
-var MAX_QUOTE_CHARS = 2000;
-function parseLines(typed) {
-  if (!typed.trim())
-    return {};
-  const found = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(typed);
-  const line = Number(found?.[1]);
-  const endLine = Number(found?.[2] ?? line);
-  if (!found || line < 1 || endLine < line)
-    return;
-  return { line, ...endLine > line ? { endLine } : {} };
+// src/resume-text.ts
+var shownStops = (agent) => (agent.resume ?? []).filter((row) => row.state !== "stopped" || !agent.busy);
+function until(at, now) {
+  const minutes = Math.ceil((at - now) / 60000);
+  return minutes <= 1 ? "in under a minute" : minutes < 90 ? `in ${minutes} min` : minutes < 2880 ? `in ${Math.round(minutes / 60)} h` : `in ${Math.round(minutes / 1440)} days`;
 }
-function quoteLines(patch, side, line, endLine = line) {
-  const found = codeLines(patch).filter((item) => item[side] !== undefined && item[side] >= line && item[side] <= endLine);
-  if (found[0]?.[side] !== line || found.at(-1)?.[side] !== endLine)
-    return;
-  const quote = found.map((item) => item.text).join(`
-`);
-  return quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote;
+function resumeLine(row, now) {
+  const what = row.limit ? "Usage limit" : "Provider error";
+  const line = row.state === "stopped" ? `Stopped on an error. ${row.why ?? ""}`.trim() : row.state === "trying" ? `${what}, trying again now` : row.at === undefined ? `${what}, waiting for the provider` : `${what}, trying again ${until(row.at, now)}`;
+  return row.subagent ? `Subagent "${row.subagent}": ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line;
 }
-function commentPlace({ line, endLine, side }) {
-  if (!line)
-    return "";
-  const lines = endLine && endLine !== line ? `lines ${line}-${endLine}` : `line ${line}`;
-  return side === "old" ? `${lines} before the change` : lines;
+
+// src/gui/format.ts
+function age(at, now) {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return s < 60 ? "now" : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var ago = (at, now) => {
+  const text = age(at, now);
+  return text === "now" ? "just now" : `${text} ago`;
+};
+var count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+var dots = (...parts) => parts.filter(Boolean).join(" · ");
+var stateTone = (urgency) => urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : undefined;
+var taskTone2 = (status) => {
+  const tone = taskTone(status);
+  return tone === "muted" ? undefined : tone;
+};
+function outcome2(row) {
+  if (row.overBudget)
+    return { ok: false, text: "Over memory budget" };
+  if (row.timedOut)
+    return { ok: false, text: "Timed out" };
+  if (row.cancelled)
+    return { ok: false, text: "Cancelled" };
+  if (row.exitCode === 0)
+    return { ok: true, text: "Done" };
+  return { ok: false, text: row.exitCode === null ? "Failed" : `Failed (exit ${row.exitCode})` };
 }
 
 // src/gui/files.ts
@@ -434,646 +483,6 @@ function fileParts(ui) {
   ]);
   const diffBox = (path, document) => ui.col({ key: `diff:${path}`, w: "full", grow: 1, minH: 0, shrink: true, radius: 8, border: "border-weak", clip: true }, [ui.diffView({ w: "full", h: "full", diff: document, mode: "unified", file: path })]);
   return { muted, heading, counts, note, card, fileList, fileBar, diffBox };
-}
-
-// src/gui/format.ts
-function age(at, now) {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  return s < 60 ? "now" : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
-}
-var ago = (at, now) => {
-  const text = age(at, now);
-  return text === "now" ? "just now" : `${text} ago`;
-};
-var count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-var dots = (...parts) => parts.filter(Boolean).join(" · ");
-var stateTone = (urgency) => urgency < 0.2 ? "warning" : urgency < 0.45 ? "danger" : urgency < 0.7 ? "accent" : undefined;
-var taskTone2 = (status) => {
-  const tone = taskTone(status);
-  return tone === "muted" ? undefined : tone;
-};
-function outcome2(row) {
-  if (row.overBudget)
-    return { ok: false, text: "Over memory budget" };
-  if (row.timedOut)
-    return { ok: false, text: "Timed out" };
-  if (row.cancelled)
-    return { ok: false, text: "Cancelled" };
-  if (row.exitCode === 0)
-    return { ok: true, text: "Done" };
-  return { ok: false, text: row.exitCode === null ? "Failed" : `Failed (exit ${row.exitCode})` };
-}
-
-// src/gui/changes.ts
-var CHANGES = "changes";
-var READ_SEC = 60;
-var reason = (error) => error instanceof Error ? error.message : String(error);
-function createChanges(ctx, ui, act) {
-  const Dialog = ctx.GetService("Dialog");
-  const Diff = ctx.GetService("Diff");
-  const Toast = ctx.GetService("Toast");
-  const changed = ctx.CreateSignal();
-  const lines = ctx.CreateEditor();
-  const words = ctx.CreateEditor();
-  const { muted, heading, counts, note, card, fileList, fileBar, diffBox } = fileParts(ui);
-  let shown;
-  const drafts = new Map;
-  const typed = new Map;
-  const commentsOf = (mine) => drafts.get(mine.key) ?? [];
-  const typedKey = (mine, path) => `${mine.key}\x00${path}`;
-  const putAway = () => {
-    if (shown?.file)
-      typed.set(typedKey(shown, shown.file.path), { lines: lines.Text(), words: words.Text(), side: shown.side });
-  };
-  const read = async (mine) => {
-    mine.changes = undefined;
-    mine.problem = undefined;
-    changed.Fire();
-    try {
-      mine.changes = await mine.feed.run("agentChanges", { sessionID: mine.agent.sessionID }, READ_SEC);
-    } catch (error) {
-      mine.problem = reason(error);
-    }
-    if (shown === mine)
-      changed.Fire();
-  };
-  const readFile = async (mine, file) => {
-    mine.diff = undefined;
-    mine.at = 0;
-    changed.Fire();
-    let diff;
-    try {
-      const answer = await mine.feed.run("agentDiff", { sessionID: mine.agent.sessionID, path: file.path }, READ_SEC);
-      diff = { answer, documents: answer.patches.map((patch) => Diff.FromPatch(patch)) };
-    } catch (error) {
-      diff = { failed: reason(error) };
-    }
-    if (shown !== mine || mine.file !== file)
-      return;
-    mine.diff = diff;
-    mine.at = "answer" in diff ? Math.max(0, diff.documents.length - 1) : 0;
-    changed.Fire();
-  };
-  const openFile = (mine, file) => {
-    mine.file = file;
-    const kept = typed.get(typedKey(mine, file.path));
-    lines.SetText(kept?.lines ?? "");
-    words.SetText(kept?.words ?? "");
-    mine.side = kept?.side ?? "new";
-    readFile(mine, file);
-  };
-  const toList = (mine) => {
-    putAway();
-    mine.file = undefined;
-    changed.Fire();
-  };
-  const patchShown = (mine) => mine.diff && "answer" in mine.diff ? mine.diff.answer.patches[mine.at] : undefined;
-  const pending = (mine) => {
-    const place = parseLines(lines.Text());
-    if (!place)
-      return { problem: "Type a line or a range, such as 12-18." };
-    let quote;
-    if (place.line) {
-      const patch = patchShown(mine);
-      quote = patch === undefined ? undefined : quoteLines(patch, mine.side, place.line, place.endLine);
-      if (quote === undefined)
-        return { problem: "Those lines are not in this diff." };
-    }
-    const text = words.Text().trim();
-    if (!text)
-      return { quote };
-    if (text.length > MAX_COMMENT_CHARS)
-      return { quote, problem: `A comment holds ${MAX_COMMENT_CHARS} characters.` };
-    if (commentsOf(mine).length >= MAX_COMMENTS)
-      return { quote, problem: `Send these first: a message holds ${MAX_COMMENTS} comments.` };
-    const side = place.line && mine.side === "old" ? { side: mine.side } : {};
-    return { quote, comment: { file: mine.file.path, ...place, ...side, ...quote ? { quote } : {}, text } };
-  };
-  const add = (mine) => {
-    const { comment } = mine.file ? pending(mine) : {};
-    if (!comment)
-      return;
-    drafts.set(mine.key, [...commentsOf(mine), comment]);
-    typed.delete(typedKey(mine, comment.file));
-    lines.SetText("");
-    words.SetText("");
-    changed.Fire();
-  };
-  const remove = (mine, comment) => {
-    drafts.set(mine.key, commentsOf(mine).filter((item) => item !== comment));
-    changed.Fire();
-  };
-  const close = () => {
-    putAway();
-    shown = undefined;
-    Dialog.Close();
-    act.closed();
-  };
-  const send = async (mine) => {
-    const comments = commentsOf(mine);
-    if (!comments.length || mine.sending)
-      return;
-    mine.sending = true;
-    mine.problem = undefined;
-    changed.Fire();
-    try {
-      await mine.feed.run("commentAgent", { sessionID: mine.agent.sessionID, comments });
-      drafts.set(mine.key, commentsOf(mine).filter((item) => !comments.includes(item)));
-      Toast.Success(`Sent ${count(comments.length, "comment")} to ${mine.agent.name}`);
-      if (shown === mine)
-        close();
-      act.sent(mine.feed);
-    } catch (error) {
-      mine.problem = `Could not send: ${reason(error)}`;
-      if (shown !== mine)
-        Toast.Error("Could not send the comments", reason(error));
-    } finally {
-      mine.sending = false;
-      changed.Fire();
-    }
-  };
-  ctx.AddDialog({
-    id: CHANGES,
-    size: "x-large",
-    onDismiss: () => {
-      putAway();
-      shown = undefined;
-      act.closed();
-    },
-    render: (view) => {
-      changed.Version();
-      lines.Version();
-      words.Version();
-      if (!shown)
-        return null;
-      const mine = shown;
-      const { changes, file, diff } = mine;
-      const on = (run) => view.Handler(run);
-      const comments = commentsOf(mine);
-      const draftList = (items, named) => card("drafts", items.map((comment, index) => {
-        const place = [named ? comment.file : "", commentPlace(comment) || "whole file"].filter(Boolean).join(", ");
-        return ui.row({ key: `draft:${index}`, w: "full", gap: 8, px: 12, py: 7, align: "start" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-            muted(place),
-            ui.text(comment.text, { size: 13, lineHeight: 18, color: "text-base", wrap: true, maxLines: 4 })
-          ]),
-          ui.iconButton({ key: `draft-remove:${index}`, icon: "trash", variant: "ghost-muted", label: "Remove comment", help: "Remove comment", disabled: mine.sending, onPress: on(() => remove(mine, comment)) })
-        ]);
-      }));
-      const list = (loaded) => ui.col({ key: "list", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
-        loaded.note ? muted(loaded.note) : null,
-        loaded.files.length ? heading(count(loaded.files.length + loaded.omitted, "changed file"), counts(loaded.files.reduce((sum, item) => ({ additions: sum.additions + item.additions, deletions: sum.deletions + item.deletions }), { additions: 0, deletions: 0 }))) : heading("No changes"),
-        loaded.files.length ? fileList(loaded.files, (item) => on(() => openFile(mine, item)), (item) => {
-          const own = comments.filter((comment) => comment.file === item.path).length;
-          return own ? muted(count(own, "comment"), { wrap: false, color: "text-strong" }) : null;
-        }) : null,
-        loaded.omitted ? muted(`${count(loaded.omitted, "more file")} not listed`) : null,
-        comments.length ? heading("Comments") : null,
-        comments.length ? draftList(comments, true) : null
-      ]);
-      const fileView = (open) => {
-        const documents = diff && "answer" in diff ? diff.documents : [];
-        const document = documents[mine.at];
-        const { quote, comment, problem } = pending(mine);
-        const own = comments.filter((item) => item.file === open.path);
-        const step = (by) => on(() => {
-          mine.at += by;
-          changed.Fire();
-        });
-        return ui.col({ key: "file", w: "full", grow: 1, minH: 0, shrink: true, gap: 8 }, [
-          fileBar(open, on(() => toList(mine))),
-          diff && "answer" in diff && diff.answer.cut ? note(diff.answer.note, "warning") : null,
-          documents.length > 1 ? ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.iconButton({ key: "change-earlier", icon: "chevron-left", variant: "ghost", label: "Earlier change", help: "Earlier change", disabled: mine.at === 0, onPress: step(-1) }),
-            muted(`Change ${mine.at + 1} of ${documents.length}`, { wrap: false }),
-            ui.iconButton({ key: "change-later", icon: "chevron-right", variant: "ghost", label: "Later change", help: "Later change", disabled: mine.at === documents.length - 1, onPress: step(1) })
-          ]) : null,
-          !diff ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : "failed" in diff ? note(diff.failed, "danger") : document ? diffBox(open.path, document) : muted(diff.answer.note || "No text changes"),
-          own.length ? ui.col({ w: "full", maxH: 120, shrink: true, scrollY: true }, [draftList(own, false)]) : null,
-          ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.field({ key: "comment-lines", grow: 1, shrink: true, minW: 0, editor: lines, placeholder: "Line, such as 12 or 12-18", label: "Line or range" }),
-            ui.select({
-              key: "comment-side",
-              label: "Line numbers",
-              maxW: 140,
-              value: mine.side,
-              options: [{ value: "new", label: "New lines" }, { value: "old", label: "Old lines" }],
-              onChange: view.Handler((event) => {
-                mine.side = event.value === "old" ? "old" : "new";
-                changed.Fire();
-              })
-            })
-          ]),
-          quote !== undefined ? ui.text(quote || "(empty line)", { w: "full", mono: true, size: 12, lineHeight: 18, color: "text-base", wrap: true, maxLines: 3 }) : null,
-          ui.field({ key: "comment-text", w: "full", minH: 60, maxH: 140, editor: words, multiline: true, placeholder: "What should change?", label: "Comment", onSubmit: on(() => add(mine)) }),
-          ui.row({ w: "full", gap: 8, align: "center" }, [
-            muted(problem ?? (lines.Text().trim() ? "" : "Without a line the comment is on the whole file."), { grow: 1, shrink: true, minW: 0 }),
-            ui.button({ key: "comment-add", text: "Add comment", variant: "neutral", disabled: !comment, onPress: on(() => add(mine)) })
-          ])
-        ]);
-      };
-      const about = changes && changes.source === "copy" ? dots(changes.branch, changes.base ? `since ${changes.base.slice(0, 7)}` : "") : "";
-      return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.row({ w: "full", gap: 8, align: "start" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
-            ui.text(`Changes by ${mine.agent.name}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true, maxLines: 2 }),
-            about ? muted(about) : null
-          ]),
-          ui.iconButton({
-            key: "changes-reload",
-            icon: "refresh",
-            variant: "ghost-muted",
-            label: "Reload",
-            help: "Reload",
-            disabled: mine.sending,
-            onPress: on(() => {
-              read(mine);
-              if (mine.file)
-                readFile(mine, mine.file);
-            })
-          })
-        ]),
-        mine.problem ? note(mine.problem, "danger") : null,
-        changes ? file ? fileView(file) : list(changes) : ui.col({ w: "full", grow: 1, center: true }, [mine.problem ? null : ui.loader({ size: 16 })]),
-        ui.row({ w: "full", gap: 8, justify: "end" }, [
-          ui.button({ key: "changes-close", text: "Close", variant: "ghost", onPress: on(close) }),
-          ui.button({
-            key: "changes-send",
-            text: comments.length ? `Send ${count(comments.length, "comment")}` : "Send comments",
-            variant: "primary",
-            disabled: !comments.length,
-            loading: mine.sending,
-            onPress: on(() => void send(mine))
-          })
-        ])
-      ]);
-    }
-  });
-  return (feed, agent) => {
-    shown = { feed, agent, key: `${feed.server}\x00${agent.sessionID}`, at: 0, side: "new", sending: false };
-    Dialog.Open(CHANGES);
-    read(shown);
-  };
-}
-
-// src/gui/compose.ts
-var COMPOSE = "compose";
-function createCompose(ctx, ui, closed) {
-  const Dialog = ctx.GetService("Dialog");
-  const text = ctx.CreateEditor();
-  const changed = ctx.CreateSignal();
-  let open;
-  const finish = (value) => {
-    const current = open;
-    open = undefined;
-    if (!current)
-      return;
-    current.resolve(value?.trim() || undefined);
-    closed();
-  };
-  const send = () => {
-    if (!text.Text().trim())
-      return;
-    finish(text.Text());
-    Dialog.Close();
-  };
-  ctx.AddDialog({
-    id: COMPOSE,
-    onDismiss: () => finish(undefined),
-    render: (view) => {
-      if (!open)
-        return null;
-      changed.Version();
-      const { draft } = open;
-      const { choice } = draft;
-      const chosen = choice?.options.find((option) => option.value === choice.value);
-      const hint = chosen?.hint ?? draft.hint;
-      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.col({ w: "full", gap: 4 }, [
-          ui.text(draft.title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
-          hint ? ui.text(hint, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }) : null
-        ]),
-        ui.field({ key: "compose-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: draft.placeholder, label: draft.label, onSubmit: view.Handler(send) }),
-        choice ? ui.row({ w: "full", gap: 12, align: "center" }, [
-          ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-            ui.text(choice.label, { size: 13, lineHeight: 16, color: "text-strong" }),
-            chosen?.note ? ui.text(chosen.note, { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null
-          ]),
-          ui.select({
-            key: "compose-choice",
-            label: choice.label,
-            maxW: 180,
-            value: choice.value,
-            options: choice.options.map(({ value, label }) => ({ value, label })),
-            onChange: view.Handler((event) => {
-              choice.value = String(event.value);
-              changed.Fire();
-            })
-          })
-        ]) : null,
-        ui.row({ w: "full", gap: 8, justify: "end" }, [
-          ui.button({
-            key: "compose-cancel",
-            text: "Cancel",
-            variant: "ghost",
-            onPress: view.Handler(() => {
-              finish(undefined);
-              Dialog.Close();
-            })
-          }),
-          ui.button({ key: "compose-send", text: draft.confirm, variant: "primary", disabled: !text.Text().trim(), onPress: view.Handler(send) })
-        ])
-      ]);
-    }
-  });
-  return (draft) => new Promise((resolve) => {
-    finish(undefined);
-    text.SetText(draft.initial ?? "");
-    open = { draft, resolve };
-    Dialog.Open(COMPOSE);
-  });
-}
-
-// src/board.ts
-var emptySnapshot = {
-  states: [],
-  entries: [],
-  tasks: [],
-  questions: [],
-  agents: [],
-  queue: { capacity: 0, used: 0, freeMemoryMb: 0, memPercent: 0, cpuPercent: 0, jobs: [], recent: [] }
-};
-var keyOf = (item, index) => {
-  const value = item;
-  return String(value?.id ?? value?.url ?? value?.sessionID ?? index);
-};
-var same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
-function shareStructure(previous, next) {
-  const out = { ...next };
-  for (const key of Object.keys(next)) {
-    const before = previous[key];
-    const after = next[key];
-    if (same(before, after)) {
-      out[key] = before;
-      continue;
-    }
-    if (!Array.isArray(before) || !Array.isArray(after))
-      continue;
-    const old = new Map(before.map((item, index) => [keyOf(item, index), item]));
-    const items = after.map((item, index) => {
-      const match = old.get(keyOf(item, index));
-      return match !== undefined && same(match, item) ? match : item;
-    });
-    out[key] = items.length === before.length && items.every((item, index) => item === before[index]) ? before : items;
-  }
-  return out;
-}
-
-// src/gui/feed.ts
-var outputOf = (reply) => reply.json && typeof reply.json === "object" && "output" in reply.json ? reply.json.output : reply.json;
-var errorOf = (reply) => {
-  const body = reply.json;
-  const said = body?.message ?? body?.error?.message ?? body?.data?.message;
-  return String(said || reply.error || reply.text || `The server answered ${reply.status}`).slice(0, 200);
-};
-var NO_METHOD = /method_not_found|Unknown RPC method/i;
-function failureOf(reply) {
-  if (reply.status === 0)
-    return "offline";
-  const text = `${reply.text ?? ""} ${reply.error ?? ""}`;
-  if (NO_METHOD.test(text))
-    return "no-method";
-  if (reply.status === 404 || /rpc\.unavailable|RPC is unavailable/i.test(text))
-    return "missing";
-  return "error";
-}
-var failureOfError = (error) => error.failure ?? "error";
-var lacksMethod = (error) => failureOfError(error) === "no-method";
-function createFeed(input) {
-  const now = input.now ?? Date.now;
-  let snapshot = emptySnapshot;
-  let status = "loading";
-  let error = "";
-  let loadedAt = 0;
-  const hashes = {};
-  let running;
-  let queued;
-  let whole = false;
-  const fail = (reply) => {
-    const kind = failureOf(reply);
-    const next = kind === "no-method" ? "error" : kind;
-    const text = errorOf(reply);
-    if (next === status && text === error)
-      return;
-    status = next;
-    error = text;
-    input.onChange();
-  };
-  const accept = (next) => {
-    const shared = shareStructure(snapshot, next);
-    const same = status === "ready" && Object.keys(shared).every((key) => shared[key] === snapshot[key]);
-    loadedAt = now();
-    status = "ready";
-    error = "";
-    snapshot = shared;
-    if (!same)
-      input.onChange();
-  };
-  const load = async (want) => {
-    if (!whole) {
-      const have = {};
-      for (const part of want)
-        if (hashes[part])
-          have[part] = hashes[part];
-      const reply = await input.call("sync", { have, want });
-      if (reply.ok) {
-        const changed = outputOf(reply)?.changed ?? {};
-        const parts = {};
-        for (const name of Object.keys(changed)) {
-          const piece = changed[name];
-          if (!piece)
-            continue;
-          parts[name] = piece.data;
-          hashes[name] = piece.hash;
-        }
-        return accept(mergeParts(snapshot, parts));
-      }
-      if (failureOf(reply) !== "no-method")
-        return fail(reply);
-      whole = true;
-    }
-    const reply = await input.call("list", {});
-    if (!reply.ok)
-      return fail(reply);
-    accept(outputOf(reply));
-  };
-  const refresh = (parts) => {
-    if (running) {
-      queued = new Set([...queued ?? [], ...parts]);
-      return running;
-    }
-    running = (async () => {
-      let want = parts;
-      while (want) {
-        try {
-          await load(want);
-        } catch (reason) {
-          fail({ ok: false, status: -1, text: reason instanceof Error ? reason.message : String(reason) });
-        }
-        want = queued ? [...queued] : undefined;
-        queued = undefined;
-      }
-    })().finally(() => {
-      running = undefined;
-    });
-    return running;
-  };
-  return {
-    server: input.server,
-    directory: input.directory,
-    status: () => status,
-    error: () => error,
-    snapshot: () => snapshot,
-    has: (part) => whole ? loadedAt > 0 : hashes[part] !== undefined,
-    loadedAt: () => loadedAt,
-    refresh,
-    async run(method, args, timeoutSec) {
-      const reply = await input.call(method, args, timeoutSec);
-      if (!reply.ok)
-        throw Object.assign(new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply)), { failure: failureOf(reply) });
-      return outputOf(reply);
-    }
-  };
-}
-
-// src/gui/extras.ts
-var SPEND_MS = 5000;
-var NO_GOALS_MS = 60000;
-function createExtras(now, onChange) {
-  const held = new Map;
-  const of = (feed) => {
-    let mine = held.get(feed);
-    if (!mine)
-      held.set(feed, mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true, issuesAsked: -Infinity });
-    return mine;
-  };
-  const readGoals = async (feed) => {
-    const mine = of(feed);
-    if (mine.noGoals && now() - mine.goalsAsked < NO_GOALS_MS)
-      return;
-    mine.goalsAsked = now();
-    mine.goalsStale = false;
-    const before = JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]);
-    try {
-      mine.goals = (await feed.run("goals", {})).goals;
-      mine.goalsProblem = undefined;
-      mine.noGoals = false;
-    } catch (error) {
-      const failure = failureOfError(error);
-      if (failure === "no-method") {
-        mine.noGoals = true;
-        mine.goals = mine.goalsProblem = undefined;
-      } else if (failure === "error")
-        mine.goalsProblem = error.message;
-      else
-        mine.goalsStale = true;
-    }
-    if (JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]) !== before)
-      onChange();
-  };
-  const goals = (feed) => {
-    const mine = of(feed);
-    return mine.reading = (mine.reading ?? Promise.resolve()).then(() => readGoals(feed));
-  };
-  const spend = async (feed) => {
-    const mine = of(feed);
-    if (now() - mine.asked < SPEND_MS - 500)
-      return;
-    mine.asked = now();
-    const answer = await feed.run("spend", { have: mine.spendHash }).catch(() => {
-      return;
-    });
-    if (!answer?.data)
-      return;
-    mine.spendHash = answer.hash;
-    mine.spend = answer.data;
-    onChange();
-  };
-  const activity = async (feed) => {
-    const mine = of(feed);
-    try {
-      const answer = await feed.run("activity", { have: mine.activityHash });
-      if (!answer.items && !mine.problem)
-        return;
-      mine.problem = undefined;
-      if (answer.items) {
-        mine.activityHash = answer.hash;
-        mine.activity = answer.items;
-      }
-    } catch (error) {
-      mine.problem = error instanceof Error ? error.message : String(error);
-    }
-    onChange();
-  };
-  const acts = async (feed) => {
-    const mine = of(feed);
-    if (mine.noIssues && now() - mine.issuesAsked < NO_GOALS_MS)
-      return;
-    mine.issuesAsked = now();
-    const before = JSON.stringify([mine.acts, mine.noIssues]);
-    try {
-      const answer = await feed.run("actions", {});
-      if (Array.isArray(answer.actions))
-        mine.acts = answer;
-      mine.noIssues = false;
-    } catch (error) {
-      if (failureOfError(error) === "no-method") {
-        mine.noIssues = true;
-        mine.acts = mine.items = undefined;
-      }
-    }
-    if (JSON.stringify([mine.acts, mine.noIssues]) !== before)
-      onChange();
-  };
-  const items = async (feed, fresh = false) => {
-    const mine = of(feed);
-    if (mine.noIssues)
-      return;
-    const before = JSON.stringify(mine.items);
-    try {
-      const answer = await feed.run("hostItems", fresh ? { fresh: true } : {});
-      if (Array.isArray(answer.issues) && Array.isArray(answer.pulls))
-        mine.items = answer;
-    } catch (error) {
-      const failure = failureOfError(error);
-      if (failure === "error")
-        mine.items = { issues: [], pulls: [], problem: error.message };
-    }
-    if (JSON.stringify(mine.items) !== before)
-      onChange();
-  };
-  const lists = (feed, fresh = false) => {
-    const mine = of(feed);
-    return mine.listing = (mine.listing ?? Promise.resolve()).then(async () => {
-      await acts(feed);
-      await items(feed, fresh);
-    });
-  };
-  return {
-    of: (feed) => of(feed),
-    lists,
-    goals,
-    changed: (feed) => {
-      of(feed).goalsStale = true;
-    },
-    load: async (feed, tab) => {
-      await Promise.all([
-        tab === "goals" || of(feed).goalsStale ? goals(feed) : undefined,
-        tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : undefined,
-        tab === "issues" || tab === "prs" ? lists(feed) : tab === "agents" || tab === "roadmap" ? acts(feed) : undefined
-      ]);
-    }
-  };
 }
 
 // src/goals.ts
@@ -1173,7 +582,7 @@ var progressOf = (goal) => {
   }
   return `${doneOf(goal.steps)} of ${count(goal.steps.length, "step")}`;
 };
-var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var reason = (error) => error instanceof Error ? error.message : String(error);
 var fitted = (content, most) => content.replace(new RegExp(`\\S{${most}}(?=\\S)`, "g"), `$&
 `);
 function createGoals(ctx, ui, host) {
@@ -1204,7 +613,7 @@ function createGoals(ctx, ui, host) {
       sent = true;
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason2(error));
+      Toast.Error(failed, reason(error));
     }
     await host.reload(feed);
     sending = undefined;
@@ -1272,6 +681,35 @@ function createGoals(ctx, ui, host) {
     },
     approve: (goal) => void run(feed, goal.id, "approveGoal", { id: goal.id }, "Plan approved", "Could not approve the plan"),
     change: (goal) => void change(feed, goal.id),
+    async menu(goal, place) {
+      const done = isOver(goal);
+      const choice = await host.menus.open(place, {
+        minWidth: 200,
+        items: [
+          { id: "open", title: "Open goal", icon: "task" },
+          { id: "copy", title: "Copy text", icon: "copy" },
+          { id: "select", title: "Select", icon: "check" },
+          ...done ? [] : [
+            { kind: "separator" },
+            ...goal.status === "awaiting_approval" ? [] : [goal.status === "paused" ? { id: "resume", title: "Resume goal", icon: "refresh" } : { id: "pause", title: "Pause goal", icon: "clock" }],
+            { id: "limit", title: "Change limit", icon: "pencil-line" },
+            { id: "cancel", title: "Cancel goal", icon: "circle-x", danger: true }
+          ]
+        ]
+      });
+      if (choice === "open")
+        this.show(goal.id);
+      else if (choice === "copy")
+        ctx.GetService("System").CopyText(goal.text);
+      else if (choice === "select")
+        host.select(feed, `goal:${goal.id}`);
+      else if (choice === "pause" || choice === "resume")
+        this.pause(goal, choice === "pause");
+      else if (choice === "limit")
+        this.limit(goal);
+      else if (choice === "cancel")
+        this.cancel(goal);
+    },
     openPr: (goal) => void run(feed, goal.id, "openGoalPr", { id: goal.id }, "Pull request opened", "Could not open the pull request"),
     viewPr: (url) => host.view(feed, url),
     pause: (goal, paused) => void run(feed, goal.id, "pauseGoal", { id: goal.id, paused }, paused ? "Goal paused" : "Goal resumed", paused ? "Could not pause the goal" : "Could not resume the goal"),
@@ -1321,7 +759,7 @@ function createGoals(ctx, ui, host) {
         host.closed();
       }
     } catch (error) {
-      Toast.Error("Could not start the goal", reason2(error));
+      Toast.Error("Could not start the goal", reason(error));
     }
     saving = false;
     host.changed();
@@ -1405,7 +843,10 @@ function drawGoals(kit, data, state, act) {
   const start = () => ui.button({ key: "start-goal", text: "Start goal", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.start) });
   const goalRow = (goal) => {
     const look = lookOf(goal);
-    return listRow({ key: `goal:${goal.id}`, ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)) }, glyph({ status: look.like }), [title(fit(goal.title), { maxLines: 3 }), small(dots(goal.kind && kindName(goal.kind), progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })], [word(look)]);
+    const key = `goal:${goal.id}`;
+    const pick = kit.pick(key, goal.title);
+    const menu = (place) => act.menu(goal, place);
+    return listRow({ key, ...pick?.props ?? { ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)), ...kit.context(key, menu) } }, pick?.mark ?? glyph({ status: look.like }), [title(fit(goal.title), { maxLines: 3 }), small(dots(goal.kind && kindName(goal.kind), progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })], [word(look), pick ? null : kit.dotsButton(key, goal.title, menu)]);
   };
   const list = (goals) => {
     const current = goals.filter((goal) => !isOver(goal)).sort((a, b) => Number(needsHuman(b)) - Number(needsHuman(a)) || b.createdAt - a.createdAt);
@@ -1603,8 +1044,8 @@ var START2 = "start-action";
 var issueTarget = (item) => ({ on: "issue", number: item.number, url: item.url, title: item.title, author: item.author, item });
 var pullTarget = (item, entry) => ({ on: "pr", number: item.number, url: entry?.url ?? item.url, title: entry?.title ?? item.title, author: item.author, head: item.head, item, entry });
 var entryTarget = (entry) => ({ on: "pr", number: entry.pr ?? 0, url: entry.url, title: entry.title, entry });
-var same2 = (a, b) => a.toLowerCase() === b.toLowerCase();
-var pullOf = (items, entry) => items?.pulls.find((item) => same2(item.url, entry.url));
+var same = (a, b) => a.toLowerCase() === b.toLowerCase();
+var pullOf = (items, entry) => items?.pulls.find((item) => same(item.url, entry.url));
 var workFor = (acts, url) => workOn(url, acts?.actions ?? [], acts?.findings ?? {});
 var buttonsOf = (target, work) => rowButtons(target.on, work, target.head, target.entry?.state);
 var TONES = { working: "accent", stopped: "status-warning", findings: "status-warning", done: "status-success" };
@@ -1616,16 +1057,18 @@ var statusRow = (ui, action, findings, size, end) => ui.row({ w: "full", gap: 6,
 var mainButton = (kit, target, kind, act) => kind ? kit.ui.button({ key: `${kind}:${target.on}:${target.number}`, text: KINDS[kind].label, label: `${KINDS[kind].label} #${target.number}`, size: "small", variant: "neutral", onPress: kit.on(() => act.start(target, kind)) }) : null;
 function itemRow(kit, acts, target, key, lines, act, offered = true, color = target.item?.draft ? "icon-weak" : "status-success") {
   const { ui, narrow, on } = kit;
+  const pick = kit.pick(key, target.title);
+  const open = (place) => act.menu(target, place, key);
   const work = workFor(acts, target.url);
   const latest = work.working[0] ?? work.latest;
-  const button = acts && offered ? mainButton(kit, target, buttonsOf(target, work).main, act) : null;
+  const button = acts && offered && !pick ? mainButton(kit, target, buttonsOf(target, work).main, act) : null;
   const what = target.on === "issue" ? "issue" : "PR";
-  return kit.listRow({ key, ...kit.pressable(target.title, () => act.open(target)), ...offered ? kit.context(key, (place) => act.menu(target, place)) : {} }, ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }), [
+  return kit.listRow({ key, ...pick?.props ?? { ...kit.pressable(target.title, () => act.open(target)), ...kit.context(key, open) } }, pick?.mark ?? ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }), [
     ...lines,
     latest ? statusRow(ui, latest, work.findings, 11) : null,
     holding(acts, target.url).note ? kit.small(holding(acts, target.url).note, { color: "text-muted" }) : null,
     narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null
-  ], [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })]);
+  ], pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open)]);
 }
 var badges = (ui, labels) => labels.length ? ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, role: "group", label: "Labels" }, labels.map((text) => ui.badge({ key: `label:${text}`, text, variant: "subtle" }))) : null;
 var hostLines = (kit, item) => [
@@ -1876,21 +1319,21 @@ function createItems(ctx, ui, host) {
   };
   const menu = async (feed, target, place, back, also = []) => {
     const acts = host.data(feed).acts;
-    if (!acts)
+    const ours = !!acts && (target.on === "issue" || !!target.item);
+    if (!ours && !also.length)
       return;
     const what = target.on === "issue" ? "issue" : "PR";
-    const merging = target.on === "pr" ? holding(acts, target.url) : undefined;
+    const merging = ours && target.on === "pr" ? holding(acts, target.url) : undefined;
     const choice = await host.menus.open(place, {
       minWidth: 200,
       items: [
-        ...buttonsOf(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line" })),
-        ...target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" }] : [],
-        { id: "comment", title: "Comment", icon: "comment" },
+        ...(ours ? buttonsOf(target, workFor(acts, target.url)).more : []).map((kind) => ({ id: kind, title: KINDS[kind].label, icon: kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line" })),
+        ...ours && target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" }] : [],
+        ...ours ? [{ id: "comment", title: "Comment", icon: "comment" }] : [],
         ...merging?.offer ? [{ id: "hold", title: merging.offer, icon: "stop" }] : [],
         ...(merging?.skips ?? []).map((check) => ({ id: `skip:${check}`, title: skipLabel(check), icon: "close" })),
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
-        { kind: "separator" },
-        { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true }
+        ...ours ? [{ kind: "separator" }, { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true }] : []
       ]
     });
     if (!choice)
@@ -2064,7 +1507,7 @@ function createItems(ctx, ui, host) {
     rows: (feed) => ({
       open: (target) => target.on === "issue" ? openIssue(feed, target) : host.pull(feed, target),
       start: (target, kind) => start(feed, target, kind),
-      menu: (target, place) => void menu(feed, target, place, () => host.closed()),
+      menu: (target, place, key) => void menu(feed, target, place, () => host.closed(), host.rowMenu(feed, target, key)),
       browser: host.browser,
       reload: () => void host.reload(feed, true),
       signIn: host.signIn,
@@ -2079,6 +1522,1955 @@ function createItems(ctx, ui, host) {
     conversation,
     buttons,
     version: () => changed.Version()
+  };
+}
+
+// src/work.ts
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
+function workLine(work, now) {
+  const [first] = work.waits;
+  if (first?.you)
+    return { text: timed(first.text, first.since, now), alert: true };
+  if (work.stuck)
+    return { text: `Looks stuck: ${work.stuck}`, alert: true };
+  const commands = work.now.filter((r) => r.kind === "command");
+  const helpers = work.now.filter((r) => r.kind === "subagent");
+  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
+  if (first && (work.held || work.now.length === 0))
+    return { text: timed(first.text, first.since, now) };
+  if (commands.length)
+    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
+  if (helpers.length)
+    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
+  if (work.now.length)
+    return { text: timed(work.now[0].text, work.now[0].since, now) };
+  if (work.idle !== undefined)
+    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
+  if (work.done.length)
+    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
+  return;
+}
+function workSections(work, now) {
+  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
+  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
+  if (work.stuck)
+    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
+  if (work.idle !== undefined)
+    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
+  const sections = [
+    { heading: "Now", lines: running },
+    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
+    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
+  ];
+  return sections.filter((section) => section.lines.length);
+}
+
+// src/update-words.ts
+function updateWords({ version, wanted, auto }) {
+  if (!version)
+    return;
+  if (version.checks === "failed")
+    return "Its checks failed";
+  if (version.checks === "pending")
+    return wanted ? "Updates once its checks pass and OpenCode is idle" : "Its checks are running";
+  const checks = version.checks === "passed" ? "Checks passed" : "Checks not read";
+  return auto ? `${checks} · updates when OpenCode is idle` : checks;
+}
+
+// src/view/answer.ts
+function formatAnswer(labels, text = "") {
+  const own = text.trim();
+  const picked = labels.length > 1 ? labels.map((label) => `- ${label}`).join(`
+`) : labels[0] ?? "";
+  return [picked, own].filter(Boolean).join(`
+
+`);
+}
+
+// src/gui/menu.ts
+var spotKey = ({ key, x, y }) => `spot:${key}:${x},${y}`;
+var FRESH_MS = 1000;
+var DRAWN_SEC = 0.05;
+function createMenus(input) {
+  let hovered = false;
+  let last;
+  return {
+    mouse: () => hovered && !input.narrow(),
+    spot: () => last,
+    hover() {
+      if (hovered)
+        return;
+      hovered = true;
+      input.redraw();
+    },
+    down(spot) {
+      last = { ...spot, at: input.now() };
+      input.redraw();
+    },
+    async open(place, spec) {
+      if (typeof place !== "string")
+        return input.open({ ...spec, ...place });
+      const spot = last?.key === place && input.now() - last.at < FRESH_MS ? last : undefined;
+      if (!spot)
+        return input.open({ ...spec, anchorKey: place, align: "start" });
+      await task.wait(DRAWN_SEC);
+      return input.open({ ...spec, anchorKey: spotKey(spot), align: "start" });
+    }
+  };
+}
+
+// src/board.ts
+var emptySnapshot = {
+  states: [],
+  entries: [],
+  tasks: [],
+  questions: [],
+  agents: [],
+  queue: { capacity: 0, used: 0, freeMemoryMb: 0, memPercent: 0, cpuPercent: 0, jobs: [], recent: [] }
+};
+var keyOf = (item, index) => {
+  const value = item;
+  return String(value?.id ?? value?.url ?? value?.sessionID ?? index);
+};
+var same2 = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+function shareStructure(previous, next) {
+  const out = { ...next };
+  for (const key of Object.keys(next)) {
+    const before = previous[key];
+    const after = next[key];
+    if (same2(before, after)) {
+      out[key] = before;
+      continue;
+    }
+    if (!Array.isArray(before) || !Array.isArray(after))
+      continue;
+    const old = new Map(before.map((item, index) => [keyOf(item, index), item]));
+    const items = after.map((item, index) => {
+      const match = old.get(keyOf(item, index));
+      return match !== undefined && same2(match, item) ? match : item;
+    });
+    out[key] = items.length === before.length && items.every((item, index) => item === before[index]) ? before : items;
+  }
+  return out;
+}
+
+// src/gui/feed.ts
+var outputOf = (reply) => reply.json && typeof reply.json === "object" && "output" in reply.json ? reply.json.output : reply.json;
+var errorOf = (reply) => {
+  const body = reply.json;
+  const said = body?.message ?? body?.error?.message ?? body?.data?.message;
+  return String(said || reply.error || reply.text || `The server answered ${reply.status}`).slice(0, 200);
+};
+var NO_METHOD = /method_not_found|Unknown RPC method/i;
+function failureOf(reply) {
+  if (reply.status === 0)
+    return "offline";
+  const text = `${reply.text ?? ""} ${reply.error ?? ""}`;
+  if (NO_METHOD.test(text))
+    return "no-method";
+  if (reply.status === 404 || /rpc\.unavailable|RPC is unavailable/i.test(text))
+    return "missing";
+  return "error";
+}
+var failureOfError = (error) => error.failure ?? "error";
+var lacksMethod = (error) => failureOfError(error) === "no-method";
+function createFeed(input) {
+  const now = input.now ?? Date.now;
+  let snapshot = emptySnapshot;
+  let status = "loading";
+  let error = "";
+  let loadedAt = 0;
+  const hashes = {};
+  let running;
+  let queued;
+  let whole = false;
+  const fail = (reply) => {
+    const kind = failureOf(reply);
+    const next = kind === "no-method" ? "error" : kind;
+    const text = errorOf(reply);
+    if (next === status && text === error)
+      return;
+    status = next;
+    error = text;
+    input.onChange();
+  };
+  const accept = (next) => {
+    const shared = shareStructure(snapshot, next);
+    const same = status === "ready" && Object.keys(shared).every((key) => shared[key] === snapshot[key]);
+    loadedAt = now();
+    status = "ready";
+    error = "";
+    snapshot = shared;
+    if (!same)
+      input.onChange();
+  };
+  const load = async (want) => {
+    if (!whole) {
+      const have = {};
+      for (const part of want)
+        if (hashes[part])
+          have[part] = hashes[part];
+      const reply = await input.call("sync", { have, want });
+      if (reply.ok) {
+        const changed = outputOf(reply)?.changed ?? {};
+        const parts = {};
+        for (const name of Object.keys(changed)) {
+          const piece = changed[name];
+          if (!piece)
+            continue;
+          parts[name] = piece.data;
+          hashes[name] = piece.hash;
+        }
+        return accept(mergeParts(snapshot, parts));
+      }
+      if (failureOf(reply) !== "no-method")
+        return fail(reply);
+      whole = true;
+    }
+    const reply = await input.call("list", {});
+    if (!reply.ok)
+      return fail(reply);
+    accept(outputOf(reply));
+  };
+  const refresh = (parts) => {
+    if (running) {
+      queued = new Set([...queued ?? [], ...parts]);
+      return running;
+    }
+    running = (async () => {
+      let want = parts;
+      while (want) {
+        try {
+          await load(want);
+        } catch (reason) {
+          fail({ ok: false, status: -1, text: reason instanceof Error ? reason.message : String(reason) });
+        }
+        want = queued ? [...queued] : undefined;
+        queued = undefined;
+      }
+    })().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+  return {
+    server: input.server,
+    directory: input.directory,
+    status: () => status,
+    error: () => error,
+    snapshot: () => snapshot,
+    has: (part) => whole ? loadedAt > 0 : hashes[part] !== undefined,
+    loadedAt: () => loadedAt,
+    refresh,
+    async run(method, args, timeoutSec) {
+      const reply = await input.call(method, args, timeoutSec);
+      if (!reply.ok)
+        throw Object.assign(new Error(reply.status === 0 ? "The server did not answer" : errorOf(reply)), { failure: failureOf(reply) });
+      return outputOf(reply);
+    }
+  };
+}
+
+// src/gui/projects.ts
+var MISSING_MS = 60000;
+function createProjects(now, onChange) {
+  const held = new Map;
+  const of = (server) => {
+    let mine = held.get(server);
+    if (!mine)
+      held.set(server, mine = { asked: -Infinity });
+    return mine;
+  };
+  const read = async (feed) => {
+    const mine = of(feed.server);
+    if (mine.missing && now() - mine.asked < MISSING_MS)
+      return;
+    mine.asked = now();
+    const before = JSON.stringify([mine.hash, mine.problem, mine.missing]);
+    try {
+      const answer = await feed.run("projects", mine.hash ? { have: mine.hash } : {});
+      mine.problem = undefined;
+      mine.missing = false;
+      if (answer.data) {
+        mine.data = answer.data;
+        mine.hash = answer.hash;
+      }
+    } catch (error) {
+      const failure = failureOfError(error);
+      if (failure === "no-method") {
+        mine.missing = true;
+        mine.data = mine.hash = mine.problem = undefined;
+      } else if (failure === "error")
+        mine.problem = error.message;
+    }
+    if (JSON.stringify([mine.hash, mine.problem, mine.missing]) !== before)
+      onChange();
+  };
+  return {
+    of: (server) => of(server),
+    load: (feed) => {
+      const mine = of(feed.server);
+      return mine.reading ??= read(feed).finally(() => mine.reading = undefined);
+    }
+  };
+}
+var offered = (state) => !state.missing && (state.data ? state.data.known > 1 : state.all);
+var showsAll = (state) => state.all && offered(state);
+var needsYou = (data) => (data?.projects ?? []).flatMap((project) => project.agents.filter((agent) => agent.state === "waiting").map((agent) => ({ project, agent }))).sort((a, b) => (a.agent.since ?? 0) - (b.agent.since ?? 0));
+function drawScope(kit, view, state, act) {
+  if (!offered(state))
+    return null;
+  const waiting = needsYou(state.data).length;
+  return kit.ui.segmented({
+    key: "scope-switch",
+    showLabels: true,
+    label: "Agents shown",
+    value: state.all ? "all" : "this",
+    items: [
+      { id: "this", label: "This project" },
+      { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" }
+    ],
+    onChange: view.Handler((event) => act.scope(event.value === "all"))
+  });
+}
+var stateWords = (state) => state === "waiting" ? ["Needs you", "status-warning"] : state === "stuck" ? ["Looks stuck", "status-warning"] : state === "working" ? ["Working", "accent"] : ["Idle", "icon-weak"];
+function drawProjects(kit, state, act, retry) {
+  const { ui, now, on, title, muted, small, pressable, listRow, listHeading, message, chip, roleMark } = kit;
+  const fit = (content) => fitted(content, kit.narrow ? 28 : 40);
+  const { data } = state;
+  if (!data)
+    return [
+      state.problem ? message("circle-exclamation", "The projects did not load", state.problem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(retry) })) : ui.col({ w: "full", center: true, py: 48 }, [ui.loader({ size: 16 })])
+    ];
+  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, roleMark(agent.role), [title(agent.name, { weight: "medium", color: "text-strong" }), ...lines], [chip(`state:${project.id}:${agent.sessionID}`, ...stateWords(agent.state), {})]);
+  const waiting = needsYou(data);
+  const needs = waiting.length ? [
+    listHeading("Needs you", waiting.length, { key: "needs-you" }, ui.box({ w: 6, h: 6, radius: 3, fill: "status-warning" })),
+    ...waiting.map(({ project, agent }) => row(project, agent, [
+      agent.note ? muted(fit(agent.note), { maxLines: 3, color: "text-chrome" }) : null,
+      small(dots(fit(project.name), agent.role, agent.since !== undefined && ago(agent.since, now)))
+    ]))
+  ] : [];
+  const summary = (project) => {
+    const working = project.agents.filter((agent) => agent.state === "working").length;
+    return dots(working > 0 && `${working} working`, project.questions > 0 && count(project.questions, "question"), project.plans > 0 && `${count(project.plans, "plan")} to approve`, project.decisions > 0 && `${count(project.decisions, "goal")} to decide`);
+  };
+  const group = (project) => ui.col({ key: `project:${project.id}`, w: "full" }, [
+    ui.frame({ key: `project-head:${project.id}`, w: "full", direction: "col", gap: 2, px: 16, pt: 14, pb: 6, role: "heading", label: project.name, help: project.directory }, [
+      title(fit(project.name), { weight: "medium", color: "text-strong" }),
+      summary(project) ? small(summary(project)) : null,
+      project.error ? small(fit(`This board could not be read: ${project.error}`), { color: "status-danger", maxLines: 3 }) : null
+    ]),
+    ...project.agents.filter((agent) => agent.state !== "waiting").map((agent) => {
+      const seen = agent.state === "working" ? "working now" : lastSeen({ busy: false, running: 0, lastActive: agent.lastActive ?? null }, now);
+      return row(project, agent, [
+        small(dots(agent.role, seen)),
+        agent.work ? small(fit(agent.work), { maxLines: 2, color: "text-muted" }) : null,
+        agent.state === "stuck" ? small(fit(`Looks stuck: ${agent.note}`), { maxLines: 3, color: "status-warning" }) : null
+      ]);
+    })
+  ]);
+  if (data.projects.length === 0)
+    return [message("brain", "Nothing going on", "Agents at work in your projects appear here")];
+  return [...needs, ...data.projects.map(group)];
+}
+
+// src/gui/view.ts
+var TABS = [
+  { id: "questions", label: "Questions", icon: "speech-bubble" },
+  { id: "goals", label: "Goals", icon: "task" },
+  { id: "roadmap", label: "Roadmap", icon: "checklist" },
+  { id: "prs", label: "PRs", icon: "branch" },
+  { id: "issues", label: "Issues", icon: "info" },
+  { id: "agents", label: "Agents", icon: "brain" },
+  { id: "queue", label: "Queue", icon: "console" },
+  { id: "activity", label: "Activity", icon: "clock" }
+];
+var NEEDS = {
+  questions: ["questions"],
+  goals: [],
+  roadmap: ["tasks"],
+  prs: ["entries", "states"],
+  issues: [],
+  agents: ["agents", "states"],
+  queue: ["jobs", "recent", "usage"],
+  activity: []
+};
+var openQuestions = (snapshot) => snapshot.questions.filter((q) => q.status === "pending").sort((a, b) => a.askedAt - b.askedAt);
+var currentQuestion = (snapshot, chosen) => {
+  const open = openQuestions(snapshot);
+  return open.find((q) => q.id === chosen) ?? open[0];
+};
+function pickedOptions(question, picked, typed) {
+  if (picked)
+    return picked.filter((index) => question.options[index]);
+  if (typed.trim())
+    return [];
+  const recommended = question.options.flatMap((option, index) => option.recommended ? [index] : []);
+  return question.multiple ? recommended : recommended.slice(0, 1);
+}
+function togglePick(question, picked, typed, index) {
+  const now = pickedOptions(question, picked, typed);
+  if (now.includes(index))
+    return question.multiple || typed.trim() ? now.filter((item) => item !== index) : now;
+  return question.multiple ? [...now, index].sort((a, b) => a - b) : [index];
+}
+var answerOf = (question, picked, typed) => formatAnswer(pickedOptions(question, picked, typed).map((index) => question.options[index].label), typed) || undefined;
+function drawPanel(ui, view, props, feed, state, act) {
+  const { now } = state;
+  const snapshot = feed.snapshot();
+  const narrow = props.width < 420;
+  const on = (run) => view.Handler(() => run());
+  const text = (content, more) => ui.text(content, more.noWrap ? more : { wrap: true, ...more });
+  const title = (content, more = {}) => text(content, { size: 13, lineHeight: 16, color: "text-chrome", ...more });
+  const muted = (content, more = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more });
+  const small = (content, more = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more });
+  const grown = { grow: 1, shrink: true, minW: 0 };
+  const pressable = (label, run) => ({
+    role: "button",
+    label,
+    focusable: true,
+    hover: "surface-hover",
+    press: "surface-press",
+    onPress: on(run)
+  });
+  const opensMenu = (key, label, open) => ({
+    key,
+    ...pressable(label, () => open(key)),
+    menuTrigger: true,
+    onHover: view.Handler((event) => void (event.entered && state.menus.hover())),
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+    onDrag: state.menus.mouse() ? view.Handler(({ phase, x, y }) => void (phase === "down" && x !== undefined && y !== undefined && state.menus.down({ key, x, y }))) : undefined
+  });
+  const spot = state.menus.spot();
+  const menuMark = (key) => spot && spot.key === key ? ui.box({ key: spotKey(spot), pin: { left: spot.x, top: spot.y }, w: 1, h: 1 }) : null;
+  const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`;
+  const strip = (props, children) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children);
+  const dot = (tone, more = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more });
+  const colorOf = (tone, none) => tone === undefined ? none : tone === "accent" ? "accent" : `status-${tone}`;
+  const icon = (name, tone) => ui.icon(name, { size: 16, color: colorOf(tone, "icon-weak") });
+  const listRow = (props, lead, lines, end = []) => ui.frame({ w: "full", direction: "row", gap: 10, px: 16, py: 9, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
+  const listHeading = (name, amount, more = {}, lead, end) => ui.frame({ w: "full", direction: "row", gap: 6, px: 16, pt: 14, pb: 6, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
+    lead,
+    ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
+    ui.text(String(amount), { size: 11, lineHeight: 14, color: "text-faint" }),
+    end
+  ]);
+  const ending = (about, label = "", tone) => ui.row({ gap: 4 }, [
+    about ? ui.text(label ? `${about} ·` : about, { size: 12, lineHeight: 16, color: "text-faint", tabular: true }) : null,
+    label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null
+  ]);
+  const roleMark = (role) => role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain");
+  const chip = (key, label, fill, press, current = false) => ui.frame({ key, direction: "row", gap: 6, h: 20, px: 7, radius: 5, align: "center", fill: current ? "surface-selected" : "surface-1", ...press }, [
+    ui.box({ w: 6, h: 6, radius: 3, fill }),
+    ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true })
+  ]);
+  const { selection } = state;
+  const pick = (key, label) => {
+    if (!selection.keys)
+      return;
+    const checked = selection.keys.has(key);
+    return {
+      props: { ...pressable(label, () => act.select.toggle(key)), role: "checkbox", checked, fill: checked ? "surface-selected" : undefined },
+      mark: ui.box({ w: 16, h: 16, center: true }, [ui.checkbox({ text: "", checked, presentation: true, surface: "layer-1" })])
+    };
+  };
+  const dotsButton = (key, label, open) => ui.box({ my: -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })]);
+  const context = (key, open) => ({
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y }))
+  });
+  const message = (name, head, body, action) => ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
+    icon(name),
+    text(head, { size: 13, lineHeight: 20, weight: "medium", color: "text-strong", textAlign: "center", mt: 8, role: "heading" }),
+    body ? text(body, { size: 13, lineHeight: 20, color: "text-muted", textAlign: "center", maxW: 400, mt: 4 }) : null,
+    action ? ui.box({ mt: 16 }, [action]) : null
+  ]);
+  const retry = () => ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.retry) });
+  const card = (key, children, more = {}) => ui.frame({ key, direction: "col", w: "full", fill: "bg-base", radius: 10, shadow: "raised", ...more }, children);
+  const option = (question, index, chosen, disabled) => {
+    const item = question.options[index];
+    return ui.option({
+      key: `option:${question.id}:${index}`,
+      direction: "row",
+      w: "full",
+      gap: 10,
+      px: 10,
+      py: 7,
+      radius: 6,
+      align: "center",
+      label: item.label,
+      focusable: true,
+      disabled,
+      selected: chosen,
+      fill: chosen && !question.multiple ? "surface-selected" : undefined,
+      hover: "surface-hover",
+      press: "surface-press",
+      onPress: on(() => act.pick(question, index))
+    }, [
+      question.multiple ? ui.checkbox({ text: "", checked: chosen, presentation: true, surface: "layer-1" }) : null,
+      ui.col({ ...grown, gap: 2 }, [
+        text(item.recommended ? `${item.label} (Recommended)` : item.label, { size: 13, lineHeight: 20, color: "text-strong" }),
+        item.description ? muted(item.description) : null
+      ]),
+      chosen && !question.multiple ? ui.icon("check", { size: 16, color: "icon-base" }) : null
+    ]);
+  };
+  const thread = (question) => ui.col({ key: `thread:${question.id}`, w: "full", gap: 12 }, [
+    ...question.thread.map((entry, index) => ui.col({ key: `message:${index}`, w: "full", gap: 4 }, [
+      muted(entry.role === "user" ? "You" : question.agent ?? "The agent"),
+      entry.role === "user" ? text(entry.text, { size: 13, lineHeight: 20, color: "text-strong", selectable: true }) : ui.markdown({ source: entry.text, size: "normal" })
+    ])),
+    question.thinking ? ui.row({ gap: 8, align: "center" }, [ui.loader({ size: 14 }), muted(`${question.agent ?? "The agent"} is writing a reply`)]) : null
+  ]);
+  const inputBar = (field, button) => ui.row({ w: "full", minH: 44, gap: 8, pl: 16, pr: 8, py: 8, radius: 10, fill: "surface-1", shadow: "raised", align: "end" }, [field, button]);
+  const openCard = (question) => {
+    const sending = state.sending === question.id;
+    const chosen = pickedOptions(question, state.picked, state.answer.Text());
+    const asking = state.asking || question.thread.length > 0 || question.thinking;
+    return ui.col({ key: `question:${question.id}`, w: "full", gap: 8 }, [
+      card(`card:${question.id}`, [
+        ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "start" }, [
+          text(question.question, { ...grown, size: 13, lineHeight: 16, weight: "medium", color: "text-strong", selectable: true, role: "heading", my: 8 }),
+          ui.iconButton({ key: `dismiss:${question.id}`, icon: "close", variant: "ghost-muted", label: "Dismiss", help: "Dismiss", mt: 2, disabled: sending, onPress: on(() => act.dismiss(question)) })
+        ]),
+        ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "center" }, [
+          ui.row({
+            key: `asker:${question.id}`,
+            px: 6,
+            py: 4,
+            ml: -6,
+            radius: 6,
+            shrink: true,
+            minW: 0,
+            ...pressable(`Go to ${question.agent ?? "the agent"}'s session`, () => act.session(question.sessionID, "This question")),
+            help: "Go to session"
+          }, [muted(dots(question.agent ?? "Agent", ago(question.askedAt, now)), { truncate: true, noWrap: true })]),
+          ui.spacer({ grow: 1 }),
+          asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) })
+        ]),
+        question.wish ? ui.col({ w: "full", gap: 2, px: 10, pt: 4, pb: 4 }, [muted("Standing wish"), text(question.wish, { size: 13, lineHeight: 18, color: "text-strong", selectable: true })]) : null,
+        question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
+        question.options.length ? ui.listbox({ key: `options:${question.id}`, w: "full", gap: 1, focusGroup: true, label: question.multiple ? `${question.question} Pick any number.` : question.question }, question.options.map((_, index) => option(question, index, chosen.includes(index), sending))) : null
+      ], { pad: 6 }),
+      inputBar(ui.field({
+        key: `answer:${question.id}`,
+        ...grown,
+        mt: 2,
+        mb: 6,
+        variant: "bare",
+        editor: state.answer,
+        multiline: true,
+        maxH: 160,
+        placeholder: "Type your answer…",
+        label: "Your answer",
+        readOnly: sending,
+        keys: ["Enter", "Shift+Enter"],
+        onSubmit: on(() => act.answer(question))
+      }), ui.button({
+        key: `send:${question.id}`,
+        text: "Send",
+        variant: "primary",
+        size: "normal",
+        loading: sending,
+        disabled: answerOf(question, state.picked, state.answer.Text()) === undefined,
+        onPress: on(() => act.answer(question))
+      })),
+      asking ? ui.col({ key: `side:${question.id}`, w: "full", gap: 12, pt: 8 }, [
+        question.thread.length || question.thinking ? ui.box({ w: "full", px: 16 }, [thread(question)]) : null,
+        inputBar(ui.field({
+          key: `side-field:${question.id}`,
+          ...grown,
+          mt: 2,
+          mb: 6,
+          variant: "bare",
+          editor: state.side,
+          placeholder: "Ask about this question…",
+          label: "Side question",
+          readOnly: question.thinking,
+          onSubmit: on(() => act.ask(question))
+        }), ui.button({ key: `ask:${question.id}`, text: "Ask", variant: "neutral", size: "normal", disabled: question.thinking || !state.side.Text().trim(), onPress: on(() => act.ask(question)) }))
+      ]) : null
+    ]);
+  };
+  const questions = () => {
+    const open = openQuestions(snapshot);
+    if (open.length === 0)
+      return [message("circle-check", "No open questions", "Questions from your agents appear here")];
+    if (selection.keys)
+      return open.map((question) => {
+        const key = `question:${question.id}`;
+        const { props, mark } = pick(key, question.question);
+        return card(key, [listRow({ key: `pick:${key}`, radius: 10, ...props }, mark, [title(question.question, { maxLines: 2, color: "text-strong" }), muted(dots(question.agent, ago(question.askedAt, now)))])]);
+      });
+    const current = currentQuestion(snapshot, state.openQuestion);
+    return open.map((question) => question === current ? openCard(question) : card(`question:${question.id}`, [
+      ui.row({ w: "full", gap: 8, px: 10, py: 8, radius: 6, align: "center", ...pressable(question.question, () => act.open(question)) }, [
+        ui.col({ ...grown, gap: 4 }, [title(question.question, { maxLines: 2, weight: "medium", color: "text-strong" }), muted(dots(question.agent, ago(question.askedAt, now)))]),
+        icon("chevron-down")
+      ])
+    ], { pad: 6 }));
+  };
+  const { spend } = state.extras;
+  const spent = (used) => dots(spendWords(used).tokens, spendWords(used).cost);
+  const usage = (more) => spend && tokenCount(spend.total) > 0 ? ui.text(spent(spend.total), { key: "usage", size: 12, lineHeight: 16, color: "text-muted", tabular: true, help: [...spendParts(spend.total), more].filter(Boolean).join(`
+`) }) : null;
+  const stateOf = (id) => snapshot.states.find((item) => item.id === id);
+  const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
+  const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
+  const glyph = (task2) => {
+    const named = {
+      waiting_human: "circle-exclamation",
+      blocked: "lock",
+      in_review: "eye",
+      ready: "circle-check",
+      verifying: "flask",
+      completed: "circle-check",
+      cancelled: "circle-x",
+      paused: "clock"
+    };
+    const name = named[task2.status];
+    if (name)
+      return icon(name, taskTone2(task2.status));
+    return ui.box({ w: 16, h: 16, pad: 2 }, [
+      ui.frame({ w: 12, h: 12, radius: 6, border: colorOf(taskTone2(task2.status), "icon-weak"), align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
+    ]);
+  };
+  const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
+  const roadmapRow = (props, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 9, align: "start", ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
+  const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
+    ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
+  ]);
+  const issuesOf = (id) => {
+    const found = new Map((state.extras.acts?.actions ?? []).filter((action) => action.taskID === id && action.on === "issue" && action.number).map((action) => [action.url, action]));
+    return [...found.values()];
+  };
+  const taskRow = (row) => {
+    const { task: task2 } = row;
+    const key = `task:${task2.id}`;
+    const closed = isClosed(task2) || task2.archived;
+    const urgent = task2.status === "waiting_human" || task2.status === "blocked";
+    const used = spend?.tasks[task2.id];
+    const work = snapshot.work?.find((item) => item.task === task2.id);
+    const opened = state.toggled.has(`work:${task2.id}`);
+    const told = work && workLine(work, now);
+    const line = told && (told.alert || opened || row.folded !== false && !told.text.startsWith("Nothing running")) ? told : undefined;
+    const picked = pick(key, task2.title);
+    const chips = picked ? [] : [
+      ...prsOf(task2.id).map((entry) => chip(`chip:${entry.url}`, entry.pr ? `PR #${entry.pr}` : "PR", colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"), { my: -2, ...pressable(`Review ${entry.title}`, () => act.review(entry)), help: entry.title })),
+      ...issuesOf(task2.id).map((action) => {
+        const item = state.extras.items?.issues.find((issue) => sameURL(issue.url, action.url));
+        return chip(`chip:${task2.id}:${action.url}`, `Issue #${action.number}`, item ? "status-success" : "icon-weak", {
+          my: -2,
+          ...pressable(`Open issue #${action.number}`, () => act.items.open(item ? issueTarget(item) : { on: "issue", number: action.number, url: action.url, title: action.title })),
+          help: action.title
+        });
+      })
+    ];
+    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...picked ? { key, ...picked.props } : opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
+      picked?.mark ?? glyph(task2),
+      ui.col({ ...grown, gap: 4 }, [
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, align: "center" }, [
+          title(task2.title, { maxLines: 2, shrink: true, minW: 0, color: closed ? "text-muted" : "text-strong" }),
+          row.progress?.total ? ui.text(`${row.progress.done}/${row.progress.total}`, { size: 11, lineHeight: 14, color: "text-faint", tabular: true }) : null,
+          ...chips
+        ]),
+        row.under ? small(row.under, { truncate: true, noWrap: true }) : null,
+        task2.note && (opened || urgent && !closed && !line?.text.includes(task2.note)) ? small(task2.note, { maxLines: opened ? 12 : 3, color: "text-muted" }) : null,
+        line ? ui.box({ key: `work:${task2.id}`, w: "full", radius: 4, ...picked ? {} : pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task2.id}`)) }, [
+          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-faint" })
+        ]) : null,
+        work && opened ? ui.col({ key: `progress:${task2.id}`, w: "full", gap: 8, pt: 4, pb: 2 }, workSections(work, now).map((section) => ui.col({ key: section.heading, w: "full", gap: 2 }, [
+          small(section.heading, { weight: 500, color: "text-muted" }),
+          ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" }))
+        ]))) : null,
+        used && opened ? small(spent(used), { tabular: true, help: spendParts(used).join(`
+`) }) : null
+      ]),
+      ending(narrow ? "" : task2.agent ?? "", statusOf(task2), taskTone2(task2.status))
+    ]);
+  };
+  const closedRow = (row) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, icon(row.folded ? "chevron-right" : "chevron-down"), [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })]);
+  const newTask = () => ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) });
+  const progress = () => {
+    const parts = roadmapParts(snapshot.tasks);
+    const total = parts.reduce((sum, part) => sum + part.count, 0);
+    if (total === 0)
+      return snapshot.tasks.length ? strip({ key: "progress", direction: "row", px: 16, py: 8, justify: "end" }, [newTask()]) : null;
+    const done = parts.find((part) => part.tone === "success")?.count ?? 0;
+    const fill = (tone) => colorOf(tone === "muted" ? undefined : tone, "icon-weak");
+    return strip({ key: "progress", direction: "col", gap: 10, px: 16, py: 14 }, [
+      ui.row({ w: "full", gap: 8, align: "center" }, [
+        title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
+        muted(`${Math.round(done / total * 100)}%`, { tabular: true }),
+        ui.spacer({ grow: 1 }),
+        usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined),
+        newTask()
+      ]),
+      ui.row({ w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 6, minW: 4, grow: part.count, fill: fill(part.tone) }))),
+      ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
+        const current = state.filter === part.tone;
+        return chip(`filter:${part.tone}`, `${part.count} ${part.label.toLowerCase()}`, fill(part.tone), { ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)), selected: current }, current);
+      }))
+    ]);
+  };
+  const roadmap = () => {
+    if (snapshot.tasks.length === 0)
+      return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work", newTask());
+    const filter = roadmapParts(snapshot.tasks).some((part) => part.tone === state.filter) ? state.filter : undefined;
+    const active = outline(snapshot.tasks, state.toggled, filter);
+    const archived = filter ? [] : buildRoadmap(snapshot.tasks).flatMap((row) => row.archived ? [{ kind: "task", key: row.task.id, task: row.task, depth: row.depth }] : []);
+    const rows = [...active, ...state.showArchived ? archived : []];
+    const divider = archived.length ? active.length : -1;
+    return ui.virtualList({
+      key: "roadmap",
+      w: "full",
+      h: "full",
+      grow: 1,
+      minH: 0,
+      count: rows.length + (divider < 0 ? 0 : 1),
+      estimatedRowHeight: 34,
+      version: `${menuVersion}|${narrow}|${selection.keys && [...selection.keys].join()}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      rowKey: (index) => {
+        if (index === divider)
+          return "archived";
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
+        return row.kind === "task" ? `task:${row.task.id}` : row.key;
+      },
+      renderRow: (index) => {
+        if (index === divider)
+          return listHeading("Archived", archived.length, { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) }, null, ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }));
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
+        return row.kind === "closed" ? closedRow(row) : taskRow(row);
+      }
+    });
+  };
+  const prRow = (entry) => {
+    const item = pullOf(state.extras.items, entry);
+    return itemRow(kit, state.extras.acts, item ? pullTarget(item, entry) : entryTarget(entry), `pr:${entry.url}`, [
+      title(entry.title, { maxLines: 2 }),
+      small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
+      entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null
+    ], { ...act.items, open: () => act.review(entry) }, !!item, colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"));
+  };
+  const prs = () => {
+    const others = drawOtherPulls(kit, state.extras, snapshot.entries, act.items);
+    if (snapshot.entries.length === 0)
+      return [others ?? message("branch", "No open PRs", "Pull requests your agents open appear here")];
+    const own = snapshot.states.slice().sort((a, b) => a.urgency - b.urgency).map((group) => ({ group, entries: snapshot.entries.filter((entry) => entry.state === group.id) })).filter(({ entries }) => entries.length > 0).map(({ group, entries }) => {
+      const tone = stateTone(group.urgency);
+      return ui.col({ key: `state:${group.id}`, w: "full" }, [listHeading(group.label, entries.length, {}, tone ? dot(tone) : null), ...entries.map(prRow)]);
+    });
+    return [...own, others];
+  };
+  const agents = () => {
+    const scope = drawScope(kit, view, state.projects, act.projects);
+    const head = (children) => strip({ key: "agents-head", direction: "col", gap: 10, px: 16, py: 10 }, children);
+    if (showsAll(state.projects))
+      return [head([scope]), ...drawProjects(kit, state.projects, act.projects, act.retry)];
+    const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) });
+    if (snapshot.agents.length === 0)
+      return [scope && head([scope]), message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
+    const working = snapshot.agents.filter((agent) => isActive(agent)).length;
+    const counted = muted(`${working} of ${snapshot.agents.length} working`);
+    const line = (children) => ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, children);
+    const start = head(scope ? [line([scope, button]), line([counted, usage()])] : [line([ui.row({ gap: 12, align: "center" }, [counted, usage()]), button])]);
+    const left = snapshot.agents.filter((agent) => shownStops(agent).some((row) => row.state === "stopped")).length;
+    const failures = left ? strip({ key: "failures", direction: "col", gap: 4, px: 16, py: 12, fill: "status-danger-bg", role: "status" }, [
+      ui.row({ gap: 8, align: "center" }, [dot("danger"), title(`${left} ${left === 1 ? "agent" : "agents"} stopped on an error`, { weight: "medium", color: "text-strong" })]),
+      muted("Try now continues an agent where it stopped.")
+    ]) : null;
+    const stopRow = (row) => {
+      const open = state.toggled.has(`error:${row.sessionID}`);
+      const stopped = row.state === "stopped";
+      const choose = (key, label, variant, run) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) });
+      const buttons = ui.frame({ direction: "row", wrap: true, gap: 4, align: "center" }, [
+        choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
+        stopped ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
+        row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now"))
+      ]);
+      return ui.frame({ key: `resume:${row.sessionID}`, w: "full", direction: narrow ? "col" : "row", gap: 8, px: 10, py: 8, radius: 6, align: narrow ? "start" : "center", fill: stopped ? "status-danger-bg" : "status-warning-bg" }, [
+        ui.col({ ...narrow ? { w: "full" } : grown, gap: 2 }, [
+          muted(resumeLine(row, now), { color: stopped ? "status-danger" : "status-warning" }),
+          open ? small(row.error, { color: "text-muted", selectable: true }) : null
+        ]),
+        buttons
+      ]);
+    };
+    const stateOfAgent = (agent) => {
+      const stops = shownStops(agent);
+      if (snapshot.questions.some((question) => question.status === "pending" && question.sessionID === agent.sessionID))
+        return ["Needs your answer", "warning"];
+      if (stops.some((row) => row.state === "stopped"))
+        return ["Stopped on an error", "danger"];
+      if (stops.length)
+        return ["Trying again", "warning"];
+      if (agent.stuck)
+        return ["Looks stuck", "warning"];
+      return isActive(agent) ? ["Working", "accent"] : ["Idle"];
+    };
+    return [
+      failures,
+      start,
+      ...snapshot.agents.map((agent) => {
+        const used = spend?.agents[agent.sessionID];
+        const [label, tone] = stateOfAgent(agent);
+        const row = `agent-row:${agent.sessionID}`;
+        const origin = dots(agent.role, agent.startedBy && `by ${agent.startedBy}`);
+        const picked = pick(row, agent.name);
+        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...picked ? { key: row, ...picked.props } : opensMenu(row, agent.name, (place) => act.agentMenu(agent, place)) }, [
+          picked?.mark ?? roleMark(agent.role),
+          ui.col({ ...grown, gap: 6 }, [
+            ui.row({ w: "full", gap: 8, align: "start" }, [
+              ui.frame({ ...grown, direction: "row", wrap: true, gap: 6, align: "center" }, [title(agent.name, { weight: "medium", color: "text-strong" }), origin ? muted(origin, { color: "text-faint" }) : null]),
+              chip(`state:${agent.sessionID}`, label, colorOf(tone, "icon-weak"), { mt: -2 })
+            ]),
+            small(dots(lastSeen(agent, now), used && spent(used)), { tabular: true, help: used && spendParts(used).join(`
+`) }),
+            agent.stuck ? muted(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
+            ...picked ? [] : shownStops(agent).map(stopRow),
+            agent.tasks.length && !picked ? ui.col({ key: "tasks", w: "full" }, agent.tasks.map((item) => {
+              const key = `agent:${agent.sessionID}:task:${item.id}`;
+              const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
+              return ui.frame({ w: "full", direction: "row", gap: 8, py: 3, radius: 4, align: "start", ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, [
+                ui.box({ w: 6, h: 6, radius: 3, mt: 5, fill: colorOf(taskTone2(item.status), "icon-weak") }),
+                ui.frame({ ...grown, direction: "row", wrap: true, gap: 6 }, [muted(item.title, { maxLines: 2, color: "text-chrome", shrink: true, minW: 0 }), muted(statusOf(item), { color: "text-faint" })]),
+                menuMark(key)
+              ]);
+            })) : null,
+            agent.prs.length && !picked ? ui.frame({ key: "prs", w: "full", direction: "row", wrap: true, gap: 6 }, agent.prs.map((item) => {
+              const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url));
+              const group = stateOf(item.state);
+              return chip(`agent:${agent.sessionID}:pr:${item.url}`, item.pr ? `#${item.pr}` : "PR", colorOf(stateTone(group?.urgency ?? 1), "icon-weak"), {
+                ...pressable(`${item.title}, ${group?.label ?? item.state}`, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)),
+                help: `${item.title} · ${group?.label ?? item.state}`
+              });
+            })) : null
+          ]),
+          menuMark(row)
+        ]);
+      })
+    ];
+  };
+  const queue = () => {
+    const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue;
+    const running = jobs.filter((job) => job.state === "running");
+    const waiting = jobs.filter((job) => job.state !== "running");
+    const row = (key, lead, label, meta, sessionID, ended = false) => {
+      const job = { id: key.slice(4), description: label, sessionID };
+      const picked = pick(key, label);
+      const menu = (place) => act.jobMenu(job, ended, place);
+      return listRow({ key, ...picked?.props ?? { ...pressable(`${label}, ${meta}`, () => act.output(job)), ...context(key, menu) } }, picked?.mark ?? lead, [title(label, { maxLines: 2 }), narrow ? small(meta, { maxLines: 2 }) : null], [narrow ? null : ending(meta), picked ? null : dotsButton(key, label, menu)]);
+    };
+    const section = (name, rows) => rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null;
+    const meter = (name, percent) => ui.col({ ...grown, gap: 8 }, [
+      ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { color: "text-chrome", tabular: true })]),
+      ui.progressBar({ value: percent, max: 100, height: 6, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name })
+    ]);
+    const { restart: hold } = snapshot.queue;
+    const link = (key, name, action, variant = "neutral") => ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) });
+    const restart = () => {
+      if (!hold)
+        return null;
+      if (hold.phase === "off")
+        return strip({ key: "restart", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+          ui.col({ ...grown, gap: 2 }, [
+            title("Restart OpenCode"),
+            hold.failed ? small(`Not restarted: ${hold.failed}`, { color: "status-danger" }) : small("Waits until agents and commands are done", { color: "text-muted" })
+          ]),
+          link("restart-idle", "Restart when idle", "idle")
+        ]);
+      const names = (label, list) => list.length ? muted(`${label}: ${list.join(", ")}`) : null;
+      const { target } = hold;
+      const heading = hold.phase === "ready" ? "Ready to restart" : target ? hold.phase === "restarting" ? "Updating the board" : "Waiting to update" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart";
+      return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
+          title(heading, { weight: "medium", ...grown }),
+          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
+          hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel")
+        ]),
+        target ? muted(`${target.commit} · ${target.title}`) : null,
+        names("Agents", hold.agents),
+        names("Commands", hold.commands),
+        hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
+        small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held")
+      ]);
+    };
+    const newVersion = () => {
+      const update = hold?.update;
+      if (!update || hold.target)
+        return null;
+      const { version, last, blocked } = update;
+      const words = version && updateWords(update);
+      if (!words && !last && !blocked)
+        return null;
+      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
+        ui.col({ ...grown, gap: 2 }, [
+          version ? title("New version of the board") : null,
+          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
+          words ? small(words, { maxLines: 2, color: version.checks === "failed" ? "status-danger" : "text-muted" }) : null,
+          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
+          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null
+        ]),
+        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
+        update.wanted ? link("update-cancel", "Cancel", "cancel") : null
+      ]);
+    };
+    return [
+      strip({ key: "load", direction: "col", gap: 10, px: 16, py: 14 }, [
+        ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
+        muted(`${used} of ${capacity} slots in use`),
+        error ? small(error, { color: "status-danger" }) : null
+      ]),
+      newVersion(),
+      restart(),
+      jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
+      section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
+      section("Waiting", waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
+      section("Finished", recent.map((job) => {
+        const result = outcome2(job);
+        return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID, true);
+      }))
+    ];
+  };
+  const KINDS = { task: "checklist", pr: "branch", command: "console", question: "speech-bubble", agent: "brain" };
+  const activity = () => {
+    const { activity: items, problem } = state.extras;
+    if (!items)
+      return problem ? message("circle-exclamation", "The activity did not load", problem, retry()) : ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]);
+    if (items.length === 0)
+      return message("clock", "No activity yet", "What your agents do appears here");
+    const spanOf = (at) => now - at < 3600000 ? "Last hour" : now - at < 86400000 ? "Last 24 hours" : "Earlier";
+    const rows = [];
+    for (const span of ["Last hour", "Last 24 hours", "Earlier"]) {
+      const inside = items.filter((item) => spanOf(item.at) === span);
+      if (inside.length)
+        rows.push({ span, count: inside.length }, ...inside);
+    }
+    return ui.virtualList({
+      key: "activity",
+      w: "full",
+      h: "full",
+      grow: 1,
+      minH: 0,
+      count: rows.length,
+      estimatedRowHeight: 34,
+      version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
+      rowKey: (index) => {
+        const row = rows[index];
+        return "span" in row ? row.span : `activity:${row.id}`;
+      },
+      renderRow: (index) => {
+        const row = rows[index];
+        if ("span" in row)
+          return listHeading(row.span, row.count);
+        const key = `activity:${row.id}`;
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, icon(KINDS[row.kind], row.tone), [
+          title(row.text, { maxLines: 2 }),
+          narrow ? small(dots(row.agent, ago(row.at, now))) : null
+        ], [narrow ? null : ending(dots(row.agent, ago(row.at, now)))]);
+      }
+    });
+  };
+  const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark, pick, dotsButton, context };
+  const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
+  const counts = snapshot.counts ?? countsOf(snapshot);
+  const numbers = {
+    questions: counts.questions,
+    goals: state.extras.goals?.filter(needsHuman).length ?? 0,
+    roadmap: counts.roadmap,
+    prs: counts.prs,
+    issues: state.extras.items?.issues.length ?? 0,
+    agents: counts.agents,
+    queue: snapshot.queue.jobs.length,
+    activity: 0
+  };
+  const offered = TABS.filter((item) => (item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem) && (item.id !== "issues" || !state.extras.noIssues));
+  const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
+    ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, offered.map((item) => {
+      const current = item.id === state.tab && !state.settings;
+      const iconOnly = narrow && !current;
+      const amount = numbers[item.id] && (!narrow || item.id === "questions" || item.id === "goals") ? String(numbers[item.id]) : "";
+      return ui.frame({
+        key: `tab-${item.id}`,
+        direction: "row",
+        h: 24,
+        px: (narrow ? 8 : 10) - (current ? 1 : 0),
+        gap: 4,
+        help: iconOnly ? item.label : undefined,
+        radius: 6,
+        align: "center",
+        role: "tab",
+        label: numbers[item.id] ? `${item.label}, ${numbers[item.id]}` : item.label,
+        focusable: true,
+        selected: current,
+        border: current ? "border-weak" : undefined,
+        hover: current ? undefined : "surface-hover",
+        onPress: on(() => act.tab(item.id))
+      }, [
+        iconOnly ? ui.icon(item.icon, { size: 16, color: "icon-base" }) : null,
+        iconOnly && !amount ? null : ui.text(iconOnly ? amount : [item.label, amount].filter(Boolean).join(" "), { size: 13, lineHeight: 16, color: current ? "text-strong" : "text-muted" })
+      ]);
+    }))
+  ]);
+  const root = (children) => ui.col({ key: "the-board", w: "full", h: "full", minH: 0, fill: "bg-base" }, children);
+  const loaded = feed.status();
+  if (feed.loadedAt() === 0) {
+    if (loaded === "missing")
+      return root([message("extensions", "The board is not on this server", "Add opencode-the-board to the plugins of this server's opencode.jsonc to see its board here", retry())]);
+    if (loaded === "offline")
+      return root([message("circle-exclamation", "Can't reach this server", "The board loads when the server is back", retry())]);
+    if (loaded === "error")
+      return root([message("circle-exclamation", "The board did not load", feed.error(), retry())]);
+    return root([ui.col({ w: "full", grow: 1, center: true, gap: 10 }, [ui.loader({ size: 16 }), title("Loading the board…", { color: "text-muted" })])]);
+  }
+  const banner = loaded === "ready" ? null : strip({ key: "stale", direction: "row", gap: 8, px: 16, py: 8, align: "center", role: "status" }, [
+    dot("warning"),
+    text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
+    retry()
+  ]);
+  const body = state.settings ? ui.col({ key: "body:settings", w: "full", grow: 1, minH: 0, scrollY: true, px: narrow ? 8 : 16, pt: 16, pb: 24 }, [state.settings]) : !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : state.tab === "goals" ? goals() : state.tab === "issues" ? drawIssues(kit, state.extras, act.items) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  const selectBar = () => {
+    const { keys, actions, sending } = selection;
+    if (!keys || state.settings)
+      return null;
+    const inline = actions.length > (narrow ? 2 : 4) ? actions.slice(0, narrow ? 1 : 3) : actions;
+    const rest = actions.slice(inline.length);
+    const labelOf = (action) => action.amount < keys.size ? `${action.label} (${action.amount})` : action.label;
+    const close = ui.iconButton({ key: "select-stop", icon: "close", variant: "ghost-muted", size: "small", label: "Stop selecting", help: "Stop selecting", onPress: on(act.select.stop) });
+    const bar = (children) => ui.frame({ key: "select-bar", w: "full", direction: "row", wrap: true, gap: 6, px: narrow ? 8 : 12, py: 8, align: "center", border: "border-weak", borderSides: [0.5, 0, 0, 0], role: "group", label: "Selected rows" }, children);
+    if (sending)
+      return bar([ui.loader({ size: 14 }), muted(`${sending.done} of ${sending.total} done`, { tabular: true, role: "status" })]);
+    return bar([
+      close,
+      muted(`${keys.size} selected`, { color: "text-strong", tabular: true, noWrap: true }),
+      ui.button({ key: "select-all", text: selection.all ? "Select none" : "Select all", size: "small", variant: "ghost", onPress: on(act.select.all) }),
+      ui.spacer({ grow: 1 }),
+      ...inline.map((action) => ui.button({ key: `select:${action.id}`, text: labelOf(action), size: "small", variant: action.danger ? "danger" : "neutral", onPress: on(() => act.select.run(action.id, `select:${action.id}`)) })),
+      rest.length ? ui.button({ key: "select-more", text: "More", size: "small", variant: "neutral", menuTrigger: true, onPress: on(() => act.select.more(rest.map((action) => action.id), "select-more")) }) : null
+    ]);
+  };
+  const selecting = !!selection.keys;
+  const selectButton = () => {
+    if (!selection.offered || state.settings)
+      return null;
+    const press = on(() => selecting ? act.select.stop() : act.select.start());
+    const variant = selecting ? "neutral" : "ghost-muted";
+    return props.width >= 820 ? ui.button({ key: "select", icon: "check", text: "Select", variant, size: "small", label: "Select several", onPress: press }) : ui.iconButton({ key: "select", icon: "check", variant, size: "small", label: "Select several", help: "Select several", onPress: press });
+  };
+  const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
+    tabs,
+    selectButton(),
+    props.width >= 820 ? ui.button({ key: "settings", icon: "settings-gear", text: "Settings", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", onPress: on(() => act.settings()) }) : ui.iconButton({ key: "settings", icon: "settings-gear", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
+  ]);
+  return root([header, ui.divider(), banner, body, selectBar()]);
+}
+
+// src/gui/bulk.ts
+var reason2 = (error) => error instanceof Error ? error.message : String(error);
+var statusItems = (current) => TASK_STATUSES.map((status) => ({ id: `status:${status.id}`, title: status.label, checked: status.id === current }));
+var parentsFor = (all, moved) => {
+  const inside = new Set(moved.map((task2) => task2.id));
+  for (const { task: task2 } of buildRoadmap(all))
+    if (task2.parent && inside.has(task2.parent))
+      inside.add(task2.id);
+  return all.filter((task2) => !task2.archived && !inside.has(task2.id));
+};
+var over = (goal) => goal.status === "done" || goal.status === "cancelled";
+function createBulk(ctx, host) {
+  const Dialog = ctx.GetService("Dialog");
+  const Toast = ctx.GetService("Toast");
+  const System = ctx.GetService("System");
+  let picking;
+  let sending;
+  const rowsOf = (feed) => {
+    const snapshot = feed.snapshot();
+    const { items, goals } = host.data(feed);
+    const tab = host.tab(feed);
+    if (tab === "questions")
+      return openQuestions(snapshot).map((question) => ({ key: `question:${question.id}`, on: "question", question }));
+    if (tab === "goals")
+      return (goals ?? []).filter((goal) => !over(goal) || host.goalsOver(feed)).map((goal) => ({ key: `goal:${goal.id}`, on: "goal", goal }));
+    if (tab === "roadmap") {
+      const { toggled, filter, archived } = host.roadmap();
+      const shown = outline(snapshot.tasks, toggled, filter).flatMap((row) => row.kind === "task" ? [row.task] : []);
+      const put = archived && !filter ? snapshot.tasks.filter((task2) => task2.archived) : [];
+      return [...shown, ...put].map((task2) => ({ key: `task:${task2.id}`, on: "task", task: task2 }));
+    }
+    if (tab === "prs")
+      return [
+        ...snapshot.entries.map((entry) => {
+          const item = pullOf(items, entry);
+          return { key: `pr:${entry.url}`, on: "item", target: item ? pullTarget(item, entry) : entryTarget(entry) };
+        }),
+        ...otherPulls(items, snapshot.entries).map((item) => ({ key: `other:${item.number}`, on: "item", target: pullTarget(item) }))
+      ];
+    if (tab === "issues")
+      return (items?.issues ?? []).map((item) => ({ key: `issue:${item.number}`, on: "item", target: issueTarget(item) }));
+    if (tab === "agents")
+      return host.everywhere() ? [] : snapshot.agents.map((agent) => ({ key: `agent-row:${agent.sessionID}`, on: "agent", agent }));
+    if (tab === "queue")
+      return [...snapshot.queue.jobs.map((job) => ({ job, ended: false })), ...snapshot.queue.recent.map((job) => ({ job, ended: true }))].map(({ job, ended }) => ({ key: `job:${job.id}`, on: "job", job: { id: job.id, description: job.description, ended } }));
+    return [];
+  };
+  const current = (feed) => picking?.feed === feed && picking.tab === host.tab(feed) ? picking : undefined;
+  const each = async (feed, rows, words, call) => {
+    if (sending || !rows.length)
+      return;
+    sending = { done: 0, total: rows.length };
+    host.changed();
+    const failed = [];
+    for (const row of rows) {
+      try {
+        await call(row);
+      } catch (error) {
+        failed.push({ key: row.key, why: `${nameOf(row)}: ${reason2(error)}` });
+      }
+      sending = { done: sending.done + 1, total: rows.length };
+      host.changed();
+    }
+    const went = rows.length - failed.length;
+    if (failed.length)
+      Toast.Error(went ? `${words.done} ${went} of ${count(rows.length, words.one, words.many)}` : words.failed, failed.slice(0, 3).map((item) => item.why).concat(failed.length > 3 ? [`${failed.length - 3} more`] : []).join(`
+`));
+    else
+      Toast.Success(`${words.done} ${count(went, words.one, words.many)}`);
+    picking = failed.length && picking?.feed === feed ? { ...picking, keys: new Set(failed.map((item) => item.key)) } : undefined;
+    await host.reload(feed);
+    sending = undefined;
+    host.changed();
+  };
+  const nameOf = (row) => row.on === "item" ? `#${row.target.number}` : row.on === "task" ? row.task.title : row.on === "agent" ? row.agent.name : row.on === "job" ? row.job.description : row.on === "goal" ? row.goal.title : row.question.question;
+  const sure = (title, confirmLabel, body, destructive = true) => host.answered(Dialog.ConfirmAsync({ title, body, confirmLabel, destructive }));
+  const forQuestions = (feed, rows) => {
+    const answer = (question) => answerOf(question, undefined, "");
+    const ready = rows.filter(({ question }) => answer(question) !== undefined);
+    return [
+      { id: "recommended", label: "Answer as recommended", icon: "circle-check", rows: ready, run: () => each(feed, ready, { done: "Answered", one: "question", failed: "Could not send the answers" }, ({ question }) => feed.run("answer", { id: question.id, answer: answer(question) })) },
+      {
+        id: "dismiss",
+        label: "Dismiss",
+        icon: "circle-x",
+        danger: true,
+        rows,
+        run: async () => {
+          if (await sure(`Dismiss ${count(rows.length, "question")}?`, "Dismiss", "The agents are told to decide without you."))
+            await each(feed, rows, { done: "Dismissed", one: "question", failed: "Could not dismiss the questions" }, ({ question }) => feed.run("dismiss", { id: question.id }));
+        }
+      }
+    ];
+  };
+  const forGoals = (feed, rows) => {
+    const open = rows.filter(({ goal }) => !over(goal));
+    const running = open.filter(({ goal }) => goal.status === "running" || goal.status === "planning");
+    const paused = open.filter(({ goal }) => goal.status === "paused");
+    const pause = (to) => ({ goal }) => feed.run("pauseGoal", { id: goal.id, paused: to });
+    return [
+      { id: "pause", label: "Pause", icon: "clock", rows: running, run: () => each(feed, running, { done: "Paused", one: "goal", failed: "Could not pause the goals" }, pause(true)) },
+      { id: "resume", label: "Resume", icon: "refresh", rows: paused, run: () => each(feed, paused, { done: "Resumed", one: "goal", failed: "Could not resume the goals" }, pause(false)) },
+      {
+        id: "cancel",
+        label: "Cancel goals",
+        icon: "circle-x",
+        danger: true,
+        rows: open,
+        run: async () => {
+          if (await sure(`Cancel ${count(open.length, "goal")}?`, "Cancel goals", "The steps that are not done are dropped."))
+            await each(feed, open, { done: "Cancelled", one: "goal", failed: "Could not cancel the goals" }, ({ goal }) => feed.run("cancelGoal", { id: goal.id }));
+        }
+      }
+    ];
+  };
+  const forTasks = (feed, rows) => {
+    const all = feed.snapshot().tasks;
+    const parents = new Map(all.map((task2) => [task2.id, task2.parent]));
+    const roots = (list) => {
+      const ids = new Set(list.map(({ task: task2 }) => task2.id));
+      const under = (id) => !!id && (ids.has(id) || under(parents.get(id)));
+      return list.filter(({ task: task2 }) => !under(task2.parent));
+    };
+    const open = rows.filter(({ task: task2 }) => !task2.archived);
+    const archivable = roots(rows.filter(({ task: task2 }) => canArchive(all, task2)));
+    const archived = roots(rows.filter(({ task: task2 }) => task2.archived));
+    const tops = roots(rows);
+    return [
+      {
+        id: "status",
+        label: "Set status",
+        icon: "checklist",
+        rows: open,
+        run: async (place) => {
+          const choice = await host.menus.open(place, { minWidth: 160, items: statusItems() });
+          const status = TASK_STATUSES.find((item) => `status:${item.id}` === choice);
+          if (status)
+            await each(feed, open, { done: `Set to ${status.label}:`, one: "task", failed: "Could not change the tasks" }, ({ task: task2 }) => feed.run("saveTask", { id: task2.id, status: status.id }));
+        }
+      },
+      { id: "archive", label: "Archive", icon: "archive", rows: archivable, run: () => each(feed, archivable, { done: "Archived", one: "task", failed: "Could not archive the tasks" }, ({ task: task2 }) => feed.run("archive", { id: task2.id })) },
+      { id: "restore", label: "Restore", icon: "refresh", rows: archived, run: () => each(feed, archived, { done: "Restored", one: "task", failed: "Could not restore the tasks" }, ({ task: task2 }) => feed.run("unarchive", { id: task2.id })) },
+      {
+        id: "move",
+        label: "Move under",
+        icon: "chevron-right",
+        rows: open,
+        run: async () => {
+          const moved = roots(open);
+          const options = [{ value: "", label: "Top level" }, ...parentsFor(all, moved.map(({ task: task2 }) => task2)).map((task2) => ({ value: task2.id, label: task2.title }))];
+          const parent = await host.answered(Dialog.SelectAsync({ title: `Move ${count(moved.length, "task")} under`, options }));
+          if (typeof parent === "string")
+            await each(feed, moved, { done: "Moved", one: "task", failed: "Could not move the tasks" }, ({ task: task2 }) => feed.run("saveTask", { id: task2.id, parent }));
+        }
+      },
+      { id: "copy", label: "Copy titles", icon: "copy", rows, run: async () => copy(rows.map(({ task: task2 }) => task2.title), "title") },
+      {
+        id: "delete",
+        label: "Delete",
+        icon: "trash",
+        danger: true,
+        rows,
+        run: async () => {
+          if (await sure(`Delete ${count(rows.length, "task")}?`, "Delete tasks", "Their subtasks go with them. PRs stay open on their host."))
+            await each(feed, tops, { done: "Deleted", one: "task", failed: "Could not delete the tasks" }, ({ task: task2 }) => feed.run("deleteTask", { id: task2.id }));
+        }
+      }
+    ];
+  };
+  const copy = (lines, one) => {
+    System.CopyText(lines.join(`
+`));
+    Toast.Success(`Copied ${count(lines.length, one)}`);
+  };
+  const forItems = (feed, rows) => {
+    const { acts } = host.data(feed);
+    const issues = rows[0]?.target.on === "issue";
+    const one = issues ? "issue" : "PR";
+    const ours = acts ? rows.filter(({ target }) => !!target.item) : [];
+    const start = (kind) => {
+      const fit = ours.filter(({ target }) => {
+        const { main, more } = rowButtons(target.on, workFor(acts, target.url), target.head, target.entry?.state);
+        return main === kind || more.includes(kind);
+      });
+      return {
+        id: kind,
+        label: KINDS[kind].label,
+        icon: kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line",
+        rows: fit,
+        run: async () => {
+          if (!await sure(`${KINDS[kind].label} ${count(fit.length, one)}?`, KINDS[kind].label, `An agent starts on each ${one}.`, false))
+            return;
+          await each(feed, fit, { done: "Started on", one, failed: "Could not start the agents" }, ({ target }) => {
+            const role = acts.roles.find((item) => item.kind === kind)?.standard;
+            return feed.run("startAction", { kind, number: target.number, ...role ? { role } : {}, ...kind === "implement" ? {} : { post: acts.post[kind] ?? false } });
+          });
+        }
+      };
+    };
+    const holds = issues ? [] : ours.filter(({ target }) => !!holding(acts, target.url).offer);
+    const held = holds.filter(({ target }) => holding(acts, target.url).held);
+    const free = holds.filter(({ target }) => !holding(acts, target.url).held);
+    const hold = (to) => ({ target }) => feed.run("holdPr", { url: target.url, held: to }, 60);
+    const listed = rows.filter(({ target }) => !!target.entry);
+    return [
+      ...issues ? [start("implement"), start("investigate")] : [start("review"), start("fix")],
+      {
+        id: "comment",
+        label: "Comment",
+        icon: "comment",
+        rows: ours,
+        run: async () => {
+          const body = await host.compose({ title: `Comment on ${count(ours.length, one)}`, placeholder: "Comment", label: "Comment", confirm: "Comment" });
+          if (body)
+            await each(feed, ours, { done: "Commented on", one, failed: "Could not comment" }, ({ target }) => feed.run("commentItem", { on: target.on, number: target.number, body }, 60));
+        }
+      },
+      { id: "hold", label: "Hold", icon: "stop", rows: free, run: () => each(feed, free, { done: "On hold:", one, failed: "Could not hold the PRs" }, hold(true)) },
+      { id: "release", label: "Release", icon: "circle-check", rows: held, run: () => each(feed, held, { done: "Released", one, failed: "Could not release the PRs" }, hold(false)) },
+      { id: "copy", label: "Copy links", icon: "copy", rows, run: async () => copy(rows.map(({ target }) => target.url), "link") },
+      {
+        id: "remove",
+        label: "Remove from board",
+        icon: "trash",
+        rows: listed,
+        run: async () => {
+          if (await sure(`Remove ${count(listed.length, one)} from the board?`, "Remove", "They stay open on their host."))
+            await each(feed, listed, { done: "Removed", one, failed: "Could not remove the PRs" }, ({ target }) => feed.run("remove", { url: target.url }));
+        }
+      },
+      {
+        id: "close",
+        label: "Close",
+        icon: "circle-x",
+        danger: true,
+        rows: ours,
+        run: async () => {
+          const typed = await host.answered(Dialog.PromptAsync({ title: `Close ${count(ours.length, one)}?`, body: "Add a comment to say why, or leave it empty.", placeholder: "Comment", confirmLabel: `Close ${count(ours.length, one)}` }));
+          if (typeof typed !== "string")
+            return;
+          const comment = typed.trim();
+          await each(feed, ours, { done: "Closed", one, failed: `Could not close the ${one}s` }, ({ target }) => feed.run("closeItem", { on: target.on, number: target.number, ...comment ? { comment } : {} }, 60));
+        }
+      }
+    ];
+  };
+  const forAgents = (feed, rows) => {
+    const busy = rows.filter(({ agent }) => agent.busy);
+    const failed = rows.filter(({ agent }) => stoppedIn(agent).length);
+    const quiet = rows.filter(({ agent }) => canPutAway(feed, agent));
+    return [
+      {
+        id: "message",
+        label: "Message",
+        icon: "pencil-line",
+        rows,
+        run: async () => {
+          const text = await host.compose({ title: `Message ${count(rows.length, "agent")}`, hint: "Each of them gets it. Those that are idle start working on it at once.", placeholder: "What should they do?", label: "Message", confirm: "Send" });
+          if (text)
+            await each(feed, rows, { done: "Sent to", one: "agent", failed: "Could not send the message" }, ({ agent }) => feed.run("messageAgent", { sessionID: agent.sessionID, text }));
+        }
+      },
+      {
+        id: "resume",
+        label: "Try now",
+        icon: "refresh",
+        rows: failed,
+        run: () => each(feed, failed, { done: "Continuing", one: "agent", failed: "Could not continue the agents" }, async ({ agent }) => {
+          for (const sessionID of stoppedIn(agent))
+            await feed.run("resumeAgent", { sessionID, action: "now" });
+        })
+      },
+      { id: "archive", label: "Archive", icon: "archive", rows: quiet, run: () => each(feed, quiet, { done: "Archived", one: "agent", failed: "Could not archive the agents" }, ({ agent }) => feed.run("archiveAgent", { sessionID: agent.sessionID })) },
+      {
+        id: "stop",
+        label: "Stop",
+        icon: "stop",
+        danger: true,
+        rows: busy,
+        run: async () => {
+          if (await sure(`Stop ${count(busy.length, "agent")}?`, "Stop agents", busy.map(({ agent }) => agent.name).join(", ")))
+            await each(feed, busy, { done: "Stopped", one: "agent", failed: "Could not stop the agents" }, ({ agent }) => feed.run("stopAgent", { sessionID: agent.sessionID }));
+        }
+      }
+    ];
+  };
+  const forJobs = (feed, rows) => {
+    const ended = rows.filter(({ job }) => job.ended);
+    const live = rows.filter(({ job }) => !job.ended);
+    return [
+      { id: "again", label: "Run again", icon: "refresh", rows: ended, run: () => each(feed, ended, { done: "Queued", one: "command", failed: "Could not run the commands again" }, ({ job }) => feed.run("rerunJob", { id: job.id })) },
+      {
+        id: "cancel",
+        label: "Cancel commands",
+        icon: "circle-x",
+        danger: true,
+        rows: live,
+        run: async () => {
+          if (await sure(`Cancel ${count(live.length, "command")}?`, "Cancel commands"))
+            await each(feed, live, { done: "Cancelled", one: "command", failed: "Could not cancel the commands" }, ({ job }) => feed.run("cancelJob", { id: job.id }));
+        }
+      }
+    ];
+  };
+  const workOf = (feed, rows) => {
+    const of = (on) => rows.filter((row) => row.on === on);
+    if (!rows.length)
+      return [];
+    const list = { question: () => forQuestions(feed, of("question")), goal: () => forGoals(feed, of("goal")), task: () => forTasks(feed, of("task")), item: () => forItems(feed, of("item")), agent: () => forAgents(feed, of("agent")), job: () => forJobs(feed, of("job")) }[rows[0].on]();
+    return list.filter((work) => work.rows.length);
+  };
+  const picked = (feed) => {
+    const mine = current(feed);
+    return mine ? rowsOf(feed).filter((row) => mine.keys.has(row.key)) : [];
+  };
+  const set = (feed, keys) => {
+    if (sending)
+      return;
+    picking = { feed, tab: host.tab(feed), keys: new Set(keys) };
+    host.changed();
+  };
+  const actions = (feed) => ({
+    start: (key) => set(feed, key ? [key] : []),
+    toggle(key) {
+      const keys = new Set(current(feed)?.keys);
+      if (!keys.delete(key))
+        keys.add(key);
+      set(feed, keys);
+    },
+    all() {
+      const rows = rowsOf(feed);
+      set(feed, picked(feed).length === rows.length ? [] : rows.map((row) => row.key));
+    },
+    stop() {
+      if (sending)
+        return;
+      picking = undefined;
+      host.changed();
+    },
+    run: (id, place) => void workOf(feed, picked(feed)).find((work) => work.id === id)?.run(place),
+    async more(ids, place) {
+      const work = workOf(feed, picked(feed)).filter((item) => ids.includes(item.id));
+      const calm = work.filter((item) => !item.danger);
+      const harsh = work.filter((item) => item.danger);
+      const entry = (item) => ({ id: item.id, title: item.label, icon: item.icon, danger: item.danger, detail: String(item.rows.length) });
+      const choice = await host.menus.open(place, { minWidth: 200, items: [...calm.map(entry), ...calm.length && harsh.length ? [{ kind: "separator" }] : [], ...harsh.map(entry)] });
+      await work.find((item) => item.id === choice)?.run(place);
+    }
+  });
+  return {
+    actions,
+    state(feed) {
+      const rows = rowsOf(feed);
+      const mine = current(feed);
+      if (!mine)
+        return { offered: rows.length > 0, actions: [] };
+      const chosen = rows.filter((row) => mine.keys.has(row.key));
+      return {
+        offered: true,
+        keys: new Set(chosen.map((row) => row.key)),
+        all: rows.length > 0 && chosen.length === rows.length,
+        actions: workOf(feed, chosen).map(({ id, label, icon, danger, rows: on }) => ({ id, label, icon, danger, amount: on.length })),
+        sending
+      };
+    }
+  };
+}
+var stoppedIn = (agent) => shownStops(agent).filter((row) => row.state === "stopped").map((row) => row.sessionID);
+var canPutAway = (feed, agent) => !isActive(agent) && !openQuestions(feed.snapshot()).some((question) => question.sessionID === agent.sessionID) && !feed.snapshot().queue.jobs.some((job) => job.sessionID === agent.sessionID);
+
+// src/patch.ts
+function wholePatch(file, patch) {
+  const body = patch.endsWith(`
+`) ? patch : `${patch}
+`;
+  if (/^(diff --git|--- )/.test(body))
+    return body;
+  const before = file.oldPath ?? file.path;
+  return `diff --git a/${before} b/${file.path}
+--- ${file.status === "added" ? "/dev/null" : `a/${before}`}
++++ ${file.status === "removed" ? "/dev/null" : `b/${file.path}`}
+${body}`;
+}
+function codeLines(patch) {
+  const lines = [];
+  let before = 0;
+  let after = 0;
+  let left = 0;
+  let right = 0;
+  for (const line of patch.split(`
+`)) {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      before = Number(hunk[1]);
+      left = Number(hunk[2] ?? 1);
+      after = Number(hunk[3]);
+      right = Number(hunk[4] ?? 1);
+      continue;
+    }
+    if (left <= 0 && right <= 0)
+      continue;
+    const sign = line[0];
+    if (sign === "\\")
+      continue;
+    const text = line.slice(1);
+    if (sign === "-")
+      lines.push({ old: before++, text }), left--;
+    else if (sign === "+")
+      lines.push({ new: after++, text }), right--;
+    else
+      lines.push({ old: before++, new: after++, text }), left--, right--;
+  }
+  return lines;
+}
+
+// src/comments.ts
+var MAX_COMMENTS = 50;
+var MAX_COMMENT_CHARS = 4000;
+var MAX_QUOTE_CHARS = 2000;
+function parseLines(typed) {
+  if (!typed.trim())
+    return {};
+  const found = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(typed);
+  const line = Number(found?.[1]);
+  const endLine = Number(found?.[2] ?? line);
+  if (!found || line < 1 || endLine < line)
+    return;
+  return { line, ...endLine > line ? { endLine } : {} };
+}
+function quoteLines(patch, side, line, endLine = line) {
+  const found = codeLines(patch).filter((item) => item[side] !== undefined && item[side] >= line && item[side] <= endLine);
+  if (found[0]?.[side] !== line || found.at(-1)?.[side] !== endLine)
+    return;
+  const quote = found.map((item) => item.text).join(`
+`);
+  return quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote;
+}
+function commentPlace({ line, endLine, side }) {
+  if (!line)
+    return "";
+  const lines = endLine && endLine !== line ? `lines ${line}-${endLine}` : `line ${line}`;
+  return side === "old" ? `${lines} before the change` : lines;
+}
+
+// src/gui/changes.ts
+var CHANGES = "changes";
+var READ_SEC = 60;
+var reason3 = (error) => error instanceof Error ? error.message : String(error);
+function createChanges(ctx, ui, act) {
+  const Dialog = ctx.GetService("Dialog");
+  const Diff = ctx.GetService("Diff");
+  const Toast = ctx.GetService("Toast");
+  const changed = ctx.CreateSignal();
+  const lines = ctx.CreateEditor();
+  const words = ctx.CreateEditor();
+  const { muted, heading, counts, note, card, fileList, fileBar, diffBox } = fileParts(ui);
+  let shown;
+  const drafts = new Map;
+  const typed = new Map;
+  const commentsOf = (mine) => drafts.get(mine.key) ?? [];
+  const typedKey = (mine, path) => `${mine.key}\x00${path}`;
+  const putAway = () => {
+    if (shown?.file)
+      typed.set(typedKey(shown, shown.file.path), { lines: lines.Text(), words: words.Text(), side: shown.side });
+  };
+  const read = async (mine) => {
+    mine.changes = undefined;
+    mine.problem = undefined;
+    changed.Fire();
+    try {
+      mine.changes = await mine.feed.run("agentChanges", { sessionID: mine.agent.sessionID }, READ_SEC);
+    } catch (error) {
+      mine.problem = reason3(error);
+    }
+    if (shown === mine)
+      changed.Fire();
+  };
+  const readFile = async (mine, file) => {
+    mine.diff = undefined;
+    mine.at = 0;
+    changed.Fire();
+    let diff;
+    try {
+      const answer = await mine.feed.run("agentDiff", { sessionID: mine.agent.sessionID, path: file.path }, READ_SEC);
+      diff = { answer, documents: answer.patches.map((patch) => Diff.FromPatch(patch)) };
+    } catch (error) {
+      diff = { failed: reason3(error) };
+    }
+    if (shown !== mine || mine.file !== file)
+      return;
+    mine.diff = diff;
+    mine.at = "answer" in diff ? Math.max(0, diff.documents.length - 1) : 0;
+    changed.Fire();
+  };
+  const openFile = (mine, file) => {
+    mine.file = file;
+    const kept = typed.get(typedKey(mine, file.path));
+    lines.SetText(kept?.lines ?? "");
+    words.SetText(kept?.words ?? "");
+    mine.side = kept?.side ?? "new";
+    readFile(mine, file);
+  };
+  const toList = (mine) => {
+    putAway();
+    mine.file = undefined;
+    changed.Fire();
+  };
+  const patchShown = (mine) => mine.diff && "answer" in mine.diff ? mine.diff.answer.patches[mine.at] : undefined;
+  const pending = (mine) => {
+    const place = parseLines(lines.Text());
+    if (!place)
+      return { problem: "Type a line or a range, such as 12-18." };
+    let quote;
+    if (place.line) {
+      const patch = patchShown(mine);
+      quote = patch === undefined ? undefined : quoteLines(patch, mine.side, place.line, place.endLine);
+      if (quote === undefined)
+        return { problem: "Those lines are not in this diff." };
+    }
+    const text = words.Text().trim();
+    if (!text)
+      return { quote };
+    if (text.length > MAX_COMMENT_CHARS)
+      return { quote, problem: `A comment holds ${MAX_COMMENT_CHARS} characters.` };
+    if (commentsOf(mine).length >= MAX_COMMENTS)
+      return { quote, problem: `Send these first: a message holds ${MAX_COMMENTS} comments.` };
+    const side = place.line && mine.side === "old" ? { side: mine.side } : {};
+    return { quote, comment: { file: mine.file.path, ...place, ...side, ...quote ? { quote } : {}, text } };
+  };
+  const add = (mine) => {
+    const { comment } = mine.file ? pending(mine) : {};
+    if (!comment)
+      return;
+    drafts.set(mine.key, [...commentsOf(mine), comment]);
+    typed.delete(typedKey(mine, comment.file));
+    lines.SetText("");
+    words.SetText("");
+    changed.Fire();
+  };
+  const remove = (mine, comment) => {
+    drafts.set(mine.key, commentsOf(mine).filter((item) => item !== comment));
+    changed.Fire();
+  };
+  const close = () => {
+    putAway();
+    shown = undefined;
+    Dialog.Close();
+    act.closed();
+  };
+  const send = async (mine) => {
+    const comments = commentsOf(mine);
+    if (!comments.length || mine.sending)
+      return;
+    mine.sending = true;
+    mine.problem = undefined;
+    changed.Fire();
+    try {
+      await mine.feed.run("commentAgent", { sessionID: mine.agent.sessionID, comments });
+      drafts.set(mine.key, commentsOf(mine).filter((item) => !comments.includes(item)));
+      Toast.Success(`Sent ${count(comments.length, "comment")} to ${mine.agent.name}`);
+      if (shown === mine)
+        close();
+      act.sent(mine.feed);
+    } catch (error) {
+      mine.problem = `Could not send: ${reason3(error)}`;
+      if (shown !== mine)
+        Toast.Error("Could not send the comments", reason3(error));
+    } finally {
+      mine.sending = false;
+      changed.Fire();
+    }
+  };
+  ctx.AddDialog({
+    id: CHANGES,
+    size: "x-large",
+    onDismiss: () => {
+      putAway();
+      shown = undefined;
+      act.closed();
+    },
+    render: (view) => {
+      changed.Version();
+      lines.Version();
+      words.Version();
+      if (!shown)
+        return null;
+      const mine = shown;
+      const { changes, file, diff } = mine;
+      const on = (run) => view.Handler(run);
+      const comments = commentsOf(mine);
+      const draftList = (items, named) => card("drafts", items.map((comment, index) => {
+        const place = [named ? comment.file : "", commentPlace(comment) || "whole file"].filter(Boolean).join(", ");
+        return ui.row({ key: `draft:${index}`, w: "full", gap: 8, px: 12, py: 7, align: "start" }, [
+          ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+            muted(place),
+            ui.text(comment.text, { size: 13, lineHeight: 18, color: "text-base", wrap: true, maxLines: 4 })
+          ]),
+          ui.iconButton({ key: `draft-remove:${index}`, icon: "trash", variant: "ghost-muted", label: "Remove comment", help: "Remove comment", disabled: mine.sending, onPress: on(() => remove(mine, comment)) })
+        ]);
+      }));
+      const list = (loaded) => ui.col({ key: "list", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
+        loaded.note ? muted(loaded.note) : null,
+        loaded.files.length ? heading(count(loaded.files.length + loaded.omitted, "changed file"), counts(loaded.files.reduce((sum, item) => ({ additions: sum.additions + item.additions, deletions: sum.deletions + item.deletions }), { additions: 0, deletions: 0 }))) : heading("No changes"),
+        loaded.files.length ? fileList(loaded.files, (item) => on(() => openFile(mine, item)), (item) => {
+          const own = comments.filter((comment) => comment.file === item.path).length;
+          return own ? muted(count(own, "comment"), { wrap: false, color: "text-strong" }) : null;
+        }) : null,
+        loaded.omitted ? muted(`${count(loaded.omitted, "more file")} not listed`) : null,
+        comments.length ? heading("Comments") : null,
+        comments.length ? draftList(comments, true) : null
+      ]);
+      const fileView = (open) => {
+        const documents = diff && "answer" in diff ? diff.documents : [];
+        const document = documents[mine.at];
+        const { quote, comment, problem } = pending(mine);
+        const own = comments.filter((item) => item.file === open.path);
+        const step = (by) => on(() => {
+          mine.at += by;
+          changed.Fire();
+        });
+        return ui.col({ key: "file", w: "full", grow: 1, minH: 0, shrink: true, gap: 8 }, [
+          fileBar(open, on(() => toList(mine))),
+          diff && "answer" in diff && diff.answer.cut ? note(diff.answer.note, "warning") : null,
+          documents.length > 1 ? ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.iconButton({ key: "change-earlier", icon: "chevron-left", variant: "ghost", label: "Earlier change", help: "Earlier change", disabled: mine.at === 0, onPress: step(-1) }),
+            muted(`Change ${mine.at + 1} of ${documents.length}`, { wrap: false }),
+            ui.iconButton({ key: "change-later", icon: "chevron-right", variant: "ghost", label: "Later change", help: "Later change", disabled: mine.at === documents.length - 1, onPress: step(1) })
+          ]) : null,
+          !diff ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : "failed" in diff ? note(diff.failed, "danger") : document ? diffBox(open.path, document) : muted(diff.answer.note || "No text changes"),
+          own.length ? ui.col({ w: "full", maxH: 120, shrink: true, scrollY: true }, [draftList(own, false)]) : null,
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.field({ key: "comment-lines", grow: 1, shrink: true, minW: 0, editor: lines, placeholder: "Line, such as 12 or 12-18", label: "Line or range" }),
+            ui.select({
+              key: "comment-side",
+              label: "Line numbers",
+              maxW: 140,
+              value: mine.side,
+              options: [{ value: "new", label: "New lines" }, { value: "old", label: "Old lines" }],
+              onChange: view.Handler((event) => {
+                mine.side = event.value === "old" ? "old" : "new";
+                changed.Fire();
+              })
+            })
+          ]),
+          quote !== undefined ? ui.text(quote || "(empty line)", { w: "full", mono: true, size: 12, lineHeight: 18, color: "text-base", wrap: true, maxLines: 3 }) : null,
+          ui.field({ key: "comment-text", w: "full", minH: 60, maxH: 140, editor: words, multiline: true, placeholder: "What should change?", label: "Comment", onSubmit: on(() => add(mine)) }),
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            muted(problem ?? (lines.Text().trim() ? "" : "Without a line the comment is on the whole file."), { grow: 1, shrink: true, minW: 0 }),
+            ui.button({ key: "comment-add", text: "Add comment", variant: "neutral", disabled: !comment, onPress: on(() => add(mine)) })
+          ])
+        ]);
+      };
+      const about = changes && changes.source === "copy" ? dots(changes.branch, changes.base ? `since ${changes.base.slice(0, 7)}` : "") : "";
+      return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.row({ w: "full", gap: 8, align: "start" }, [
+          ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
+            ui.text(`Changes by ${mine.agent.name}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true, maxLines: 2 }),
+            about ? muted(about) : null
+          ]),
+          ui.iconButton({
+            key: "changes-reload",
+            icon: "refresh",
+            variant: "ghost-muted",
+            label: "Reload",
+            help: "Reload",
+            disabled: mine.sending,
+            onPress: on(() => {
+              read(mine);
+              if (mine.file)
+                readFile(mine, mine.file);
+            })
+          })
+        ]),
+        mine.problem ? note(mine.problem, "danger") : null,
+        changes ? file ? fileView(file) : list(changes) : ui.col({ w: "full", grow: 1, center: true }, [mine.problem ? null : ui.loader({ size: 16 })]),
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({ key: "changes-close", text: "Close", variant: "ghost", onPress: on(close) }),
+          ui.button({
+            key: "changes-send",
+            text: comments.length ? `Send ${count(comments.length, "comment")}` : "Send comments",
+            variant: "primary",
+            disabled: !comments.length,
+            loading: mine.sending,
+            onPress: on(() => void send(mine))
+          })
+        ])
+      ]);
+    }
+  });
+  return (feed, agent) => {
+    shown = { feed, agent, key: `${feed.server}\x00${agent.sessionID}`, at: 0, side: "new", sending: false };
+    Dialog.Open(CHANGES);
+    read(shown);
+  };
+}
+
+// src/gui/compose.ts
+var COMPOSE = "compose";
+function createCompose(ctx, ui, closed) {
+  const Dialog = ctx.GetService("Dialog");
+  const text = ctx.CreateEditor();
+  const changed = ctx.CreateSignal();
+  let open;
+  const finish = (value) => {
+    const current = open;
+    open = undefined;
+    if (!current)
+      return;
+    current.resolve(value?.trim() || (value !== undefined && current.draft.empty ? "" : undefined));
+    closed();
+  };
+  const send = () => {
+    if (!text.Text().trim() && !open?.draft.empty)
+      return;
+    finish(text.Text());
+    Dialog.Close();
+  };
+  ctx.AddDialog({
+    id: COMPOSE,
+    onDismiss: () => finish(undefined),
+    render: (view) => {
+      if (!open)
+        return null;
+      changed.Version();
+      const { draft } = open;
+      const { choice } = draft;
+      const chosen = choice?.options.find((option) => option.value === choice.value);
+      const hint = chosen?.hint ?? draft.hint;
+      return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.col({ w: "full", gap: 4 }, [
+          ui.text(draft.title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
+          hint ? ui.text(hint, { size: 13, lineHeight: 18, color: "text-muted", wrap: true }) : null
+        ]),
+        ui.field({ key: "compose-text", w: "full", minH: 140, maxH: 320, editor: text, multiline: true, placeholder: draft.placeholder, label: draft.label, onSubmit: view.Handler(send) }),
+        choice ? ui.row({ w: "full", gap: 12, align: "center" }, [
+          ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+            ui.text(choice.label, { size: 13, lineHeight: 16, color: "text-strong" }),
+            chosen?.note ? ui.text(chosen.note, { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null
+          ]),
+          ui.select({
+            key: "compose-choice",
+            label: choice.label,
+            maxW: 180,
+            value: choice.value,
+            options: choice.options.map(({ value, label }) => ({ value, label })),
+            onChange: view.Handler((event) => {
+              choice.value = String(event.value);
+              changed.Fire();
+            })
+          })
+        ]) : null,
+        ui.row({ w: "full", gap: 8, justify: "end" }, [
+          ui.button({
+            key: "compose-cancel",
+            text: "Cancel",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              finish(undefined);
+              Dialog.Close();
+            })
+          }),
+          ui.button({ key: "compose-send", text: draft.confirm, variant: "primary", disabled: !text.Text().trim() && !draft.empty, onPress: view.Handler(send) })
+        ])
+      ]);
+    }
+  });
+  return (draft) => new Promise((resolve) => {
+    finish(undefined);
+    text.SetText(draft.initial ?? "");
+    open = { draft, resolve };
+    Dialog.Open(COMPOSE);
+  });
+}
+
+// src/gui/extras.ts
+var SPEND_MS = 5000;
+var NO_GOALS_MS = 60000;
+function createExtras(now, onChange) {
+  const held = new Map;
+  const of = (feed) => {
+    let mine = held.get(feed);
+    if (!mine)
+      held.set(feed, mine = { asked: -Infinity, goalsAsked: -Infinity, goalsStale: true, issuesAsked: -Infinity });
+    return mine;
+  };
+  const readGoals = async (feed) => {
+    const mine = of(feed);
+    if (mine.noGoals && now() - mine.goalsAsked < NO_GOALS_MS)
+      return;
+    mine.goalsAsked = now();
+    mine.goalsStale = false;
+    const before = JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]);
+    try {
+      mine.goals = (await feed.run("goals", {})).goals;
+      mine.goalsProblem = undefined;
+      mine.noGoals = false;
+    } catch (error) {
+      const failure = failureOfError(error);
+      if (failure === "no-method") {
+        mine.noGoals = true;
+        mine.goals = mine.goalsProblem = undefined;
+      } else if (failure === "error")
+        mine.goalsProblem = error.message;
+      else
+        mine.goalsStale = true;
+    }
+    if (JSON.stringify([mine.goals, mine.goalsProblem, mine.noGoals]) !== before)
+      onChange();
+  };
+  const goals = (feed) => {
+    const mine = of(feed);
+    return mine.reading = (mine.reading ?? Promise.resolve()).then(() => readGoals(feed));
+  };
+  const spend = async (feed) => {
+    const mine = of(feed);
+    if (now() - mine.asked < SPEND_MS - 500)
+      return;
+    mine.asked = now();
+    const answer = await feed.run("spend", { have: mine.spendHash }).catch(() => {
+      return;
+    });
+    if (!answer?.data)
+      return;
+    mine.spendHash = answer.hash;
+    mine.spend = answer.data;
+    onChange();
+  };
+  const activity = async (feed) => {
+    const mine = of(feed);
+    try {
+      const answer = await feed.run("activity", { have: mine.activityHash });
+      if (!answer.items && !mine.problem)
+        return;
+      mine.problem = undefined;
+      if (answer.items) {
+        mine.activityHash = answer.hash;
+        mine.activity = answer.items;
+      }
+    } catch (error) {
+      mine.problem = error instanceof Error ? error.message : String(error);
+    }
+    onChange();
+  };
+  const acts = async (feed) => {
+    const mine = of(feed);
+    if (mine.noIssues && now() - mine.issuesAsked < NO_GOALS_MS)
+      return;
+    mine.issuesAsked = now();
+    const before = JSON.stringify([mine.acts, mine.noIssues]);
+    try {
+      const answer = await feed.run("actions", {});
+      if (Array.isArray(answer.actions))
+        mine.acts = answer;
+      mine.noIssues = false;
+    } catch (error) {
+      if (failureOfError(error) === "no-method") {
+        mine.noIssues = true;
+        mine.acts = mine.items = undefined;
+      }
+    }
+    if (JSON.stringify([mine.acts, mine.noIssues]) !== before)
+      onChange();
+  };
+  const items = async (feed, fresh = false) => {
+    const mine = of(feed);
+    if (mine.noIssues)
+      return;
+    const before = JSON.stringify(mine.items);
+    try {
+      const answer = await feed.run("hostItems", fresh ? { fresh: true } : {});
+      if (Array.isArray(answer.issues) && Array.isArray(answer.pulls))
+        mine.items = answer;
+    } catch (error) {
+      const failure = failureOfError(error);
+      if (failure === "error")
+        mine.items = { issues: [], pulls: [], problem: error.message };
+    }
+    if (JSON.stringify(mine.items) !== before)
+      onChange();
+  };
+  const lists = (feed, fresh = false) => {
+    const mine = of(feed);
+    return mine.listing = (mine.listing ?? Promise.resolve()).then(async () => {
+      await acts(feed);
+      await items(feed, fresh);
+    });
+  };
+  return {
+    of: (feed) => of(feed),
+    lists,
+    goals,
+    changed: (feed) => {
+      of(feed).goalsStale = true;
+    },
+    load: async (feed, tab) => {
+      await Promise.all([
+        tab === "goals" || of(feed).goalsStale ? goals(feed) : undefined,
+        tab === "activity" ? activity(feed) : tab === "agents" || tab === "roadmap" ? spend(feed) : undefined,
+        tab === "issues" || tab === "prs" ? lists(feed) : tab === "agents" || tab === "roadmap" ? acts(feed) : undefined
+      ]);
+    }
   };
 }
 
@@ -2311,38 +3703,6 @@ var KEEP = 100;
 var claim = (claims, key) => claims.includes(key) ? undefined : [...claims, key].slice(-KEEP);
 var questionTitle = (question) => `${question.agent ?? "An agent"} has a question`;
 
-// src/gui/menu.ts
-var spotKey = ({ key, x, y }) => `spot:${key}:${x},${y}`;
-var FRESH_MS = 1000;
-var DRAWN_SEC = 0.05;
-function createMenus(input) {
-  let hovered = false;
-  let last;
-  return {
-    mouse: () => hovered && !input.narrow(),
-    spot: () => last,
-    hover() {
-      if (hovered)
-        return;
-      hovered = true;
-      input.redraw();
-    },
-    down(spot) {
-      last = { ...spot, at: input.now() };
-      input.redraw();
-    },
-    async open(place, spec) {
-      if (typeof place !== "string")
-        return input.open({ ...spec, ...place });
-      const spot = last?.key === place && input.now() - last.at < FRESH_MS ? last : undefined;
-      if (!spot)
-        return input.open({ ...spec, anchorKey: place, align: "start" });
-      await task.wait(DRAWN_SEC);
-      return input.open({ ...spec, anchorKey: spotKey(spot), align: "start" });
-    }
-  };
-}
-
 // src/view/log.ts
 var LOG_LINES = 500;
 var ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -2358,7 +3718,7 @@ function readableLog(raw, max = LOG_LINES) {
 var OUTPUT = "output";
 var READ_SEC2 = 1;
 var KEEP2 = 256 * 1024;
-var reason3 = (error) => error instanceof Error ? error.message : String(error);
+var reason4 = (error) => error instanceof Error ? error.message : String(error);
 var wrapped = (line) => line.replace(/\S{80}(?=\S)/g, `$&
 `) || " ";
 var statusOf = (log) => {
@@ -2392,7 +3752,7 @@ function createOutput(ctx, ui, act) {
     } catch (error) {
       if (shown !== mine)
         return;
-      mine.problem = reason3(error);
+      mine.problem = reason4(error);
     }
     changed.Fire();
     if (more)
@@ -2475,62 +3835,6 @@ function createOutput(ctx, ui, act) {
     Dialog.Open(OUTPUT);
     read(shown);
   };
-}
-
-// src/resume-text.ts
-var shownStops = (agent) => (agent.resume ?? []).filter((row) => row.state !== "stopped" || !agent.busy);
-function until(at, now) {
-  const minutes = Math.ceil((at - now) / 60000);
-  return minutes <= 1 ? "in under a minute" : minutes < 90 ? `in ${minutes} min` : minutes < 2880 ? `in ${Math.round(minutes / 60)} h` : `in ${Math.round(minutes / 1440)} days`;
-}
-function resumeLine(row, now) {
-  const what = row.limit ? "Usage limit" : "Provider error";
-  const line = row.state === "stopped" ? `Stopped on an error. ${row.why ?? ""}`.trim() : row.state === "trying" ? `${what}, trying again now` : row.at === undefined ? `${what}, waiting for the provider` : `${what}, trying again ${until(row.at, now)}`;
-  return row.subagent ? `Subagent "${row.subagent}": ${line.charAt(0).toLowerCase()}${line.slice(1)}` : line;
-}
-
-// src/work.ts
-function span(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
-}
-var timed = (text, at, now) => at === undefined ? text : `${text} · ${span(now - at)}`;
-function workLine(work, now) {
-  const [first] = work.waits;
-  if (first?.you)
-    return { text: timed(first.text, first.since, now), alert: true };
-  if (work.stuck)
-    return { text: `Looks stuck: ${work.stuck}`, alert: true };
-  const commands = work.now.filter((r) => r.kind === "command");
-  const helpers = work.now.filter((r) => r.kind === "subagent");
-  const also = helpers.length ? ` · ${helpers.length === 1 ? "1 subagent" : `${helpers.length} subagents`}` : "";
-  if (first && (work.held || work.now.length === 0))
-    return { text: timed(first.text, first.since, now) };
-  if (commands.length)
-    return { text: `${timed(commands[0].text, commands[0].since, now)}${also}` };
-  if (helpers.length)
-    return { text: timed(helpers.length === 1 ? helpers[0].text : `${helpers.length} subagents working`, helpers[0].since, now) };
-  if (work.now.length)
-    return { text: timed(work.now[0].text, work.now[0].since, now) };
-  if (work.idle !== undefined)
-    return { text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` };
-  if (work.done.length)
-    return { text: `${work.done[0].text} · ${span(now - work.done[0].at)} ago` };
-  return;
-}
-function workSections(work, now) {
-  const sign = (at) => at === undefined ? "" : now - at < 60000 ? " · active now" : ` · last sign ${span(now - at)} ago`;
-  const running = work.now.map((r) => ({ text: `${timed(r.text, r.since, now)}${sign(r.seen)}` }));
-  if (work.stuck)
-    running.unshift({ text: `Looks stuck: ${work.stuck}`, alert: true });
-  if (work.idle !== undefined)
-    running.push({ text: work.idle === null ? "Nothing running" : `Nothing running · last active ${span(now - work.idle)} ago` });
-  const sections = [
-    { heading: "Now", lines: running },
-    { heading: "Waiting", lines: work.waits.map((w) => ({ text: timed(w.text.replace(/^Waiting for /, "For "), w.since, now), ...w.you ? { alert: true } : {} })) },
-    { heading: "Done", lines: work.done.map((d) => ({ text: `${d.text} · ${span(now - d.at)} ago`, ...d.failed ? { alert: true } : {} })) }
-  ];
-  return sections.filter((section) => section.lines.length);
 }
 
 // src/gui/pill.ts
@@ -2709,110 +4013,6 @@ function createPill(ctx, deps) {
   };
 }
 
-// src/gui/projects.ts
-var MISSING_MS = 60000;
-function createProjects(now, onChange) {
-  const held = new Map;
-  const of = (server) => {
-    let mine = held.get(server);
-    if (!mine)
-      held.set(server, mine = { asked: -Infinity });
-    return mine;
-  };
-  const read = async (feed) => {
-    const mine = of(feed.server);
-    if (mine.missing && now() - mine.asked < MISSING_MS)
-      return;
-    mine.asked = now();
-    const before = JSON.stringify([mine.hash, mine.problem, mine.missing]);
-    try {
-      const answer = await feed.run("projects", mine.hash ? { have: mine.hash } : {});
-      mine.problem = undefined;
-      mine.missing = false;
-      if (answer.data) {
-        mine.data = answer.data;
-        mine.hash = answer.hash;
-      }
-    } catch (error) {
-      const failure = failureOfError(error);
-      if (failure === "no-method") {
-        mine.missing = true;
-        mine.data = mine.hash = mine.problem = undefined;
-      } else if (failure === "error")
-        mine.problem = error.message;
-    }
-    if (JSON.stringify([mine.hash, mine.problem, mine.missing]) !== before)
-      onChange();
-  };
-  return {
-    of: (server) => of(server),
-    load: (feed) => {
-      const mine = of(feed.server);
-      return mine.reading ??= read(feed).finally(() => mine.reading = undefined);
-    }
-  };
-}
-var offered = (state) => !state.missing && (state.data ? state.data.known > 1 : state.all);
-var showsAll = (state) => state.all && offered(state);
-var needsYou = (data) => (data?.projects ?? []).flatMap((project) => project.agents.filter((agent) => agent.state === "waiting").map((agent) => ({ project, agent }))).sort((a, b) => (a.agent.since ?? 0) - (b.agent.since ?? 0));
-function drawScope(kit, view, state, act) {
-  if (!offered(state))
-    return null;
-  const waiting = needsYou(state.data).length;
-  return kit.ui.segmented({
-    key: "scope-switch",
-    showLabels: true,
-    label: "Agents shown",
-    value: state.all ? "all" : "this",
-    items: [
-      { id: "this", label: "This project" },
-      { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" }
-    ],
-    onChange: view.Handler((event) => act.scope(event.value === "all"))
-  });
-}
-var stateWords = (state) => state === "waiting" ? ["Needs you", "status-warning"] : state === "stuck" ? ["Looks stuck", "status-warning"] : state === "working" ? ["Working", "accent"] : ["Idle", "icon-weak"];
-function drawProjects(kit, state, act, retry) {
-  const { ui, now, on, title, muted, small, pressable, listRow, listHeading, message, chip, roleMark } = kit;
-  const fit = (content) => fitted(content, kit.narrow ? 28 : 40);
-  const { data } = state;
-  if (!data)
-    return [
-      state.problem ? message("circle-exclamation", "The projects did not load", state.problem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(retry) })) : ui.col({ w: "full", center: true, py: 48 }, [ui.loader({ size: 16 })])
-    ];
-  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, roleMark(agent.role), [title(agent.name, { weight: "medium", color: "text-strong" }), ...lines], [chip(`state:${project.id}:${agent.sessionID}`, ...stateWords(agent.state), {})]);
-  const waiting = needsYou(data);
-  const needs = waiting.length ? [
-    listHeading("Needs you", waiting.length, { key: "needs-you" }, ui.box({ w: 6, h: 6, radius: 3, fill: "status-warning" })),
-    ...waiting.map(({ project, agent }) => row(project, agent, [
-      agent.note ? muted(fit(agent.note), { maxLines: 3, color: "text-chrome" }) : null,
-      small(dots(fit(project.name), agent.role, agent.since !== undefined && ago(agent.since, now)))
-    ]))
-  ] : [];
-  const summary = (project) => {
-    const working = project.agents.filter((agent) => agent.state === "working").length;
-    return dots(working > 0 && `${working} working`, project.questions > 0 && count(project.questions, "question"), project.plans > 0 && `${count(project.plans, "plan")} to approve`, project.decisions > 0 && `${count(project.decisions, "goal")} to decide`);
-  };
-  const group = (project) => ui.col({ key: `project:${project.id}`, w: "full" }, [
-    ui.frame({ key: `project-head:${project.id}`, w: "full", direction: "col", gap: 2, px: 16, pt: 14, pb: 6, role: "heading", label: project.name, help: project.directory }, [
-      title(fit(project.name), { weight: "medium", color: "text-strong" }),
-      summary(project) ? small(summary(project)) : null,
-      project.error ? small(fit(`This board could not be read: ${project.error}`), { color: "status-danger", maxLines: 3 }) : null
-    ]),
-    ...project.agents.filter((agent) => agent.state !== "waiting").map((agent) => {
-      const seen = agent.state === "working" ? "working now" : lastSeen({ busy: false, running: 0, lastActive: agent.lastActive ?? null }, now);
-      return row(project, agent, [
-        small(dots(agent.role, seen)),
-        agent.work ? small(fit(agent.work), { maxLines: 2, color: "text-muted" }) : null,
-        agent.state === "stuck" ? small(fit(`Looks stuck: ${agent.note}`), { maxLines: 3, color: "status-warning" }) : null
-      ]);
-    })
-  ]);
-  if (data.projects.length === 0)
-    return [message("brain", "Nothing going on", "Agents at work in your projects appear here")];
-  return [...needs, ...data.projects.map(group)];
-}
-
 // src/view/checks.ts
 function unpassed(checks) {
   const counts = [["fail", "failed"], ["pending", "pending"], ["approval", "waiting for approval"]].map(([state, word]) => ({ n: checks.filter((c) => c.state === state).length, word })).filter((c) => c.n > 0);
@@ -2830,7 +4030,7 @@ var CHECKS = {
   approval: { icon: "circle-exclamation", color: "status-warning", text: "Waiting for approval" }
 };
 var STATES = { OPEN: "Open", CLOSED: "Closed", MERGED: "Merged" };
-var reason4 = (error) => error instanceof Error ? error.message : String(error);
+var reason5 = (error) => error instanceof Error ? error.message : String(error);
 var mergeLabel = (method) => method.id === "merge" ? "Merge" : method.id === "squash" ? "Squash and merge" : method.label === "Rebase" ? "Rebase and merge" : "Fast-forward merge";
 function createReview(ctx, ui, act, extra) {
   const Dialog = ctx.GetService("Dialog");
@@ -2847,7 +4047,7 @@ function createReview(ctx, ui, act, extra) {
     try {
       mine.review = await mine.feed.run("prReview", { url: mine.entry.url });
     } catch (error) {
-      mine.problem ??= reason4(error);
+      mine.problem ??= reason5(error);
     }
     if (shown === mine)
       changed.Fire();
@@ -2862,7 +4062,7 @@ function createReview(ctx, ui, act, extra) {
       const answer = await mine.feed.run("prDiff", { url: mine.entry.url, path: file.path, head: mine.review.head });
       diff = { answer, document: answer.patch ? Diff.FromPatch(wholePatch(file, answer.patch)) : undefined };
     } catch (error) {
-      diff = { failed: reason4(error) };
+      diff = { failed: reason5(error) };
     }
     if (shown !== mine || mine.file !== file)
       return;
@@ -2883,9 +4083,9 @@ function createReview(ctx, ui, act, extra) {
         close();
       act.merged(mine.feed);
     } catch (error) {
-      mine.problem = `Could not merge: ${reason4(error)}`;
+      mine.problem = `Could not merge: ${reason5(error)}`;
       if (shown !== mine)
-        return void Toast.Error("Could not merge", reason4(error));
+        return void Toast.Error("Could not merge", reason5(error));
       mine.view = "overview";
       read(mine);
     } finally {
@@ -3097,14 +4297,14 @@ function usedHere(accounts) {
 }
 
 // src/gui/automation.ts
-var reason5 = (error) => error instanceof Error ? error.message : String(error);
+var reason6 = (error) => error instanceof Error ? error.message : String(error);
 function createPullSettings(ctx, ui, input) {
   const Toast = ctx.GetService("Toast");
   const Dialog = ctx.GetService("Dialog");
   let loaded;
   let failed = "";
   const load = async (feed) => {
-    const found = await feed.run("automation", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason5(error));
+    const found = await feed.run("automation", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason6(error));
     if (input.feed() !== feed)
       return;
     loaded = typeof found === "object" && typeof found.review === "boolean" ? found : undefined;
@@ -3120,7 +4320,7 @@ function createPullSettings(ctx, ui, input) {
       await feed.run("saveAutomation", change);
       Toast.Success("Setting saved");
     } catch (error) {
-      Toast.Error("Could not save the setting", reason5(error));
+      Toast.Error("Could not save the setting", reason6(error));
     }
     await load(feed);
   };
@@ -3156,7 +4356,7 @@ function createPullSettings(ctx, ui, input) {
       await feed.run("waitForCheck", { base, check });
       Toast.Success(`Waiting for ${check} again`);
     } catch (error) {
-      Toast.Error("Could not change what the merge waits for", reason5(error));
+      Toast.Error("Could not change what the merge waits for", reason6(error));
     }
     await load(feed);
   };
@@ -3224,7 +4424,7 @@ var lastWords = (rule) => {
     return `${run.agent}'s session is deleted`;
   return run.result ? `${run.agent}: ${run.result}` : `${run.agent} finished`;
 };
-var reason6 = (error) => error instanceof Error ? error.message : String(error);
+var reason7 = (error) => error instanceof Error ? error.message : String(error);
 function createRuleSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -3244,7 +4444,7 @@ function createRuleSettings(ctx, ui, input) {
   let saving = false;
   const usable = () => input.roles().filter((role) => !role.hidden);
   const load = async (feed) => {
-    const rules = await feed.run("rules", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason6(error));
+    const rules = await feed.run("rules", {}).then((result) => result, (error) => lacksMethod(error) ? undefined : reason7(error));
     if (input.feed() !== feed)
       return;
     loaded = typeof rules === "object" && Array.isArray(rules.rules) ? rules : undefined;
@@ -3260,7 +4460,7 @@ function createRuleSettings(ctx, ui, input) {
       await feed.run(method, args);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(problem, reason6(error));
+      Toast.Error(problem, reason7(error));
     }
     await input.reload(feed);
   };
@@ -3272,7 +4472,7 @@ function createRuleSettings(ctx, ui, input) {
       else
         Toast.Success(made.status === "waiting" ? "Waiting for room" : made.agent ? `Started ${made.agent}` : "Starting");
     } catch (error) {
-      Toast.Error("Could not run the rule", reason6(error));
+      Toast.Error("Could not run the rule", reason7(error));
     }
     await input.reload(feed);
   };
@@ -3341,7 +4541,7 @@ function createRuleSettings(ctx, ui, input) {
       Toast.Success("Rule saved");
       Dialog.Close();
     } catch (error) {
-      Toast.Error("Could not save the rule", reason6(error));
+      Toast.Error("Could not save the rule", reason7(error));
     }
     saving = false;
     await input.reload(feed);
@@ -3506,7 +4706,7 @@ var shorten = (value, max = 110) => {
   const line = value.replace(/\s+/g, " ").trim();
   return line.length <= max ? line : `${line.slice(0, max).replace(/\s+\S*$/, "")}…`;
 };
-var reason7 = (error) => error instanceof Error ? error.message : String(error);
+var reason8 = (error) => error instanceof Error ? error.message : String(error);
 function addSettings(ctx, ui, input) {
   const Dialog = ctx.GetService("Dialog");
   const Menu = ctx.GetService("Menu");
@@ -3558,8 +4758,8 @@ function addSettings(ctx, ui, input) {
         feed.run("settings", {}).catch(() => {
           return;
         }),
-        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason7(error)),
-        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason7(error))
+        feed.run("roles", {}).then((result) => result.roles, (error) => lacksMethod(error) ? undefined : reason8(error)),
+        feed.run("wishes", {}).then((result) => result.wishes, (error) => lacksMethod(error) ? undefined : reason8(error))
       ]);
       if (from !== feed)
         return;
@@ -3574,7 +4774,7 @@ function addSettings(ctx, ui, input) {
     } catch (error) {
       if (from !== feed)
         return;
-      failed = reason7(error);
+      failed = reason8(error);
     }
     changed.Fire();
   };
@@ -3584,7 +4784,7 @@ function addSettings(ctx, ui, input) {
       Toast.Success(typeof done === "string" ? done : done(result));
       return true;
     } catch (error) {
-      Toast.Error(problem, reason7(error));
+      Toast.Error(problem, reason8(error));
       return false;
     } finally {
       await load(feed);
@@ -3999,747 +5199,6 @@ function addSettings(ctx, ui, input) {
   return { draw: (view) => page.render(view, {}), version: () => changed.Version() };
 }
 
-// src/roadmap.ts
-var taskUrgency = (task2) => TASK_STATUSES.find((s) => s.id === task2.status)?.urgency ?? 1;
-var ROOT_ORDER = ["waiting_human", "working", "verifying", "blocked", "ready", "pending", "in_review", "paused", "completed", "cancelled"];
-var rootRank = (task2) => ROOT_ORDER.indexOf(task2.status);
-var buildRoadmap = (everything) => [
-  ...buildSection(everything.filter((t) => !t.archived), false),
-  ...buildSection(everything.filter((t) => t.archived), true)
-];
-var buildSection = (all, archived) => {
-  const known = new Set(all.map((t) => t.id));
-  const order = (a, b) => taskUrgency(a) - taskUrgency(b) || a.createdAt - b.createdAt;
-  const rootOrder = (a, b) => rootRank(a) - rootRank(b) || a.createdAt - b.createdAt;
-  const rows = [];
-  const walk = (parent, trail) => {
-    const kids = all.filter((t) => parent === null ? !t.parent || !known.has(t.parent) : t.parent === parent).toSorted(parent === null ? rootOrder : order);
-    kids.forEach((task2, index) => {
-      const last = index === kids.length - 1;
-      const prefix = trail.length === 0 ? "" : trail.slice(1).map((more) => more ? "│  " : "   ").join("") + (last ? "└─ " : "├─ ");
-      rows.push({ task: task2, depth: trail.length, prefix, archived });
-      walk(task2.id, [...trail, !last]);
-    });
-  };
-  walk(null, []);
-  return rows;
-};
-var ROADMAP_PARTS = [
-  { tone: "success", label: "Completed" },
-  { tone: "accent", label: "In progress" },
-  { tone: "warning", label: "Waiting" },
-  { tone: "danger", label: "Blocked" },
-  { tone: "muted", label: "Not started" }
-];
-var counted = (task2) => !task2.archived && task2.status !== "cancelled";
-var roadmapParts = (all) => ROADMAP_PARTS.map((part) => ({ ...part, count: all.filter((task2) => counted(task2) && taskTone(task2.status) === part.tone).length })).filter((part) => part.count > 0);
-function outline(everything, toggled, filter) {
-  const sorted = buildRoadmap(everything.filter((task2) => !task2.archived));
-  if (filter) {
-    const title = new Map(everything.map((task2) => [task2.id, task2.title]));
-    return sorted.filter(({ task: task2 }) => counted(task2) && taskTone(task2.status) === filter).map(({ task: task2 }) => ({ kind: "task", key: task2.id, task: task2, depth: 0, under: task2.parent ? title.get(task2.parent) : undefined }));
-  }
-  const known = new Set(sorted.map(({ task: task2 }) => task2.id));
-  const below = new Map;
-  for (const { task: task2 } of sorted) {
-    const parent = task2.parent && known.has(task2.parent) ? task2.parent : "";
-    below.set(parent, [...below.get(parent) ?? [], task2]);
-  }
-  const progressOf = (id) => (below.get(id) ?? []).reduce((sum, task2) => {
-    const deeper = progressOf(task2.id);
-    return { done: sum.done + deeper.done + (task2.status === "completed" ? 1 : 0), total: sum.total + deeper.total + (counted(task2) ? 1 : 0) };
-  }, { done: 0, total: 0 });
-  const settled = (task2) => isClosed(task2) && (below.get(task2.id) ?? []).every(settled);
-  const rows = [];
-  const add = (task2, depth) => {
-    const parent = below.has(task2.id);
-    const folded = parent && toggled.has(task2.id);
-    rows.push({ kind: "task", key: task2.id, task: task2, depth, ...parent ? { progress: progressOf(task2.id), folded } : {} });
-    if (!parent || folded)
-      return;
-    if (settled(task2))
-      for (const child of below.get(task2.id))
-        add(child, depth + 1);
-    else
-      walk(task2.id, depth + 1);
-  };
-  const walk = (parent, depth) => {
-    const all = below.get(parent) ?? [];
-    const closed = all.filter(settled);
-    for (const task2 of all)
-      if (!settled(task2))
-        add(task2, depth);
-    if (closed.length === 0)
-      return;
-    const key = `closed:${parent}`;
-    const folded = !toggled.has(key);
-    rows.push({ kind: "closed", key, depth, count: closed.length, completed: closed.every((task2) => task2.status === "completed"), folded });
-    if (!folded)
-      for (const task2 of closed)
-        add(task2, depth);
-  };
-  walk("", 0);
-  return rows;
-}
-
-// src/update-words.ts
-function updateWords({ version, wanted, auto }) {
-  if (!version)
-    return;
-  if (version.checks === "failed")
-    return "Its checks failed";
-  if (version.checks === "pending")
-    return wanted ? "Updates once its checks pass and OpenCode is idle" : "Its checks are running";
-  const checks = version.checks === "passed" ? "Checks passed" : "Checks not read";
-  return auto ? `${checks} · updates when OpenCode is idle` : checks;
-}
-
-// src/view/answer.ts
-function formatAnswer(labels, text = "") {
-  const own = text.trim();
-  const picked = labels.length > 1 ? labels.map((label) => `- ${label}`).join(`
-`) : labels[0] ?? "";
-  return [picked, own].filter(Boolean).join(`
-
-`);
-}
-
-// src/gui/view.ts
-var TABS = [
-  { id: "questions", label: "Questions", icon: "speech-bubble" },
-  { id: "goals", label: "Goals", icon: "task" },
-  { id: "roadmap", label: "Roadmap", icon: "checklist" },
-  { id: "prs", label: "PRs", icon: "branch" },
-  { id: "issues", label: "Issues", icon: "info" },
-  { id: "agents", label: "Agents", icon: "brain" },
-  { id: "queue", label: "Queue", icon: "console" },
-  { id: "activity", label: "Activity", icon: "clock" }
-];
-var NEEDS = {
-  questions: ["questions"],
-  goals: [],
-  roadmap: ["tasks"],
-  prs: ["entries", "states"],
-  issues: [],
-  agents: ["agents", "states"],
-  queue: ["jobs", "recent", "usage"],
-  activity: []
-};
-var openQuestions = (snapshot) => snapshot.questions.filter((q) => q.status === "pending").sort((a, b) => a.askedAt - b.askedAt);
-var currentQuestion = (snapshot, chosen) => {
-  const open = openQuestions(snapshot);
-  return open.find((q) => q.id === chosen) ?? open[0];
-};
-function pickedOptions(question, picked, typed) {
-  if (picked)
-    return picked.filter((index) => question.options[index]);
-  if (typed.trim())
-    return [];
-  const recommended = question.options.flatMap((option, index) => option.recommended ? [index] : []);
-  return question.multiple ? recommended : recommended.slice(0, 1);
-}
-function togglePick(question, picked, typed, index) {
-  const now = pickedOptions(question, picked, typed);
-  if (now.includes(index))
-    return question.multiple || typed.trim() ? now.filter((item) => item !== index) : now;
-  return question.multiple ? [...now, index].sort((a, b) => a - b) : [index];
-}
-var answerOf = (question, picked, typed) => formatAnswer(pickedOptions(question, picked, typed).map((index) => question.options[index].label), typed) || undefined;
-function drawPanel(ui, view, props, feed, state, act) {
-  const { now } = state;
-  const snapshot = feed.snapshot();
-  const narrow = props.width < 420;
-  const on = (run) => view.Handler(() => run());
-  const text = (content, more) => ui.text(content, more.noWrap ? more : { wrap: true, ...more });
-  const title = (content, more = {}) => text(content, { size: 13, lineHeight: 16, color: "text-chrome", ...more });
-  const muted = (content, more = {}) => text(content, { size: 12, lineHeight: 16, color: "text-muted", ...more });
-  const small = (content, more = {}) => text(content, { size: 11, lineHeight: 14, color: "text-faint", ...more });
-  const grown = { grow: 1, shrink: true, minW: 0 };
-  const pressable = (label, run) => ({
-    role: "button",
-    label,
-    focusable: true,
-    hover: "surface-hover",
-    press: "surface-press",
-    onPress: on(run)
-  });
-  const opensMenu = (key, label, open) => ({
-    key,
-    ...pressable(label, () => open(key)),
-    menuTrigger: true,
-    onHover: view.Handler((event) => void (event.entered && state.menus.hover())),
-    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
-    onDrag: state.menus.mouse() ? view.Handler(({ phase, x, y }) => void (phase === "down" && x !== undefined && y !== undefined && state.menus.down({ key, x, y }))) : undefined
-  });
-  const spot = state.menus.spot();
-  const menuMark = (key) => spot && spot.key === key ? ui.box({ key: spotKey(spot), pin: { left: spot.x, top: spot.y }, w: 1, h: 1 }) : null;
-  const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`;
-  const strip = (props, children) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children);
-  const dot = (tone, more = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more });
-  const colorOf = (tone, none) => tone === undefined ? none : tone === "accent" ? "accent" : `status-${tone}`;
-  const icon = (name, tone) => ui.icon(name, { size: 16, color: colorOf(tone, "icon-weak") });
-  const listRow = (props, lead, lines, end = []) => ui.frame({ w: "full", direction: "row", gap: 10, px: 16, py: 9, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
-  const listHeading = (name, amount, more = {}, lead, end) => ui.frame({ w: "full", direction: "row", gap: 6, px: 16, pt: 14, pb: 6, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
-    lead,
-    ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
-    ui.text(String(amount), { size: 11, lineHeight: 14, color: "text-faint" }),
-    end
-  ]);
-  const ending = (about, label = "", tone) => ui.row({ gap: 4 }, [
-    about ? ui.text(label ? `${about} ·` : about, { size: 12, lineHeight: 16, color: "text-faint", tabular: true }) : null,
-    label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null
-  ]);
-  const roleMark = (role) => role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain");
-  const chip = (key, label, fill, press, current = false) => ui.frame({ key, direction: "row", gap: 6, h: 20, px: 7, radius: 5, align: "center", fill: current ? "surface-selected" : "surface-1", ...press }, [
-    ui.box({ w: 6, h: 6, radius: 3, fill }),
-    ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true })
-  ]);
-  const message = (name, head, body, action) => ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
-    icon(name),
-    text(head, { size: 13, lineHeight: 20, weight: "medium", color: "text-strong", textAlign: "center", mt: 8, role: "heading" }),
-    body ? text(body, { size: 13, lineHeight: 20, color: "text-muted", textAlign: "center", maxW: 400, mt: 4 }) : null,
-    action ? ui.box({ mt: 16 }, [action]) : null
-  ]);
-  const retry = () => ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.retry) });
-  const card = (key, children, more = {}) => ui.frame({ key, direction: "col", w: "full", fill: "bg-base", radius: 10, shadow: "raised", ...more }, children);
-  const option = (question, index, chosen, disabled) => {
-    const item = question.options[index];
-    return ui.option({
-      key: `option:${question.id}:${index}`,
-      direction: "row",
-      w: "full",
-      gap: 10,
-      px: 10,
-      py: 7,
-      radius: 6,
-      align: "center",
-      label: item.label,
-      focusable: true,
-      disabled,
-      selected: chosen,
-      fill: chosen && !question.multiple ? "surface-selected" : undefined,
-      hover: "surface-hover",
-      press: "surface-press",
-      onPress: on(() => act.pick(question, index))
-    }, [
-      question.multiple ? ui.checkbox({ text: "", checked: chosen, presentation: true, surface: "layer-1" }) : null,
-      ui.col({ ...grown, gap: 2 }, [
-        text(item.recommended ? `${item.label} (Recommended)` : item.label, { size: 13, lineHeight: 20, color: "text-strong" }),
-        item.description ? muted(item.description) : null
-      ]),
-      chosen && !question.multiple ? ui.icon("check", { size: 16, color: "icon-base" }) : null
-    ]);
-  };
-  const thread = (question) => ui.col({ key: `thread:${question.id}`, w: "full", gap: 12 }, [
-    ...question.thread.map((entry, index) => ui.col({ key: `message:${index}`, w: "full", gap: 4 }, [
-      muted(entry.role === "user" ? "You" : question.agent ?? "The agent"),
-      entry.role === "user" ? text(entry.text, { size: 13, lineHeight: 20, color: "text-strong", selectable: true }) : ui.markdown({ source: entry.text, size: "normal" })
-    ])),
-    question.thinking ? ui.row({ gap: 8, align: "center" }, [ui.loader({ size: 14 }), muted(`${question.agent ?? "The agent"} is writing a reply`)]) : null
-  ]);
-  const inputBar = (field, button) => ui.row({ w: "full", minH: 44, gap: 8, pl: 16, pr: 8, py: 8, radius: 10, fill: "surface-1", shadow: "raised", align: "end" }, [field, button]);
-  const openCard = (question) => {
-    const sending = state.sending === question.id;
-    const chosen = pickedOptions(question, state.picked, state.answer.Text());
-    const asking = state.asking || question.thread.length > 0 || question.thinking;
-    return ui.col({ key: `question:${question.id}`, w: "full", gap: 8 }, [
-      card(`card:${question.id}`, [
-        ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "start" }, [
-          text(question.question, { ...grown, size: 13, lineHeight: 16, weight: "medium", color: "text-strong", selectable: true, role: "heading", my: 8 }),
-          ui.iconButton({ key: `dismiss:${question.id}`, icon: "close", variant: "ghost-muted", label: "Dismiss", help: "Dismiss", mt: 2, disabled: sending, onPress: on(() => act.dismiss(question)) })
-        ]),
-        ui.row({ w: "full", gap: 8, pl: 10, pr: 4, align: "center" }, [
-          ui.row({
-            key: `asker:${question.id}`,
-            px: 6,
-            py: 4,
-            ml: -6,
-            radius: 6,
-            shrink: true,
-            minW: 0,
-            ...pressable(`Go to ${question.agent ?? "the agent"}'s session`, () => act.session(question.sessionID, "This question")),
-            help: "Go to session"
-          }, [muted(dots(question.agent ?? "Agent", ago(question.askedAt, now)), { truncate: true, noWrap: true })]),
-          ui.spacer({ grow: 1 }),
-          asking ? null : ui.button({ key: `aside:${question.id}`, text: "Ask the agent", variant: "ghost-muted", size: "normal", disabled: sending, onPress: on(act.toggleAsking) })
-        ]),
-        question.wish ? ui.col({ w: "full", gap: 2, px: 10, pt: 4, pb: 4 }, [muted("Standing wish"), text(question.wish, { size: 13, lineHeight: 18, color: "text-strong", selectable: true })]) : null,
-        question.context.trim() ? ui.box({ w: "full", px: 10, pt: 4, pb: 8 }, [ui.markdown({ source: question.context, size: "normal" })]) : null,
-        question.options.length ? ui.listbox({ key: `options:${question.id}`, w: "full", gap: 1, focusGroup: true, label: question.multiple ? `${question.question} Pick any number.` : question.question }, question.options.map((_, index) => option(question, index, chosen.includes(index), sending))) : null
-      ], { pad: 6 }),
-      inputBar(ui.field({
-        key: `answer:${question.id}`,
-        ...grown,
-        mt: 2,
-        mb: 6,
-        variant: "bare",
-        editor: state.answer,
-        multiline: true,
-        maxH: 160,
-        placeholder: "Type your answer…",
-        label: "Your answer",
-        readOnly: sending,
-        keys: ["Enter", "Shift+Enter"],
-        onSubmit: on(() => act.answer(question))
-      }), ui.button({
-        key: `send:${question.id}`,
-        text: "Send",
-        variant: "primary",
-        size: "normal",
-        loading: sending,
-        disabled: answerOf(question, state.picked, state.answer.Text()) === undefined,
-        onPress: on(() => act.answer(question))
-      })),
-      asking ? ui.col({ key: `side:${question.id}`, w: "full", gap: 12, pt: 8 }, [
-        question.thread.length || question.thinking ? ui.box({ w: "full", px: 16 }, [thread(question)]) : null,
-        inputBar(ui.field({
-          key: `side-field:${question.id}`,
-          ...grown,
-          mt: 2,
-          mb: 6,
-          variant: "bare",
-          editor: state.side,
-          placeholder: "Ask about this question…",
-          label: "Side question",
-          readOnly: question.thinking,
-          onSubmit: on(() => act.ask(question))
-        }), ui.button({ key: `ask:${question.id}`, text: "Ask", variant: "neutral", size: "normal", disabled: question.thinking || !state.side.Text().trim(), onPress: on(() => act.ask(question)) }))
-      ]) : null
-    ]);
-  };
-  const questions = () => {
-    const open = openQuestions(snapshot);
-    if (open.length === 0)
-      return [message("circle-check", "No open questions", "Questions from your agents appear here")];
-    const current = currentQuestion(snapshot, state.openQuestion);
-    return open.map((question) => question === current ? openCard(question) : card(`question:${question.id}`, [
-      ui.row({ w: "full", gap: 8, px: 10, py: 8, radius: 6, align: "center", ...pressable(question.question, () => act.open(question)) }, [
-        ui.col({ ...grown, gap: 4 }, [title(question.question, { maxLines: 2, weight: "medium", color: "text-strong" }), muted(dots(question.agent, ago(question.askedAt, now)))]),
-        icon("chevron-down")
-      ])
-    ], { pad: 6 }));
-  };
-  const { spend } = state.extras;
-  const spent = (used) => dots(spendWords(used).tokens, spendWords(used).cost);
-  const usage = (more) => spend && tokenCount(spend.total) > 0 ? ui.text(spent(spend.total), { key: "usage", size: 12, lineHeight: 16, color: "text-muted", tabular: true, help: [...spendParts(spend.total), more].filter(Boolean).join(`
-`) }) : null;
-  const stateOf = (id) => snapshot.states.find((item) => item.id === id);
-  const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
-  const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
-  const glyph = (task2) => {
-    const named = {
-      waiting_human: "circle-exclamation",
-      blocked: "lock",
-      in_review: "eye",
-      ready: "circle-check",
-      verifying: "flask",
-      completed: "circle-check",
-      cancelled: "circle-x",
-      paused: "clock"
-    };
-    const name = named[task2.status];
-    if (name)
-      return icon(name, taskTone2(task2.status));
-    return ui.box({ w: 16, h: 16, pad: 2 }, [
-      ui.frame({ w: 12, h: 12, radius: 6, border: colorOf(taskTone2(task2.status), "icon-weak"), align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
-    ]);
-  };
-  const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
-  const roadmapRow = (props, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 9, align: "start", ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
-  const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
-    ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
-  ]);
-  const issuesOf = (id) => {
-    const found = new Map((state.extras.acts?.actions ?? []).filter((action) => action.taskID === id && action.on === "issue" && action.number).map((action) => [action.url, action]));
-    return [...found.values()];
-  };
-  const taskRow = (row) => {
-    const { task: task2 } = row;
-    const key = `task:${task2.id}`;
-    const closed = isClosed(task2) || task2.archived;
-    const urgent = task2.status === "waiting_human" || task2.status === "blocked";
-    const used = spend?.tasks[task2.id];
-    const work = snapshot.work?.find((item) => item.task === task2.id);
-    const opened = state.toggled.has(`work:${task2.id}`);
-    const told = work && workLine(work, now);
-    const line = told && (told.alert || opened || row.folded !== false && !told.text.startsWith("Nothing running")) ? told : undefined;
-    const chips = [
-      ...prsOf(task2.id).map((entry) => chip(`chip:${entry.url}`, entry.pr ? `PR #${entry.pr}` : "PR", colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"), { my: -2, ...pressable(`Review ${entry.title}`, () => act.review(entry)), help: entry.title })),
-      ...issuesOf(task2.id).map((action) => {
-        const item = state.extras.items?.issues.find((issue) => sameURL(issue.url, action.url));
-        return chip(`chip:${task2.id}:${action.url}`, `Issue #${action.number}`, item ? "status-success" : "icon-weak", {
-          my: -2,
-          ...pressable(`Open issue #${action.number}`, () => act.items.open(item ? issueTarget(item) : { on: "issue", number: action.number, url: action.url, title: action.title })),
-          help: action.title
-        });
-      })
-    ];
-    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
-      glyph(task2),
-      ui.col({ ...grown, gap: 4 }, [
-        ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, align: "center" }, [
-          title(task2.title, { maxLines: 2, shrink: true, minW: 0, color: closed ? "text-muted" : "text-strong" }),
-          row.progress?.total ? ui.text(`${row.progress.done}/${row.progress.total}`, { size: 11, lineHeight: 14, color: "text-faint", tabular: true }) : null,
-          ...chips
-        ]),
-        row.under ? small(row.under, { truncate: true, noWrap: true }) : null,
-        task2.note && (opened || urgent && !closed && !line?.text.includes(task2.note)) ? small(task2.note, { maxLines: opened ? 12 : 3, color: "text-muted" }) : null,
-        line ? ui.box({ key: `work:${task2.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task2.id}`)) }, [
-          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-faint" })
-        ]) : null,
-        work && opened ? ui.col({ key: `progress:${task2.id}`, w: "full", gap: 8, pt: 4, pb: 2 }, workSections(work, now).map((section) => ui.col({ key: section.heading, w: "full", gap: 2 }, [
-          small(section.heading, { weight: 500, color: "text-muted" }),
-          ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" }))
-        ]))) : null,
-        used && opened ? small(spent(used), { tabular: true, help: spendParts(used).join(`
-`) }) : null
-      ]),
-      ending(narrow ? "" : task2.agent ?? "", statusOf(task2), taskTone2(task2.status))
-    ]);
-  };
-  const closedRow = (row) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, icon(row.folded ? "chevron-right" : "chevron-down"), [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })]);
-  const progress = () => {
-    const parts = roadmapParts(snapshot.tasks);
-    const total = parts.reduce((sum, part) => sum + part.count, 0);
-    if (total === 0)
-      return null;
-    const done = parts.find((part) => part.tone === "success")?.count ?? 0;
-    const fill = (tone) => colorOf(tone === "muted" ? undefined : tone, "icon-weak");
-    return strip({ key: "progress", direction: "col", gap: 10, px: 16, py: 14 }, [
-      ui.row({ w: "full", gap: 8, align: "center" }, [
-        title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
-        muted(`${Math.round(done / total * 100)}%`, { tabular: true }),
-        ui.spacer({ grow: 1 }),
-        usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined)
-      ]),
-      ui.row({ w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 6, minW: 4, grow: part.count, fill: fill(part.tone) }))),
-      ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
-        const current = state.filter === part.tone;
-        return chip(`filter:${part.tone}`, `${part.count} ${part.label.toLowerCase()}`, fill(part.tone), { ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)), selected: current }, current);
-      }))
-    ]);
-  };
-  const roadmap = () => {
-    if (snapshot.tasks.length === 0)
-      return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work");
-    const filter = roadmapParts(snapshot.tasks).some((part) => part.tone === state.filter) ? state.filter : undefined;
-    const active = outline(snapshot.tasks, state.toggled, filter);
-    const archived = filter ? [] : buildRoadmap(snapshot.tasks).flatMap((row) => row.archived ? [{ kind: "task", key: row.task.id, task: row.task, depth: row.depth }] : []);
-    const rows = [...active, ...state.showArchived ? archived : []];
-    const divider = archived.length ? active.length : -1;
-    return ui.virtualList({
-      key: "roadmap",
-      w: "full",
-      h: "full",
-      grow: 1,
-      minH: 0,
-      count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 34,
-      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
-      rowKey: (index) => {
-        if (index === divider)
-          return "archived";
-        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
-        return row.kind === "task" ? `task:${row.task.id}` : row.key;
-      },
-      renderRow: (index) => {
-        if (index === divider)
-          return listHeading("Archived", archived.length, { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) }, null, ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }));
-        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
-        return row.kind === "closed" ? closedRow(row) : taskRow(row);
-      }
-    });
-  };
-  const context = (key, open) => ({
-    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y }))
-  });
-  const prRow = (entry) => {
-    const item = pullOf(state.extras.items, entry);
-    return itemRow({ ...kit, context }, state.extras.acts, item ? pullTarget(item, entry) : entryTarget(entry), `pr:${entry.url}`, [
-      title(entry.title, { maxLines: 2 }),
-      small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
-      entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null
-    ], { ...act.items, open: () => act.review(entry) }, !!item, colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"));
-  };
-  const prs = () => {
-    const others = drawOtherPulls({ ...kit, context }, state.extras, snapshot.entries, act.items);
-    if (snapshot.entries.length === 0)
-      return [others ?? message("branch", "No open PRs", "Pull requests your agents open appear here")];
-    const own = snapshot.states.slice().sort((a, b) => a.urgency - b.urgency).map((group) => ({ group, entries: snapshot.entries.filter((entry) => entry.state === group.id) })).filter(({ entries }) => entries.length > 0).map(({ group, entries }) => {
-      const tone = stateTone(group.urgency);
-      return ui.col({ key: `state:${group.id}`, w: "full" }, [listHeading(group.label, entries.length, {}, tone ? dot(tone) : null), ...entries.map(prRow)]);
-    });
-    return [...own, others];
-  };
-  const agents = () => {
-    const scope = drawScope(kit, view, state.projects, act.projects);
-    const head = (children) => strip({ key: "agents-head", direction: "col", gap: 10, px: 16, py: 10 }, children);
-    if (showsAll(state.projects))
-      return [head([scope]), ...drawProjects(kit, state.projects, act.projects, act.retry)];
-    const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) });
-    if (snapshot.agents.length === 0)
-      return [scope && head([scope]), message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
-    const working = snapshot.agents.filter((agent) => isActive(agent)).length;
-    const counted = muted(`${working} of ${snapshot.agents.length} working`);
-    const line = (children) => ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, children);
-    const start = head(scope ? [line([scope, button]), line([counted, usage()])] : [line([ui.row({ gap: 12, align: "center" }, [counted, usage()]), button])]);
-    const left = snapshot.agents.filter((agent) => shownStops(agent).some((row) => row.state === "stopped")).length;
-    const failures = left ? strip({ key: "failures", direction: "col", gap: 4, px: 16, py: 12, fill: "status-danger-bg", role: "status" }, [
-      ui.row({ gap: 8, align: "center" }, [dot("danger"), title(`${left} ${left === 1 ? "agent" : "agents"} stopped on an error`, { weight: "medium", color: "text-strong" })]),
-      muted("Try now continues an agent where it stopped.")
-    ]) : null;
-    const stopRow = (row) => {
-      const open = state.toggled.has(`error:${row.sessionID}`);
-      const stopped = row.state === "stopped";
-      const choose = (key, label, variant, run) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) });
-      const buttons = ui.frame({ direction: "row", wrap: true, gap: 4, align: "center" }, [
-        choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
-        stopped ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
-        row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now"))
-      ]);
-      return ui.frame({ key: `resume:${row.sessionID}`, w: "full", direction: narrow ? "col" : "row", gap: 8, px: 10, py: 8, radius: 6, align: narrow ? "start" : "center", fill: stopped ? "status-danger-bg" : "status-warning-bg" }, [
-        ui.col({ ...narrow ? { w: "full" } : grown, gap: 2 }, [
-          muted(resumeLine(row, now), { color: stopped ? "status-danger" : "status-warning" }),
-          open ? small(row.error, { color: "text-muted", selectable: true }) : null
-        ]),
-        buttons
-      ]);
-    };
-    const stateOfAgent = (agent) => {
-      const stops = shownStops(agent);
-      if (snapshot.questions.some((question) => question.status === "pending" && question.sessionID === agent.sessionID))
-        return ["Needs your answer", "warning"];
-      if (stops.some((row) => row.state === "stopped"))
-        return ["Stopped on an error", "danger"];
-      if (stops.length)
-        return ["Trying again", "warning"];
-      if (agent.stuck)
-        return ["Looks stuck", "warning"];
-      return isActive(agent) ? ["Working", "accent"] : ["Idle"];
-    };
-    return [
-      failures,
-      start,
-      ...snapshot.agents.map((agent) => {
-        const used = spend?.agents[agent.sessionID];
-        const [label, tone] = stateOfAgent(agent);
-        const row = `agent-row:${agent.sessionID}`;
-        const origin = dots(agent.role, agent.startedBy && `by ${agent.startedBy}`);
-        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...opensMenu(row, agent.name, (place) => act.agentMenu(agent, place)) }, [
-          roleMark(agent.role),
-          ui.col({ ...grown, gap: 6 }, [
-            ui.row({ w: "full", gap: 8, align: "start" }, [
-              ui.frame({ ...grown, direction: "row", wrap: true, gap: 6, align: "center" }, [title(agent.name, { weight: "medium", color: "text-strong" }), origin ? muted(origin, { color: "text-faint" }) : null]),
-              chip(`state:${agent.sessionID}`, label, colorOf(tone, "icon-weak"), { mt: -2 })
-            ]),
-            small(dots(lastSeen(agent, now), used && spent(used)), { tabular: true, help: used && spendParts(used).join(`
-`) }),
-            agent.stuck ? muted(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
-            ...shownStops(agent).map(stopRow),
-            agent.tasks.length ? ui.col({ key: "tasks", w: "full" }, agent.tasks.map((item) => {
-              const key = `agent:${agent.sessionID}:task:${item.id}`;
-              const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
-              return ui.frame({ w: "full", direction: "row", gap: 8, py: 3, radius: 4, align: "start", ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, [
-                ui.box({ w: 6, h: 6, radius: 3, mt: 5, fill: colorOf(taskTone2(item.status), "icon-weak") }),
-                ui.frame({ ...grown, direction: "row", wrap: true, gap: 6 }, [muted(item.title, { maxLines: 2, color: "text-chrome", shrink: true, minW: 0 }), muted(statusOf(item), { color: "text-faint" })]),
-                menuMark(key)
-              ]);
-            })) : null,
-            agent.prs.length ? ui.frame({ key: "prs", w: "full", direction: "row", wrap: true, gap: 6 }, agent.prs.map((item) => {
-              const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url));
-              const group = stateOf(item.state);
-              return chip(`agent:${agent.sessionID}:pr:${item.url}`, item.pr ? `#${item.pr}` : "PR", colorOf(stateTone(group?.urgency ?? 1), "icon-weak"), {
-                ...pressable(`${item.title}, ${group?.label ?? item.state}`, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)),
-                help: `${item.title} · ${group?.label ?? item.state}`
-              });
-            })) : null
-          ]),
-          menuMark(row)
-        ]);
-      })
-    ];
-  };
-  const queue = () => {
-    const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue;
-    const running = jobs.filter((job) => job.state === "running");
-    const waiting = jobs.filter((job) => job.state !== "running");
-    const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), narrow ? small(meta, { maxLines: 2 }) : null], [narrow ? null : ending(meta)]);
-    const section = (name, rows) => rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null;
-    const meter = (name, percent) => ui.col({ ...grown, gap: 8 }, [
-      ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { color: "text-chrome", tabular: true })]),
-      ui.progressBar({ value: percent, max: 100, height: 6, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name })
-    ]);
-    const { restart: hold } = snapshot.queue;
-    const link = (key, name, action, variant = "neutral") => ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) });
-    const restart = () => {
-      if (!hold)
-        return null;
-      if (hold.phase === "off")
-        return strip({ key: "restart", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
-          ui.col({ ...grown, gap: 2 }, [
-            title("Restart OpenCode"),
-            hold.failed ? small(`Not restarted: ${hold.failed}`, { color: "status-danger" }) : small("Waits until agents and commands are done", { color: "text-muted" })
-          ]),
-          link("restart-idle", "Restart when idle", "idle")
-        ]);
-      const names = (label, list) => list.length ? muted(`${label}: ${list.join(", ")}`) : null;
-      const { target } = hold;
-      const heading = hold.phase === "ready" ? "Ready to restart" : target ? hold.phase === "restarting" ? "Updating the board" : "Waiting to update" : hold.phase === "restarting" ? "Restarting OpenCode" : "Waiting to restart";
-      return strip({ key: "restart", direction: "col", gap: 6, px: 16, py: 12, role: "status" }, [
-        ui.row({ w: "full", gap: 8, align: "center" }, [
-          hold.phase === "ready" ? dot("warning") : ui.loader({ size: 14 }),
-          title(heading, { weight: "medium", ...grown }),
-          hold.phase === "waiting" && hold.auto ? link("restart-now", target ? "Update now" : "Restart now", "now", "ghost") : null,
-          hold.phase === "restarting" ? null : link("restart-cancel", "Cancel", "cancel")
-        ]),
-        target ? muted(`${target.commit} · ${target.title}`) : null,
-        names("Agents", hold.agents),
-        names("Commands", hold.commands),
-        hold.how ? text(hold.how, { size: 12, lineHeight: 16, color: "text-chrome", selectable: true }) : null,
-        small(hold.phase === "restarting" ? "Held work goes on after it" : "New commands and messages are held")
-      ]);
-    };
-    const newVersion = () => {
-      const update = hold?.update;
-      if (!update || hold.target)
-        return null;
-      const { version, last, blocked } = update;
-      const words = version && updateWords(update);
-      if (!words && !last && !blocked)
-        return null;
-      return strip({ key: "update", direction: "row", gap: 12, px: 16, py: 10, align: "center" }, [
-        ui.col({ ...grown, gap: 2 }, [
-          version ? title("New version of the board") : null,
-          version ? small(`${version.commit} · ${version.title}`, { maxLines: 2, color: "text-muted" }) : null,
-          words ? small(words, { maxLines: 2, color: version.checks === "failed" ? "status-danger" : "text-muted" }) : null,
-          blocked ? small(blocked, { maxLines: 4, color: "status-warning" }) : null,
-          last ? small(`${last.text} · ${ago(last.at, now)}`, { maxLines: 4, color: last.failed ? "status-danger" : "text-muted" }) : null
-        ]),
-        version && hold.phase === "off" && !update.wanted && version.checks !== "failed" ? ui.button({ key: "update-idle", text: "Update when idle", size: "small", variant: "neutral", onPress: on(() => act.update()) }) : null,
-        update.wanted ? link("update-cancel", "Cancel", "cancel") : null
-      ]);
-    };
-    return [
-      strip({ key: "load", direction: "col", gap: 10, px: 16, py: 14 }, [
-        ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
-        muted(`${used} of ${capacity} slots in use`),
-        error ? small(error, { color: "status-danger" }) : null
-      ]),
-      newVersion(),
-      restart(),
-      jobs.length || recent.length ? null : message("console", "No commands yet", "Commands your agents queue appear here"),
-      section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
-      section("Waiting", waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
-      section("Finished", recent.map((job) => {
-        const result = outcome2(job);
-        return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID);
-      }))
-    ];
-  };
-  const KINDS = { task: "checklist", pr: "branch", command: "console", question: "speech-bubble", agent: "brain" };
-  const activity = () => {
-    const { activity: items, problem } = state.extras;
-    if (!items)
-      return problem ? message("circle-exclamation", "The activity did not load", problem, retry()) : ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]);
-    if (items.length === 0)
-      return message("clock", "No activity yet", "What your agents do appears here");
-    const spanOf = (at) => now - at < 3600000 ? "Last hour" : now - at < 86400000 ? "Last 24 hours" : "Earlier";
-    const rows = [];
-    for (const span of ["Last hour", "Last 24 hours", "Earlier"]) {
-      const inside = items.filter((item) => spanOf(item.at) === span);
-      if (inside.length)
-        rows.push({ span, count: inside.length }, ...inside);
-    }
-    return ui.virtualList({
-      key: "activity",
-      w: "full",
-      h: "full",
-      grow: 1,
-      minH: 0,
-      count: rows.length,
-      estimatedRowHeight: 34,
-      version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
-      rowKey: (index) => {
-        const row = rows[index];
-        return "span" in row ? row.span : `activity:${row.id}`;
-      },
-      renderRow: (index) => {
-        const row = rows[index];
-        if ("span" in row)
-          return listHeading(row.span, row.count);
-        const key = `activity:${row.id}`;
-        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, icon(KINDS[row.kind], row.tone), [
-          title(row.text, { maxLines: 2 }),
-          narrow ? small(dots(row.agent, ago(row.at, now))) : null
-        ], [narrow ? null : ending(dots(row.agent, ago(row.at, now)))]);
-      }
-    });
-  };
-  const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark };
-  const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
-  const counts = snapshot.counts ?? countsOf(snapshot);
-  const numbers = {
-    questions: counts.questions,
-    goals: state.extras.goals?.filter(needsHuman).length ?? 0,
-    roadmap: counts.roadmap,
-    prs: counts.prs,
-    issues: state.extras.items?.issues.length ?? 0,
-    agents: counts.agents,
-    queue: snapshot.queue.jobs.length,
-    activity: 0
-  };
-  const offered = TABS.filter((item) => (item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem) && (item.id !== "issues" || !state.extras.noIssues));
-  const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
-    ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, offered.map((item) => {
-      const current = item.id === state.tab && !state.settings;
-      const iconOnly = narrow && !current;
-      const amount = numbers[item.id] && (!narrow || item.id === "questions" || item.id === "goals") ? String(numbers[item.id]) : "";
-      return ui.frame({
-        key: `tab-${item.id}`,
-        direction: "row",
-        h: 24,
-        px: (narrow ? 8 : 10) - (current ? 1 : 0),
-        gap: 4,
-        help: iconOnly ? item.label : undefined,
-        radius: 6,
-        align: "center",
-        role: "tab",
-        label: numbers[item.id] ? `${item.label}, ${numbers[item.id]}` : item.label,
-        focusable: true,
-        selected: current,
-        border: current ? "border-weak" : undefined,
-        hover: current ? undefined : "surface-hover",
-        onPress: on(() => act.tab(item.id))
-      }, [
-        iconOnly ? ui.icon(item.icon, { size: 16, color: "icon-base" }) : null,
-        iconOnly && !amount ? null : ui.text(iconOnly ? amount : [item.label, amount].filter(Boolean).join(" "), { size: 13, lineHeight: 16, color: current ? "text-strong" : "text-muted" })
-      ]);
-    }))
-  ]);
-  const root = (children) => ui.col({ key: "the-board", w: "full", h: "full", minH: 0, fill: "bg-base" }, children);
-  const loaded = feed.status();
-  if (feed.loadedAt() === 0) {
-    if (loaded === "missing")
-      return root([message("extensions", "The board is not on this server", "Add opencode-the-board to the plugins of this server's opencode.jsonc to see its board here", retry())]);
-    if (loaded === "offline")
-      return root([message("circle-exclamation", "Can't reach this server", "The board loads when the server is back", retry())]);
-    if (loaded === "error")
-      return root([message("circle-exclamation", "The board did not load", feed.error(), retry())]);
-    return root([ui.col({ w: "full", grow: 1, center: true, gap: 10 }, [ui.loader({ size: 16 }), title("Loading the board…", { color: "text-muted" })])]);
-  }
-  const banner = loaded === "ready" ? null : strip({ key: "stale", direction: "row", gap: 8, px: 16, py: 8, align: "center", role: "status" }, [
-    dot("warning"),
-    text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
-    retry()
-  ]);
-  const body = state.settings ? ui.col({ key: "body:settings", w: "full", grow: 1, minH: 0, scrollY: true, px: narrow ? 8 : 16, pt: 16, pb: 24 }, [state.settings]) : !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : state.tab === "goals" ? goals() : state.tab === "issues" ? drawIssues({ ...kit, context }, state.extras, act.items) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
-  const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
-    tabs,
-    props.width >= 820 ? ui.button({ key: "settings", icon: "settings-gear", text: "Settings", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", onPress: on(() => act.settings()) }) : ui.iconButton({ key: "settings", icon: "settings-gear", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
-  ]);
-  return root([header, ui.divider(), banner, body]);
-}
-
 // src/gui/app.ts
 var PANEL = "board";
 var WINDOW = "board-window";
@@ -4755,7 +5214,7 @@ var FIRST_RETRIES2 = 8;
 var SHOWN_WAIT_SEC = 0.3;
 var WATCHED_WAIT_SEC = 2;
 var SIDE_QUESTION_SEC = 300;
-var reason8 = (error) => error instanceof Error ? error.message : String(error);
+var reason9 = (error) => error instanceof Error ? error.message : String(error);
 function setup(ctx, ui) {
   const App = ctx.GetService("App");
   const Server = ctx.GetService("Server");
@@ -5018,7 +5477,7 @@ function setup(ctx, ui) {
       settle(feed, question.id);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason8(error));
+      Toast.Error(method === "answer" ? "Could not send the answer" : "Could not dismiss the question", reason9(error));
     } finally {
       await load(feed);
       sending = undefined;
@@ -5030,7 +5489,7 @@ function setup(ctx, ui) {
       await feed.run(method, input);
       Toast.Success(done);
     } catch (error) {
-      Toast.Error(failed, reason8(error));
+      Toast.Error(failed, reason9(error));
     }
     await load(feed);
   };
@@ -5094,6 +5553,7 @@ function setup(ctx, ui) {
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? [];
     const about = worked[0];
     const detailed = !!item.note || !!extras.of(feed).spend?.tasks[item.id] || feed.snapshot().work?.some((entry) => entry.task === item.id);
+    const save = (input, done) => act(feed, "saveTask", { id: item.id, ...input }, done, "Could not change the task");
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
@@ -5101,8 +5561,16 @@ function setup(ctx, ui) {
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...about ? [aboutItem(about)] : [],
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
-        { id: "copy", title: "Copy title", icon: "copy" },
+        ...!item.archived && !isClosed(item) && !item.sessionID ? [{ id: "agent", title: "Start agent on it", icon: "brain" }] : [],
         { kind: "separator" },
+        ...item.archived ? [] : [{ id: "status", title: "Set status", icon: "checklist", children: statusItems(item.status) }],
+        { id: "rename", title: "Rename", icon: "pencil-line" },
+        { id: "note", title: item.note ? "Edit note" : "Add note", icon: "comment" },
+        ...item.archived ? [] : [{ id: "sub", title: "Add subtask", icon: "plus-small" }, { id: "move", title: "Move under", icon: "chevron-right" }],
+        { id: "copy", title: "Copy title", icon: "copy" },
+        ...tab() === "roadmap" ? [{ id: "select", title: "Select", icon: "check" }] : [],
+        { kind: "separator" },
+        ...item.archived ? [{ id: "restore", title: "Restore task", icon: "refresh" }] : [],
         ...canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" }] : [],
         { id: "delete", title: "Delete task", icon: "trash", danger: true }
       ]
@@ -5119,8 +5587,40 @@ function setup(ctx, ui) {
       await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task");
     else if (choice === "delete")
       await deleteTask(feed, item);
-    else if (choice?.startsWith("pr:"))
+    else if (choice === "restore")
+      await act(feed, "unarchive", { id: item.id }, `Restored "${item.title}"`, "Could not restore the task");
+    else if (choice === "select")
+      bulk.actions(feed).start(`task:${item.id}`);
+    else if (choice === "sub")
+      await newTask(feed, item);
+    else if (choice === "agent")
+      await startAgent(feed, `Work on the roadmap task "${item.title}" (id ${item.id}): keep its status right on the board.${item.note ? `
+
+${item.note}` : ""}`);
+    else if (choice === "rename") {
+      const title = await answered(Dialog.PromptAsync({ title: "Rename task", initial: item.title, confirmLabel: "Rename" }));
+      if (title?.trim() && title.trim() !== item.title)
+        await save({ title: title.trim() }, "Task renamed");
+    } else if (choice === "note") {
+      const note = await compose({ title: `Note on "${item.title}"`, placeholder: "Note", label: "Note", initial: item.note, confirm: "Save", empty: true });
+      if (note !== undefined && note !== item.note)
+        await save({ note }, "Note saved");
+    } else if (choice === "move") {
+      const options = [{ value: "", label: "Top level" }, ...parentsFor(tasks, [item]).map((task2) => ({ value: task2.id, label: task2.title }))];
+      const parent = await answered(Dialog.SelectAsync({ title: `Move "${item.title}" under`, options }));
+      if (typeof parent === "string" && parent !== (item.parent ?? ""))
+        await save({ parent }, "Task moved");
+    } else if (choice?.startsWith("status:")) {
+      const status = choice.slice(7);
+      if (status !== item.status)
+        await save({ status }, `"${item.title}" is now ${statusItems().find((entry) => entry.id === choice).title}`);
+    } else if (choice?.startsWith("pr:"))
       review(feed, prs[Number(choice.slice(3))]);
+  };
+  const newTask = async (feed, parent) => {
+    const title = await answered(Dialog.PromptAsync({ title: parent ? `New task under "${parent.title}"` : "New task", placeholder: "What has to be done", confirmLabel: "Add task" }));
+    if (title?.trim())
+      await act(feed, "saveTask", { title: title.trim(), ...parent ? { parent: parent.id } : {} }, "Task added", "Could not add the task");
   };
   const goals = createGoals(ctx, ui, {
     changed: () => changed.Fire(),
@@ -5130,7 +5630,9 @@ function setup(ctx, ui) {
     view: (feed, url) => {
       const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, url));
       return entry ? review(feed, entry) : openUrl(url);
-    }
+    },
+    menus,
+    select: (feed, key) => bulk.actions(feed).start(key)
   });
   const compose = createCompose(ctx, ui, back);
   const changes = createChanges(ctx, ui, { sent: (feed) => void load(feed), closed: back });
@@ -5139,6 +5641,38 @@ function setup(ctx, ui) {
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
     closed: back
   });
+  const jobMenu = async (feed, job, ended, place) => {
+    const choice = await menus.open(place, {
+      minWidth: 200,
+      items: [
+        { id: "output", title: "View output", icon: "console" },
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!job.sessionID },
+        { id: "copy", title: "Copy command", icon: "copy" },
+        { id: "select", title: "Select", icon: "check" },
+        { kind: "separator" },
+        ended ? { id: "again", title: "Run again", icon: "refresh" } : { id: "cancel", title: "Cancel command", icon: "circle-x", danger: true }
+      ]
+    });
+    if (choice === "output")
+      output(feed, job);
+    else if (choice === "session")
+      openSession(feed, job.sessionID, "This command");
+    else if (choice === "select")
+      bulk.actions(feed).start(`job:${job.id}`);
+    else if (choice === "again")
+      await act(feed, "rerunJob", { id: job.id }, `Queued "${job.description}" again`, "Could not run the command again");
+    else if (choice === "cancel")
+      await act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command");
+    else if (choice === "copy") {
+      const command = await feed.run("jobLog", { id: job.id }).then((log) => log.command, () => {
+        return;
+      });
+      if (command)
+        System.CopyText(command);
+      else
+        Toast.Info("The command is no longer kept");
+    }
+  };
   const label = async (feed, agent) => {
     const roles = await feed.run("roles", {}).then((result) => result.roles.filter((role) => !role.hidden)).catch(() => []);
     const options = [{ value: "", label: "No role" }, ...roles.map((role) => ({ value: role.id, label: markedName(role.name, role.name) }))];
@@ -5158,7 +5692,10 @@ function setup(ctx, ui) {
         { id: "message", title: "Send message", icon: "pencil-line" },
         { id: "changes", title: "View changes", icon: "review" },
         ...!agent.role || agent.shownAs ? [{ id: "label", title: "Show as", icon: "brain" }] : [],
+        ...stoppedIn(agent).length ? [{ id: "resume", title: "Try now", icon: "refresh" }] : [],
+        ...tab() === "agents" ? [{ id: "select", title: "Select", icon: "check" }] : [],
         { kind: "separator" },
+        { id: "archive", title: "Archive agent", icon: "archive", enabled: canPutAway(feed, agent) },
         { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy }
       ]
     });
@@ -5170,6 +5707,13 @@ function setup(ctx, ui) {
       changes(feed, agent);
     else if (choice === "label")
       await label(feed, agent);
+    else if (choice === "select")
+      bulk.actions(feed).start(`agent-row:${agent.sessionID}`);
+    else if (choice === "resume")
+      for (const sessionID of stoppedIn(agent))
+        await act(feed, "resumeAgent", { sessionID, action: "now" }, "Continuing", "Could not do that");
+    else if (choice === "archive")
+      await act(feed, "archiveAgent", { sessionID: agent.sessionID }, `Archived ${agent.name}`, "Could not archive the agent");
     else if (choice === "stop")
       await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent");
     else if (choice === "message") {
@@ -5196,8 +5740,8 @@ function setup(ctx, ui) {
     };
     return { folder, choice };
   };
-  const startAgent = async (feed) => {
-    const templates = await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
+  const startAgent = async (feed, about) => {
+    const templates = about ? [] : await feed.run("templates", {}).then((result) => result.templates.filter((template) => !template.hidden), () => []);
     const { folder, choice } = await roleChoice(feed);
     const picked = templates.length ? await answered(Dialog.SelectAsync({ title: "Start agent", options: [{ value: "", label: "Write a task" }, ...templates.map((template) => ({ value: template.id, label: template.name, group: "Templates" }))] })) : "";
     if (typeof picked !== "string")
@@ -5216,7 +5760,7 @@ function setup(ctx, ui) {
       hint: `It works in ${folder}, in a session of its own.`,
       placeholder: "What should the agent do?",
       label: "Task",
-      initial: template ? fillBlanks(template.task, values) : "",
+      initial: template ? fillBlanks(template.task, values) : about ?? "",
       confirm: "Start agent",
       choice
     });
@@ -5226,7 +5770,7 @@ function setup(ctx, ui) {
       const { name } = await feed.run("startAgent", { task: text, ...choice?.value ? { role: choice.value } : {} });
       Toast.Success(`Started ${name}`);
     } catch (error) {
-      Toast.Error("Could not start the agent", reason8(error));
+      Toast.Error("Could not start the agent", reason9(error));
     }
     await load(feed);
   };
@@ -5240,7 +5784,7 @@ function setup(ctx, ui) {
     try {
       await feed.run("restart", { action });
     } catch (error) {
-      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason8(error));
+      Toast.Error(action === "cancel" ? "Could not cancel the restart" : "Could not restart", reason9(error));
     }
     await load(feed);
   };
@@ -5250,7 +5794,7 @@ function setup(ctx, ui) {
       if (current)
         Toast.Success("The board is up to date");
     } catch (error) {
-      Toast.Error("Could not update the board", reason8(error));
+      Toast.Error("Could not update the board", reason9(error));
     }
     await load(feed);
   };
@@ -5281,7 +5825,36 @@ function setup(ctx, ui) {
     goal: (feed, text) => goals.actions(feed).start(text),
     audit: (feed) => audit.open(feed),
     signIn,
-    closed: back
+    closed: back,
+    rowMenu: (feed, target, key) => {
+      const { entry } = target;
+      const task2 = entry?.task ? feed.snapshot().tasks.find((candidate) => candidate.id === entry.task) : undefined;
+      return [
+        { id: "browser", title: "Open in browser", icon: "arrow-up-right", run: () => openUrl(target.url) },
+        { id: "link", title: "Copy link", icon: "copy", run: () => System.CopyText(target.url) },
+        ...entry?.sessionID ? [{ id: "session", title: `Go to ${entry.agent ?? "session"}`, icon: "speech-bubble", run: () => openSession(feed, entry.sessionID, "This PR") }] : [],
+        ...task2 ? [{ id: "task", title: "Actions for its task", icon: "checklist", run: () => void taskMenu(feed, task2, key) }] : [],
+        ...entry ? [{ id: "remove", title: "Remove from board", icon: "trash", run: () => void removePull(feed, entry) }] : [],
+        { id: "select", title: "Select", icon: "check", run: () => bulk.actions(feed).start(key) }
+      ];
+    }
+  });
+  const removePull = async (feed, entry) => {
+    const sure = await answered(Dialog.ConfirmAsync({ title: `Remove "${entry.title}" from the board?`, body: "The PR stays open on its host.", confirmLabel: "Remove" }));
+    if (sure)
+      await act(feed, "remove", { url: entry.url }, `Removed "${entry.title}"`, "Could not remove the PR");
+  };
+  const bulk = createBulk(ctx, {
+    data: (feed) => extras.of(feed),
+    menus,
+    tab: tabOf,
+    roadmap: () => ({ toggled, filter, archived: showArchived }),
+    goalsOver: (feed) => goals.state(feed).showOver,
+    everywhere: () => showsAll({ ...projects.of(shown?.feed.server ?? ""), all: allProjects.Get() }),
+    compose,
+    answered,
+    reload: async (feed) => void await Promise.all([extras.lists(feed, true), extras.goals(feed), load(feed)]),
+    changed: () => changed.Fire()
   });
   const audit = createAudit(ctx, ui, {
     data: (feed) => extras.of(feed),
@@ -5394,7 +5967,7 @@ function setup(ctx, ui) {
       } catch (error) {
         await load(feed);
         if (!feed.snapshot().questions.find((item) => item.id === question.id)?.thinking)
-          Toast.Error("Could not ask the agent", reason8(error));
+          Toast.Error("Could not ask the agent", reason9(error));
       }
       await load(feed);
     },
@@ -5427,6 +6000,9 @@ function setup(ctx, ui) {
       changed.Fire();
     },
     output: (job) => output(feed, job),
+    jobMenu: (job, ended, place) => void jobMenu(feed, job, ended, place),
+    select: bulk.actions(feed),
+    newTask: () => void newTask(feed),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     resume: (sessionID, action) => void act(feed, "resumeAgent", { sessionID, action }, action === "now" ? "Continuing" : "Left stopped", "Could not do that"),
@@ -5487,7 +6063,7 @@ function setup(ctx, ui) {
       });
     const version = [mine, inSettings && settings.version(), changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|");
     return view.Memo("board", version, () => {
-      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, settings: inSettings ? settings.draw(view) : undefined };
+      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, selection: bulk.state(feed), settings: inSettings ? settings.draw(view) : undefined };
       return drawPanel(ui, view, props, feed, state, actionsFor(feed));
     });
   };

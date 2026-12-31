@@ -408,8 +408,8 @@ export type Kit = {
   glyph(task: Pick<Task, "status">): UiNode
   /** While rows are being picked: a press picks the row, and a box takes the place of its icon. */
   pick(key: string, label: string): { props: UiFrameProps; mark: UiNode } | undefined
-  /** The button at the end of a row that opens its menu. */
-  dotsButton(key: string, label: string, open: (place: MenuPlace) => void): UiNode
+  /** The button at the end of a row that opens its menu. `beside`: it stands beside other buttons. */
+  dotsButton(key: string, label: string, open: (place: MenuPlace) => void, beside?: boolean): UiNode
   context(key: string, open: (place: MenuPlace) => void): UiFrameProps
 }
 

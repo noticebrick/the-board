@@ -229,9 +229,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       mark: ui.box({ w: 16, h: 16, center: true }, [ui.checkbox({ text: "", checked, presentation: true, surface: "layer-1" })]),
     }
   }
-  // The button is taller than a line, and must not make its row so.
-  const dotsButton: Kit["dotsButton"] = (key, label, open) =>
-    ui.box({ my: -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })])
+  // The button is taller than a line, and must not make a row of one line so.
+  const dotsButton: Kit["dotsButton"] = (key, label, open, beside = false) =>
+    ui.box({ my: beside ? 0 : -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })])
   const context: Kit["context"] = (key, open) => ({
     onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
   })
@@ -537,7 +537,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })],
     )
 
-  const newTask = () => ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) })
+  const newTask = (small = false) => small
+    ? ui.iconButton({ key: "new-task", icon: "plus-small", size: "small", variant: "neutral", label: "New task", help: "New task", onPress: on(act.newTask) })
+    : ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) })
 
   /** How far the project is: a bar with a part for each kind of status, and the counts, which cut the list down to one kind. */
   const progress = () => {
@@ -552,7 +554,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         muted(`${Math.round((done / total) * 100)}%`, { tabular: true }),
         ui.spacer({ grow: 1 }),
         usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined),
-        newTask(),
+        newTask(narrow),
       ]),
       ui.row(
         { w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") },

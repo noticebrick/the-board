@@ -74,7 +74,7 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
       holding(acts, target.url).note ? kit.small(holding(acts, target.url).note!, { color: "text-muted" }) : null,
       narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null,
     ],
-    pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open)],
+    pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open, !narrow)],
   )
 }
 
