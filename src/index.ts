@@ -47,7 +47,7 @@ import { splitSnapshot } from "./sync.js"
 import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
-import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import { addAccount, commentOnPr, detectHost, gitOrigin } from "./forge.js"
 import { mayWrite } from "./forge/events.js"
 import { createOutsiders } from "./trust.js"
 import type { Kind } from "./forge/http.js"
@@ -507,13 +507,12 @@ export default Plugin.define({
         return { available: !!(await accounts.importable(host.trim().toLowerCase(), kind)) }
       },
       importAccount: async (input) => {
-        const { kind, host } = input as { kind: Kind; host: string }
+        const { kind, host, http } = input as { kind: Kind; host: string; http?: boolean }
         if (family(kind) === "gitea") throw new Error("Importing a login is for GitHub and GitLab: paste a token.")
         const clean = host.trim().toLowerCase()
         const token = await accounts.importable(clean, kind)
         if (!token) throw new Error(`There is no gh or glab login for ${clean} to import.`)
-        const login = await verifyToken(kind, clean, token)
-        return { id: accounts.add({ kind, host: clean, login, token }), login }
+        return addAccount(accounts, { kind, host: clean, token, http })
       },
       dismiss: async (input) => {
         const closed = await questions.close((input as { id: string }).id, { status: "dismissed" })

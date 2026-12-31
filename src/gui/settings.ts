@@ -149,7 +149,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       ],
     })
     if (!way) return
-    if (way === "import") return void (await act(feed, "importAccount", { kind, host }, signedIn, "Could not import the login"))
+    if (way === "import") return void (await act(feed, "importAccount", { kind, host, ...(http ? { http } : {}) }, signedIn, "Could not import the login"))
     if (way === "open") System.OpenExternal(help.url)
     const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join("\n"), placeholder: "Token", confirmLabel: "Add account", secret: true }))?.trim()
     if (token) await act(feed, "addAccount", { kind, host, token, ...(http ? { http } : {}) }, signedIn, "Could not add the account")

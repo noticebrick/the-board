@@ -1,15 +1,19 @@
 // A GitLab on plain http: the board keeps a merge request's URL with https://, as its parser writes it, and the host's
 // own lists say http://. Both name the same merge request.
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { findingsOf, holding, HUMAN, otherPulls, workOn, type Action, type Finding } from "../src/action-text.ts"
 import { Automation, AutomationStore, type AutomationDeps } from "../src/automation.ts"
-import { AccountStore } from "../src/forge/accounts.ts"
+import { accountStoreSingleton, AccountStore } from "../src/forge/accounts.ts"
 import { issueRepo } from "../src/forge/issues.ts"
+import { TheBoard } from "../src/rpc.ts"
 import { BoardStore } from "../src/store.ts"
 import { git, repository } from "./repository.ts"
+import { closeWorlds, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const servers: { stop(force?: boolean): void }[] = []
 afterEach(() => {
@@ -140,3 +144,20 @@ describe("one pull request under either scheme", () => {
     expect(await store.remove(listed)).toMatchObject({ url: kept })
   })
 })
+
+test("a CLI login is imported over plain http when that was chosen", async () => {
+  const w = await world()
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => (new URL(request.url).pathname === "/api/v4/user" ? Response.json({ username: "nora" }) : new Response("{}", { status: 404 })) })
+  servers.push(server)
+  const host = `127.0.0.1:${server.port}`
+  const accounts = accountStoreSingleton()
+  const found = accounts.importable
+  accounts.importable = async () => "cli-token"
+  try {
+    expect(await w.rpc("importAccount", { kind: "gitlab", host, http: true })).toMatchObject({ login: "nora" })
+    expect(accounts.list().find((account) => account.host === host)).toMatchObject({ login: "nora", http: true })
+    expect(TheBoard.methods.importAccount.input.properties).toHaveProperty("http")
+  } finally {
+    accounts.importable = found
+  }
+}, 30_000)

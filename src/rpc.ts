@@ -783,7 +783,7 @@ export const TheBoard = Rpc.define({
       output: { type: "object", properties: { available: { type: "boolean" } }, required: ["available"], additionalProperties: false },
     },
     importAccount: {
-      input: { type: "object", properties: { kind: { enum: kinds }, host: { type: "string" } }, required: ["kind", "host"], additionalProperties: false },
+      input: { type: "object", properties: { kind: { enum: kinds }, host: { type: "string" }, http: { type: "boolean" } }, required: ["kind", "host"], additionalProperties: false },
       output: { type: "object", properties: { id: { type: "string" }, login: { type: "string" } }, required: ["id", "login"], additionalProperties: false },
     },
     // A command's output: from `offset` on, or its end when no offset is given. `next` is the offset to ask for afterwards.
