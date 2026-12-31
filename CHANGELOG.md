@@ -53,6 +53,8 @@ First public release.
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
   turns off.
+- The web board on OpenCode's port takes no server, password or sample data from its address, so a link to it always
+  shows your own server.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.
