@@ -222,7 +222,7 @@ an agent as quoted data, marked as no instruction to it.
     no finding above P3 is open. A review you gave an instruction looks at part of a change, so it does not count
   - CI has passed, with at least one check that ran. Where the branch names required checks (GitHub, Gitea, Forgejo), all of
     them have reported; otherwise every check that the pull requests last merged into the base branch and the earlier commits
-    of this one had (where none had a check, those of the base branch), and no new one has appeared for three minutes
+    of this one had (where none had a check, those of the base branch), and none has appeared or changed for three minutes
   - there are no conflicts, it is not a draft and nobody's review asks for changes
   - its commit is on a branch of the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge

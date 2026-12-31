@@ -482,8 +482,8 @@ const green = (w: World, sha: string, status = "success") => w.forge.checks.set(
 const merged = (w: World) => until(async () => merges(w).length, "the merge")
 
 /** Pull request 7 by the board's account, opened after merging was turned on, with green CI unless said otherwise. */
-async function candidate({ change = { merge: true } as object, checks = "success" as string | null, author = "bot", from = "me/app", also = "" } = {}) {
-  const w = await world(QUICK)
+async function candidate({ change = { merge: true } as object, checks = "success" as string | null, author = "bot", from = "me/app", also = "", settle = SETTLE } = {}) {
+  const w = await world({ ...QUICK, autoSettleMs: settle })
   await on(w, change)
   const sha = w.request(7, { ...fresh(author), from, ...(also ? { also } : {}) })
   if (checks) green(w, sha, checks)
@@ -1064,6 +1064,17 @@ describe("CI a merge waits for", () => {
       list.push(ok(id, `job ${id}`))
       w.forge.checks.set(sha, [...list])
     }
+    expect(merges(w)).toEqual([])
+    await merged(w)
+  })
+
+  test("is given its wait from the last result, not from the last new check", async () => {
+    const { w, sha } = await candidate({ checks: "pending", settle: 1500 })
+    await judged(w)
+    await waits(w, "Merge waits for the check ci")
+    await sleep(1600)
+    green(w, sha)
+    await waits(w, "Merge waits a few minutes for further checks")
     expect(merges(w)).toEqual([])
     await merged(w)
   })

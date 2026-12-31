@@ -94,8 +94,8 @@ type Memo = {
   refused?: { head: string; tries: number; next: number }
   /** The heads before this one. */
   heads?: string[]
-  /** The checks of the commit, since when no other has appeared, those that earlier commits had, and which of them are missing. */
-  ci?: { head: string; names: string; at: number; known?: string[]; missing?: string[] }
+  /** The checks of the commit, since when none has appeared or changed, those that earlier commits had, and which of them are missing. */
+  ci?: { head: string; results: string; at: number; known?: string[]; missing?: string[] }
   /** The checks a person said the merge of this commit does not wait for. */
   skip?: { head: string; names: string[] }
   /** What the merge of this commit waits for, shown on its row. */
@@ -619,7 +619,7 @@ export class Automation {
 
   /**
    * What the host and the commit say against merging it now. A check counts as there once it has reported: all the required
-   * ones where the host names them, and otherwise all that earlier commits had, with none new for a while.
+   * ones where the host names them, and otherwise all that earlier commits had, with no result changing for a while.
    */
   private async blocker(repo: Repo, pull: Item, header: Header): Promise<string | undefined> {
     if (header.blocked) return `Merge waits: ${header.blocked}`
@@ -637,8 +637,8 @@ export class Automation {
     const memo = data.prs[pull.url]!
     const before = memo.ci?.head === header.head ? memo.ci : undefined
     const known = required.length ? before?.known : (before?.known ?? (await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)))
-    const names = [...new Set(header.checks.map((check) => check.name))].sort().join("\n")
-    const at = before?.names === names ? before.at : this.now()
+    const results = header.checks.map((check) => `${check.state} ${check.name}`).sort().join("\n")
+    const at = before?.results === results ? before.at : this.now()
     const reported = (matches: (name: string) => boolean) => header.checks.some((check) => matches(check.name))
     const skipped = memo.skip?.head === header.head ? memo.skip.names : []
     // What the branch requires cannot be done without.
@@ -646,8 +646,8 @@ export class Automation {
       ? required.filter((item) => !reported(item.matches)).map((item) => item.name)
       : known!.filter((name) => !skipped.includes(name) && !reported((check) => check === name))
     const skippable = required.length ? [] : missing
-    if (before?.names !== names || (before.missing ?? []).join("\n") !== skippable.join("\n"))
-      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, names, at, ...(known ? { known } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
+    if (before?.results !== results || (before.missing ?? []).join("\n") !== skippable.join("\n"))
+      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, results, at, ...(known ? { known } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
     if (missing.length) return `Merge waits for ${checks(missing)} to report`
     const running = header.checks.filter((check) => check.state !== "pass")
     if (running.length) return `Merge waits for ${checks(running.map((check) => check.name))}`
