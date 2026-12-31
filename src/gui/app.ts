@@ -917,7 +917,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   }
   updates().Connect((event) => {
     const server = event.server ?? event.serverId
-    pill?.changed(server)
+    pill?.changed(server, event.directory)
     if (event.directory) loadSoon(feedFor(server, event.directory))
     // The folders of one project (its worktrees) share a board, but an event names only one of them.
     const routed = routedFeed()

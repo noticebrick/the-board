@@ -10,6 +10,8 @@ const SEEN_MS = 12_000
 const FORGET_MS = 10 * 60_000
 /** Events that come in a burst are one request. */
 const SOON_SEC = 0.3
+/** A change in another folder rarely concerns the session, though it can, as with a worktree of its project. */
+const LATER_SEC = 1.5
 /** A board that cannot be read, as right after a restart, is soon asked again, and then now and then. */
 const FIRST_RETRY_SEC = 1.5
 const FIRST_RETRIES = 8
@@ -71,7 +73,8 @@ type One = {
   /** It may have changed while nobody looked. */
   stale: boolean
   failures: number
-  pending?: true
+  /** When the request that waits to be made goes out. */
+  due?: number
   loading?: true
   again?: true
 }
@@ -116,11 +119,14 @@ export function createPill(
     }
   }
 
-  const soon = (one: One) => {
-    if (one.pending) return
-    one.pending = true
-    task.delay(SOON_SEC, () => {
-      delete one.pending
+  const soon = (one: One, seconds = SOON_SEC) => {
+    const due = System.Now() + seconds * 1000
+    if (one.due !== undefined && one.due <= due) return
+    one.due = due
+    task.delay(seconds, () => {
+      // A sooner one took its place.
+      if (one.due !== due) return
+      delete one.due
       void load(one)
     })
   }
@@ -168,10 +174,10 @@ export function createPill(
     if (one) turned(one, session.busy)
   })
 
-  const changed = (server: string) => {
+  const changed = (server: string, directory?: string) => {
     for (const one of sessions.values()) {
       if (one.server !== server) continue
-      if (onScreen(one)) soon(one)
+      if (onScreen(one)) soon(one, directory && directory !== one.directory ? LATER_SEC : SOON_SEC)
       else one.stale = true
     }
   }

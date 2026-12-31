@@ -100,6 +100,26 @@ describe("the pill above a session's composer", () => {
     expect(host.pill()).toBeNull()
   })
 
+  test("asks later, and once for many, when the change is not in the session's own folder", async () => {
+    const host = await chat()
+    await drawn(host)
+    const before = requests(host).length
+    for (let i = 0; i < 5; i++) {
+      host.event("/other")
+      await host.pass(200)
+    }
+    expect(requests(host).length).toBe(before)
+    await host.pass(1000)
+    expect(requests(host).length).toBe(before + 1)
+    // A worktree's session hears of its project from another folder: its own folder's change is not held back by that.
+    host.event("/other")
+    host.event("/app")
+    await host.pass(400)
+    expect(requests(host).length).toBe(before + 2)
+    await host.pass(3000)
+    expect(requests(host).length).toBe(before + 2)
+  })
+
   test("shows only a question during the agent's turn, and the rest within two seconds after it", async () => {
     const host = await chat([], (h) => (h.sessions[0].busy = true))
     waitsFor(host, [], true)
