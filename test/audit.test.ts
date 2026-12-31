@@ -146,7 +146,7 @@ describe("a codebase audit", () => {
     expect((await view(w)).claimed.map((finding) => finding.id)).toEqual(["F1"])
     const number = w.forge.pulls.at(-1)!.number
     await w.call("board_pr_close", sessionID, { url: w.url(`pulls/${number}`) })
-    await sleep(100)
+    for (let i = 0; i < 100 && (await view(w)).claimed.length; i++) await sleep(30)
     const audit = await view(w)
     expect(audit.claimed).toEqual([])
     expect(audit.all.find((finding) => finding.id === "F1")).toMatchObject({ state: "open" })

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -15,6 +15,9 @@ import { commit, git, repository } from "./repository.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
 
 afterAll(closeWorlds)
+
+// Git is slow on some runners.
+setDefaultTimeout(30_000)
 
 const LINE = "Generated with [OpenCode](https://opencode.ai) and [The Board](https://github.com/noticebrick/the-board)"
 const count = (text: string, part: string) => text.split(part).length - 1
