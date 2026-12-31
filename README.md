@@ -179,7 +179,10 @@ board's account wrote. It gets the fix and the reviews.
 OpenCode runs the plugins and MCP servers that the files of a session's folder name. So a review gets the commit checked
 out only when you press **Review** on a pull request of the board's account; every other one works in a session that only
 reads (no shell, edit, Code Mode, subagent or other agent), with the diff in its first message and `board_change_read` for
-the rest. A commit that is on no branch of this repository may be a stranger's and is never checked out. See
+the rest. It reads inside its own copy: a path or link that leads out is refused, and so are credential files. Its
+instructions are the board's, its role's, your standing wishes and the copy's `AGENTS.md` or `CLAUDE.md`, in place of
+your own instruction files, agent prompt and references. A commit
+that is on no branch of this repository may be a stranger's and is never checked out. See
 [what a pull request cannot do](#what-a-pull-request-cannot-do-on-your-machine). Agents' `gh pr checkout` and its
 counterparts in `glab`, `tea` and `fj` are rejected.
 
@@ -224,8 +227,8 @@ an agent as quoted data, marked as no instruction to it.
   - the newest review of exactly this commit that you or these settings started approved it, into the same base branch, and
     no finding above P3 is open. A review you gave an instruction looks at part of a change, so it does not count
   - CI has passed, with at least one check that ran. Where the branch names required checks (GitHub, Gitea, Forgejo), all of
-    them have reported; otherwise every check that the pull requests last merged into the base branch and the earlier commits
-    of this one had (where none had a check, those of the base branch), and none has appeared or changed for three minutes
+    them have reported; otherwise every check that the pull requests last merged into the base branch, the earlier commits of
+    this one and the newest commits of the base branch had, and none has appeared or changed for three minutes
   - there are no conflicts, it is not a draft and nobody's review asks for changes
   - its commit is on a branch of the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge
@@ -234,10 +237,12 @@ an agent as quoted data, marked as no instruction to it.
   The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes
   it fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A
   check that is expected and not coming, such as a job that runs for some paths only, has **Do not wait for** it in the
-  row's menu, which holds for that commit. A comment does not hold a pull request back, and neither does a review you
-  asked for on the host and have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this
-  on, hold, release or drop a check. Each merge is in the activity feed, the panel and the web page notify you, and the
-  pull request's task completes.
+  row's menu, which holds for that commit. For a check that only the base branch has had, such as a deployment, it holds
+  for later pull requests too, until one of them reports it: the settings list those under the switch, each with **Wait
+  for it**. A comment does not hold a pull request back, and neither does
+  a review you asked for on the host and have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot
+  turn this on, hold, release or drop a check. Each merge is in the activity feed, the panel and the web page notify you,
+  and the pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
 
 #### What a pull request cannot do on your machine
@@ -275,16 +280,28 @@ parts it covered and which it did not. A spending limit in dollars is optional: 
 what it has, and at one and a half times the limit it is stopped. The limit counts what OpenCode prices, so a model without
 a price does not reach it.
 
+In a project without git the Reviewer reads the project's own folder, in a session that only reads: it runs no commands.
+It opens nothing outside that folder and no credential files, by their places and names (`.ssh`, `.env`, `*.key`, `*.pem`,
+`secrets.json`, `*.tfstate` and the like). Where the project is your home folder or above it, **Audit** asks for a folder
+below it, and the Reviewer reads that one. A repository there is audited from its own board.
+
 For each finding:
 
 - **Create issue** opens an issue for it, once, and links it. Pick several to create theirs together. For a security finding
   in a public repository the board asks you first.
-- **Fix** starts a Worker on it, whose pull request closes the finding's issue.
+- **Fix** starts a Worker on it, whose pull request closes the finding's issue. The finding then shows as **Fixed, not
+  checked yet**.
+- **Mark as fixed** closes it on your word, and **Reopen** takes that back.
 - **Dismiss** takes a reason.
 
+Any agent reads the open findings and reports the ones it fixed with `board_findings`, each with the commit or a sentence
+on how. Such a finding shows as **Fixed, not checked yet**, with who said so. A Reviewer or an audit's agent other than
+the one that reported it confirms it, and then it shows as **Fixed**. A later audit confirms it too, and reopens one it
+still finds.
+
 A later audit is told what was reported, and reports what is new: a finding stays one finding, also a dismissed one. A rule
-on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues and dismissing
-are the human's.
+on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues, dismissing
+and reopening are the human's.
 
 ### Standing wishes
 
@@ -507,14 +524,14 @@ agents work at once, and holds the [rules that start agents on events](#start-ag
 provider error stopped: a network failure or timeout, 408, 429, 5xx, an overloaded provider, a proxy or tunnel error, or
 "model unavailable" while OpenCode still lists the model. It is off until you turn it on.
 
-- The board waits 1, 2, 4, 8, 15 and then 30 minutes, each give or take a fifth, and lets one agent per provider try. The
+- The board waits 1, 2, 4, 8 and then 15 minutes, each give or take a fifth, and lets one agent per provider try. The
   others of that provider go on once it gets an answer.
 - A usage limit that says when it resets is waited out.
 - The agent gets a message of the board: a provider error stopped its turn, and it checks what is already done before it
   goes on. A subagent is continued itself, and its main agent is told to leave that work to it.
 - A waiting agent's row says so, such as **Provider error, trying again in 4 min**, with **Show error**, **Try now** and
   **Stop trying**.
-- After 10 tries or 6 hours the board stops and asks you, which sends the notification for a new question.
+- After 15 tries or 6 hours the board stops and asks you, which sends the notification for a new question.
 - Errors that stay, such as refused credentials, no credit, a conversation that is too long or a refused request, show on
   the agent's row with the reason.
 - Your message to the session, a new turn, stopping the turn and archiving end the waiting. What waits is kept across
@@ -573,6 +590,7 @@ starts with one line that says what was done. A permission rule that allows or d
 | `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
 | `board_issue_list`, `board_issue_view`, `board_issue_comment`, `board_issue_create`         | List, read, comment on and open issues.                              |
 | `board_result`                                                    | Hand in a review, an investigation or a fix the board asked for.     |
+| `board_findings`                                                  | List the open findings of the codebase audit, and report or confirm fixed ones. |
 | `board_change_read`                                                 | For a review of another repository's commit: a file of it, or its diff, as text. |
 | `board_ask`                                                       | Ask the human a question with options, or propose a [standing wish](#standing-wishes); the answer arrives as a message. |
 | `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |

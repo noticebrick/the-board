@@ -9,10 +9,10 @@ import type { PrRef } from "../github.js"
 import { MAX_BODY, NOTICE, quoted } from "../rules.js"
 import { indented, marking } from "../trust.js"
 import { text, type Editor, type Services } from "./context.js"
+import { MAX_READ, named, readEach, share } from "./many.js"
 
 const number = { type: "number", description: "Number of the issue." }
 const day = (at: number) => new Date(at).toISOString().slice(0, 10)
-const cut = (value: string) => (value.length > MAX_BODY ? `${value.slice(0, MAX_BODY)}\n(cut)` : value)
 
 export function registerIssueTools(editor: Editor, { ctx, forge, options, sessionInfo, owner, outsider }: Services, actions: Actions) {
   const repository = async (sessionID: string) => issueRepo(forge, (await sessionInfo(sessionID))?.directory ?? ctx.location.directory, options.gitlabHosts)
@@ -41,30 +41,41 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
   editor.add({
     name: "board_issue_view",
     options: { codemode: false },
-    description: "Read an issue: its text and comments. Use it instead of `gh issue view`.",
-    input: { type: "object", properties: { number }, required: ["number"], additionalProperties: false },
+    description: "Read issues: their text and comments. Pass every issue you need in one call. Use it instead of `gh issue view`.",
+    input: {
+      type: "object",
+      properties: { numbers: { type: "array", items: { type: "number" }, minItems: 1, maxItems: MAX_READ, description: `Numbers of the issues, at most ${MAX_READ}.` }, number: { type: "number", description: "One issue, instead of `numbers`." } },
+      additionalProperties: false,
+    },
     execute: async (input, context) => {
+      const args = input as { numbers?: number[]; number?: number }
+      const wanted = named(args.numbers, args.number, "numbers")
       const repo = await repository(context.sessionID)
-      const issue = await repo.read("issue", (input as { number: number }).number)
+      const { done, failed } = await readEach(wanted, (id) => repo.read("issue", id), (id) => `Issue #${id}`)
+      const read = done.map(({ value }) => value)
+      const room = Math.min(MAX_BODY, share(read.flatMap((issue) => [issue.body.length, issue.comments.reduce((sum, c) => sum + c.author.length + c.body.length + 4, 0)])))
+      const cut = (value: string, id: number) => (value.length > room ? `${value.slice(0, room)}\n(cut${room < MAX_BODY ? `: read #${id} alone for more` : ""})` : value)
       const slash = repo.path.lastIndexOf("/")
       const kind = family(repo.kind) === "gitea" ? "gitea" : repo.kind === "gitlab" ? "gitlab" : "github"
-      const ref: PrRef = { kind, host: repo.host, owner: repo.path.slice(0, slash), repo: repo.path.slice(slash + 1), number: issue.number, url: issue.url }
+      const { number, url } = read[0]!
+      const ref: PrRef = { kind, host: repo.host, owner: repo.path.slice(0, slash), repo: repo.path.slice(slash + 1), number, url }
       const mark = marking(outsider, ref, () => login(forge, ref))
-      return text(
-        await mark((name) => {
-          // GitHub ends the login of an app with "[bot]".
-          const by = (author: string) => name(author, author.endsWith("[bot]"))
-          return [
+      const shown = await mark((name) => {
+        // GitHub ends the login of an app with "[bot]".
+        const by = (author: string) => name(author, author.endsWith("[bot]"))
+        return [
+          NOTICE,
+          ...read.flatMap((issue) => [
             `Issue #${issue.number} (${issue.state}) by ${by(issue.author)}, ${day(issue.createdAt)}`,
             issue.url,
             `Labels: ${oneLine(issue.labels.join(", "), 300) || "none"}`,
-            NOTICE,
-            quoted([`Title: ${oneLine(issue.title, 300)}`, "", cut(issue.body.trim()) || "(no text)"].join("\n")),
+            quoted([`Title: ${oneLine(issue.title, 300)}`, "", cut(issue.body.trim(), issue.number) || "(no text)"].join("\n")),
             `Comments (${issue.comments.length}):`,
-            ...(issue.comments.length ? [quoted(cut(issue.comments.map((c) => `${by(c.author)}: ${indented(c.body.trim(), "    ")}`).join("\n\n")))] : []),
-          ].join("\n\n")
-        }),
-      )
+            ...(issue.comments.length ? [quoted(cut(issue.comments.map((c) => `${by(c.author)}: ${indented(c.body.trim(), "    ")}`).join("\n\n"), issue.number))] : []),
+          ]),
+        ].join("\n\n")
+      })
+      return text([shown, ...failed].join("\n\n"))
     },
   })
 
@@ -119,6 +130,21 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
   })
 
   const line = { type: "string" }
+  editor.add({
+    name: "board_findings",
+    options: { codemode: false },
+    description: "Lists the open findings of the codebase audit. Report those you fixed in `fixed`, all in one call.",
+    input: {
+      type: "object",
+      properties: {
+        fixed: { type: "array", items: { type: "object", properties: { id: line, how: { type: "string", description: "The commit, or a sentence on how." } }, required: ["id", "how"], additionalProperties: false } },
+        confirm: { type: "array", items: line, description: "Reviewers and audit agents: ids you checked are fixed." },
+      },
+      additionalProperties: false,
+    },
+    execute: async (input, context) => text(await actions.report((await owner(context.sessionID)).sessionID, input as Parameters<Actions["report"]>[1])),
+  })
+
   editor.add({
     name: "board_result",
     options: { codemode: false },

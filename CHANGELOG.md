@@ -6,11 +6,17 @@ First public release.
 
 - Resume agents after an error, a setting on the Board page that is off until you turn it on. The board continues the
   agents and subagents that a passing provider error stopped: it waits, longer each time, lets one agent per provider try,
-  waits out a usage limit that says when it resets, and asks you after 10 tries or 6 hours. A waiting agent's row has
+  waits out a usage limit that says when it resets, and asks you after 15 tries or 6 hours. A waiting agent's row has
   **Show error**, **Try now** and **Stop trying**.
+- The rules every agent gets from the board are less than a quarter as long, sorted by subject, and leave to the tools what
+  their descriptions say. The longest tool descriptions are shorter too.
+- `board_issue_view`, `board_pr_view`, `board_pr_status` and `board_pr_conversations` read up to 30 issues or pull requests in
+  one call. Long ones share the room, and say when they were cut. `board_task_update` takes several tasks and
+  `board_pr_reply` several replies.
 - Codebase audit. **Audit** on the Issues tab, or a rule on a schedule, has a Reviewer read the whole repository and hand
   in findings, with an optional spending limit. Each finding can become an issue, be fixed by a Worker or be dismissed, and
-  a later audit knows what was reported.
+  a later audit knows what was reported. Agents report what they fixed with `board_findings`, a Reviewer, the audit's agent
+  or a later audit checks it, and you can mark a finding as fixed or reopen it.
 - Start by label or comment. A project that turns on **Labels and comments** in Settings gets agents on its issues and pull
   requests when someone with write access, or someone the rule names, adds `board:implement`, `board:investigate`,
   `board:review` or `board:fix`, or comments `/board implement|investigate|review|fix` with an instruction. Off until you
@@ -39,15 +45,22 @@ First public release.
   settles no finding and merges nothing, and its pull request's row says so. Reviewers start no subagents.
 - Files that a configuration of OpenCode names with `instructions` or `{file:...}` count as loaded, as do a submodule or
   linked folder that leads to a named path, and `.drone.yml`, `.travis.yml` and `.buildkite/` as CI.
-- A merge expects the checks that pull requests had, not those that only run on the base branch. **Do not wait for** a
-  check, in the row's menu, lets the merge of one commit go without it. The wait for further checks starts again when a
-  result changes.
+- A merge expects the checks that pull requests had and those of the base branch. **Do not wait for** a check, in the
+  row's menu, lets the merge of one commit go without it, and for a check that only the base branch had, such as a
+  deployment, the merges of later pull requests too, until one of them reports it. Settings lists those under **Merge
+  when all is green**, each with **Wait for it**. The wait for further checks starts again when a result changes.
 - A Reviewer with a checkout compares with the base branch as the host has it. A Reviewer of more than 300 files is told
   that some are left out.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
   the board.
+- A session that only reads is held to the folder it was started for, also when it is moved. It opens nothing outside
+  that folder, whether by a path, a link or a search that walks through one, and no credential files, by their places
+  and names (`.ssh`, `.env`, `*.key`, `*.pem`, `secrets.json`, `*.tfstate` and the like; source code called `secrets`
+  is read). It has no web, skill, MCP or other board tools. Its instructions are the board's, its role's, your
+  standing wishes and its folder's `AGENTS.md` or `CLAUDE.md`, in place of your own instruction files, agent prompt
+  and references.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
@@ -70,7 +83,12 @@ First public release.
   shows your own server.
 - On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
   of a pull request shows its work, findings and wait.
-- In a project without git, an audit reads the folder itself and a fix of a finding is refused: there is no copy to fix in.
+- In a project without git, an audit reads the folder itself, in a session that only reads and runs no commands, and a fix
+  of a finding is refused: there is no copy to fix in. Where the project is your home folder or above it, **Audit** asks
+  for a folder below it and reads that one.
+- A change that the board's storage is slow to answer says that it may have been saved, so look before trying again.
+- A queued command whose exit code could not be saved, as on a full disk, is reported with an unknown exit code and not run
+  a second time.
 - Long threads are read to their end, so the board finds what it posted and another board's review. Lists hold up to 1000
   open issues and 1000 open pull requests and say when there are more.
 - The web board loads a project whose path holds Chinese, Japanese or other characters outside Latin-1.

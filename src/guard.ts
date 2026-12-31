@@ -23,7 +23,7 @@ const API_CALLS: [RegExp, RegExp][] = [
 ]
 
 // The accounts file holds tokens. The board's tools never need an agent to read it, and an agent has no business with a login.
-const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+(?:data[\\/]+)?keys\.json|(?:[\\/]gh|GitHub CLI)[\\/]+hosts\.yml|glab-cli[\\/]+config\.yml/i
+export const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+(?:data[\\/]+)?keys\.json|(?:[\\/]gh|GitHub CLI)[\\/]+hosts\.yml|glab-cli[\\/]+config\.yml/i
 const TOKEN_COMMAND = /(?:tea(?:\.exe)?[\"']?\s+logins?\s+helper\b|gh(?:\.exe)?[\"']?\s+auth\s+token|glab(?:\.exe)?[\"']?\s+config\s+get\s+token|glab(?:\.exe)?[\"']?\s+auth\s+status\s+[^\n]*(?:-t|--show-token))/
 
 const CLI_PATH = /[\\/](gh|glab|tea|fj)(\.exe)?$/i
@@ -228,7 +228,7 @@ export const personsCall = (command: string) => {
 
 export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
 
-export const callsAutomation = (command: string) => calls(command, "saveAutomation|holdPr|skipCheck")
+export const callsAutomation = (command: string) => calls(command, "saveAutomation|holdPr|skipCheck|waitForCheck")
 
 export const AUTOMATION_MESSAGE = "Only a person changes what the board does with pull requests by itself, on the board's settings page. Ask the human with board_ask."
 
@@ -310,11 +310,12 @@ export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
 export function refusalFor(tool: string, input: unknown, directory = process.cwd()): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-  const { command, code, body, comment, path, patchText } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown; path?: unknown; patchText?: unknown }
+  const { command, code, body, comment, replies, path, patchText } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown; replies?: unknown; path?: unknown; patchText?: unknown }
   // `read`, `grep`, `glob` and the editing tools, also when Code Mode calls them: each of those calls comes here by itself.
   const files = [...(typeof path === "string" ? [path] : []), ...(typeof patchText === "string" ? patched(patchText) : [])]
   if (files.some((file) => opensTokenFile(file, directory))) return TOKEN_MESSAGE
-  if (WRITERS.includes(tool) && [body, comment].some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
+  const words = [body, comment, ...(Array.isArray(replies) ? replies.map((reply) => reply?.body) : [])]
+  if (WRITERS.includes(tool) && words.some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
   if (typeof command === "string" && asksBoard(command)) return ASKS_MESSAGE
   if (typeof command === "string" && checksOut(command)) return CHECKOUT_MESSAGE
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE

@@ -40,7 +40,7 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
     })
 
   return {
-    actions: async () => ({ ...(await actions().views()), ...(await rows()), roles: rolesFor() }),
+    actions: async () => ({ ...(await actions().views()), ...(await rows()), roles: rolesFor(), ...((await actions().asksFolder()) ? { asksFolder: true } : {}) }),
     hostItems: async (input: unknown) => {
       try {
         return await lists((input as { fresh?: boolean }).fresh === true)
@@ -91,8 +91,8 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
       return made
     },
     dismissFinding: async (input: unknown) => {
-      const { id, reason, reopen } = input as { id: string; reason?: string; reopen?: boolean }
-      await actions().dismiss(id, reason, reopen === true)
+      const { id, reason, reopen, fixed } = input as { id: string; reason?: string; reopen?: boolean; fixed?: boolean }
+      await actions().dismiss(id, reason, reopen === true, fixed === true)
       return {}
     },
     resultText: async (input: unknown) => ({ text: await actions().preview((input as { id: string }).id) }),

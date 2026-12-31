@@ -1,7 +1,10 @@
 import { isClosed, normalizeTaskId, TASK_STATUSES, TASK_STATUS_IDS, type Task, type TaskStatusID } from "../tasks.js"
+import { doEach, MAX_READ } from "./many.js"
 import { agentName, requireCapital, text, type Editor, type Services } from "./context.js"
 
 const taskStatusHelp = TASK_STATUSES.map((t) => `- ${t.id}: ${t.description}`).join("\n")
+
+type TaskInput = { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string }
 
 export type TreeOptions = {
   /** Agent name by session id. */
@@ -46,11 +49,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     name: "board_task_update",
     options: { codemode: false },
     description: [
-      "Create or update a task on this project's roadmap. The roadmap is a tree of the work in progress: a task can have",
-      "subtasks, and every PR on the board belongs to a task. Create the task before you open its PR, and call this",
-      "again whenever its status changes. The id identifies the task; pick a short stable one such as `zenoh-links`.",
-      "Keep the title short: 2 to 5 words, at most 40 characters, because the roadmap shows it on a single line that does not wrap. Put detail in the note, not the title.",
-      "When a task is finished, set its status to completed once its PRs are merged: a completed task stays on the roadmap as a record.",
+      "Create or update a task on this project's roadmap, a tree of tasks and subtasks. Create a task before its work starts or its PR opens, and call this again whenever its status changes. Pass several in one call with `tasks`.",
       "",
       "Statuses:",
       taskStatusHelp,
@@ -61,7 +60,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
         id: { type: "string", description: "Short stable id: lowercase letters, digits, '-', '_' or '.'." },
         title: {
           type: "string",
-          description: "What the task is: 2 to 5 words, at most 40 characters, never a sentence. Must start with a capital letter.",
+          description: "2 to 5 words, at most 40 characters, starting with a capital letter. Detail goes in the note.",
         },
         status: { enum: [...TASK_STATUS_IDS] },
         parent: {
@@ -77,20 +76,35 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
           description:
             "Optional: what a blocked, paused or pending task waits for when the board cannot see it: the id of another task, or a few words. Commands, CI, reviews and questions show by themselves. Cleared when the task is worked on or closed.",
         },
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_READ,
+          description: "Several tasks instead of one, each with the fields above, a parent before its subtasks.",
+          items: {
+            type: "object",
+            properties: { id: { type: "string" }, title: { type: "string" }, status: { enum: [...TASK_STATUS_IDS] }, parent: { type: "string" }, note: { type: "string" }, waitsFor: { type: "string" } },
+            required: ["id", "title", "status"],
+            additionalProperties: false,
+          },
+        },
       },
-      required: ["id", "title", "status"],
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      requireCapital("title", (input as { title: string }).title)
-      const { task, created } = await tasks.upsert(
-        input as { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string },
-        (await owner(context.sessionID)).sessionID,
-      )
-      notify()
-      const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
-      const long = task.title.length > 40 ? `\nThe title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
-      return text(`${created ? "New task" : "Task"}: ${task.title}, ${label}${task.parent ? `, under "${task.parent}"` : ""}${long}`)
+      const { tasks: several, ...one } = input as Partial<TaskInput> & { tasks?: TaskInput[] }
+      if (several && Object.values(one).some((value) => value !== undefined)) throw new Error("Pass one task, or `tasks`, not both.")
+      const given = several ?? [one as TaskInput]
+      if (!given.length || given.some((task) => !task.id || !task.title || !task.status)) throw new Error("A task needs `id`, `title` and `status`.")
+      for (const task of given) requireCapital("title", task.title)
+      const { sessionID } = await owner(context.sessionID)
+      const update = async (input: TaskInput) => {
+        const { task, created } = await tasks.upsert(input, sessionID)
+        const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
+        const long = task.title.length > 40 ? `\nThe title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
+        return `${created ? "New task" : "Task"}: ${task.title}, ${label}${task.parent ? `, under "${task.parent}"` : ""}${long}`
+      }
+      return text(await doEach(given, update, (task) => task.title).finally(notify))
     },
   })
 
@@ -98,11 +112,8 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     name: "board_task_list",
     options: { codemode: false },
     description: [
-      "Show the whole roadmap of this project: every task from every agent as a tree, with its status, its note, the PRs attached to it and the agent that owns it.",
-      "The first line tells you your own name, and your own tasks are marked \"(you)\", so you can tell which task is yours and which belong to other agents.",
-      "Each line starts with the task's id, which only the task tools take; the title follows it. When you tell the human which task you are working on, say its title, never its id.",
-      "Do not change another agent's task unless the human asks you to: work on your own, and add subtasks under it.",
-      "By default finished tasks that were archived are left out; pass `archived: true` to include them, or `mine: true` to show only your own tasks.",
+      "Show the roadmap of this project: every agent's tasks as a tree, with status, note, PRs and owner. The first line has your own name, and your tasks are marked \"(you)\".",
+      "Each line starts with the task's id, which is for the tools: tell the human the title.",
     ].join(" "),
     input: {
       type: "object",
@@ -136,7 +147,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     name: "board_task_remove",
     options: { codemode: false },
     description:
-      "Remove a task from the roadmap. Agents must not call it unless the work itself changed (a task was created by mistake) or the user asked for it. Never use it for a finished task, or for one that was dropped or replaced: mark those completed or cancelled with board_task_update. A task can be removed when it has no subtasks, or when every subtask below it is completed or cancelled: those are removed with it. It fails while any other subtask is left, or while the task or a subtask still has a PR on the board.",
+      "Remove a task that was created by mistake, or that the human asked to remove. Mark a finished or dropped one completed or cancelled instead. Its closed subtasks go with it; it fails while a subtask is open or a PR is attached.",
     input: {
       type: "object",
       properties: { id: { type: "string", description: "Id of the task." } },

@@ -27,6 +27,22 @@ class List extends JsonStore<string[]> {
   all() {
     return this.exclusive(async () => (await this.readRaw()) ?? [])
   }
+  /** A turn that takes `seconds` between reading and writing, or writes nothing without an item. */
+  hold(seconds: number, item?: string) {
+    return this.exclusive(async () => {
+      const now = (await this.readRaw()) ?? []
+      await later(seconds)
+      if (item) await this.persist([...now, item])
+    })
+  }
+  private kept: string[] = []
+  /** As the stores that keep what they hold do: one object, changed and written again. */
+  push(item: string) {
+    return this.exclusive(async () => {
+      this.kept.push(item)
+      await this.persist(this.kept)
+    })
+  }
 }
 
 let keys = 0
@@ -96,6 +112,43 @@ describe("a store's lock", () => {
     await pass(40)
     expect(stored()).toEqual(["a", "b"])
     await pass(30)
+    expect(stored()).toEqual(["a", "b"])
+  })
+
+  test("a write that never answers says that it may have been saved", async () => {
+    const { list } = store({ set: (call) => (call === 1 ? later(60) : undefined) })
+    const first = watch(list.add("a"))
+    await pass(40)
+    expect(first.error).toContain("may have been saved")
+    expect(first.error).toContain("before you try again")
+  })
+
+  test("a late write is written over in turn, not beside a change that is being made", async () => {
+    const { list, stored } = store({ set: (call) => (call === 1 ? later(60) : call === 3 ? later(15) : undefined) })
+    watch(list.add("a"))
+    watch(list.add("b"))
+    await pass(50)
+    watch(list.hold(20, "c"))
+    await pass(40)
+    expect(stored()).toEqual(["a", "b", "c"])
+  })
+
+  test("a change that comes before a late write is written over reads the newer one", async () => {
+    const { list, stored } = store({ set: (call) => (call === 1 ? later(60) : undefined) })
+    watch(list.add("a"))
+    watch(list.add("b"))
+    await pass(50)
+    watch(list.hold(20))
+    watch(list.add("c"))
+    await pass(40)
+    expect(stored()).toEqual(["a", "b", "c"])
+  })
+
+  test("a late write does not stay over a newer one of the same object", async () => {
+    const { list, stored } = store({ set: (call) => (call === 1 ? later(60) : undefined) })
+    watch(list.push("a"))
+    watch(list.push("b"))
+    await pass(70)
     expect(stored()).toEqual(["a", "b"])
   })
 

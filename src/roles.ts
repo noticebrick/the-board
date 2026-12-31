@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
+import { relative } from "node:path"
 import type { ModelRef } from "./agent-messages.js"
 import { currentNames } from "./guard.js"
 import { JsonStore } from "./json-store.js"
@@ -98,6 +99,22 @@ export const READING_RULES: PermissionRule[] = [
   NO_EDIT,
   NO_SHELL,
 ]
+
+/** Names no tool: it keeps the folder a reading session was started for with the session, over a restart and a move. */
+const HELD = "board_folder"
+/** For a session in `directory` that is held to `held`, the same folder or one below it. */
+export function readingRules(directory: string, held = directory): PermissionRule[] {
+  const below = held === directory ? "" : relative(realpathSync.native(directory), held).replaceAll("\\", "/")
+  return [
+    ...READING_RULES.filter((rule) => rule !== NO_EDIT && rule !== NO_SHELL),
+    // OpenCode names what `read` opens from the session's folder; what `grep` and `glob` are asked for is a pattern, no path.
+    ...(below ? ["*", below, `${below}/*`].map((resource): PermissionRule => ({ action: "read", resource, effect: resource === "*" ? "deny" : "allow" })) : []),
+    { action: HELD, resource: held, effect: "deny" },
+    NO_EDIT,
+    NO_SHELL,
+  ]
+}
+export const heldTo = (rules: PermissionRule[] | undefined) => rules?.find((rule) => rule.action === HELD)?.resource
 
 /** Whether a session's own rules, which a session made by it inherits, keep it from the shell. */
 export const deniesShell = (rules: PermissionRule[] | undefined) => rules?.findLast((rule) => rule.action === "shell" && rule.resource === "*")?.effect === "deny"

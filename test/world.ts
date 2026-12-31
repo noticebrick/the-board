@@ -87,7 +87,7 @@ export async function world(options: object = {}) {
     tool: { hook, transform: async (transform: (editor: any) => void) => transform({ add: (tool: any) => tools.set(tool.name, tool) }) },
     shell: { hook: nothing },
     session: {
-      hook: nothing,
+      hook,
       get: async ({ sessionID }: { sessionID: string }) => {
         const found = sessions.get(sessionID)
         if (!found) throw Object.assign(new Error("Session not found"), { _tag: "SessionNotFoundError" })
@@ -174,5 +174,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { hooks, announce, inject, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { tool: (name: string) => tools.get(name), hooks, announce, inject, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }

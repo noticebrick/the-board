@@ -218,3 +218,31 @@ describe("the PRs tab", () => {
     expect(walk(draw()).filter((node) => node.type === "button").map((node) => node.props.text)).not.toContain("Review")
   })
 })
+
+describe("the codebase audit", () => {
+  const found = (over: object) => ({ ...finding, audit: "au1", ...over })
+  const audit = action({ id: "au1", kind: "audit", on: "project", number: undefined, url: undefined, title: "Codebase audit", state: "done", finishedAt: 2000, taskID: "codebase-audit", result: { summary: "Three problems.", checked: "src.", findings: ["F1", "F2", "F3"], fixed: [] } })
+  const findings = {
+    audit: [
+      found({ id: "F1", state: "fixed", claimed: 3000, report: { by: "Alma", session: "ses_alma", how: "abc1234 checks the street" } }),
+      found({ id: "F2", title: "Leak" }),
+      found({ id: "F3", title: "Race", state: "fixed", checkedBy: "human" }),
+    ],
+  }
+
+  test("tells what is only said to be fixed, and lets a person mark findings as fixed and reopen them", async () => {
+    const { draw, dialog, press, called } = await open("issues", { actions: { actions: [audit], findings, post: {}, roles }, dismissFinding: {} })
+    expect(words(draw())).toContain("1 open: 1 P1 · 2 fixed, 1 not checked yet")
+    await press(draw(), "audit")
+    const window = () => dialog("audit")
+    for (const part of ["1 open finding", "1 fixed, not checked yet", "fixed, not checked yet", "Reported by Alma: abc1234 checks the street", "Show 1 fixed or dismissed"]) expect(words(window())).toContain(part)
+    await press(window(), "fixed:F2")
+    await press(window(), "fixed:F1")
+    await press(window(), "reopen:F1")
+    await press(window(), "closed-findings")
+    expect(words(window())).toContain("Marked as fixed by you")
+    expect(byKey(window(), "fixed:F3")).toBeUndefined()
+    await press(window(), "reopen:F3")
+    expect(called("dismissFinding")).toEqual([{ id: "F2", fixed: true }, { id: "F1", fixed: true }, { id: "F1", reopen: true }, { id: "F3", reopen: true }])
+  })
+})

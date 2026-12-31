@@ -5,10 +5,12 @@ import { marking } from "../trust.js"
 import { STATES, STATE_IDS, type StateID } from "../states.js"
 import { normalizeTaskId } from "../tasks.js"
 import { text, urlProperty, type Editor, type Services } from "./context.js"
+import { doEach, MAX_READ, readPulls } from "./many.js"
 import { untracked, withAuto, type SyncPr } from "./sync.js"
 import { reviewRequestProblem } from "./watcher.js"
 import type { PrWatchers } from "../pr-watchers.js"
 
+const urlsProperty = { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_READ, description: `Several at once, instead of \`url\`: at most ${MAX_READ}.` }
 const stateHelp = STATES.map((s) => `- ${s.id}: ${s.description}`).join("\n")
 
 export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, reviewRequest, forge, outsider }: Services, sync: SyncPr, watchers: PrWatchers) {
@@ -25,10 +27,8 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     name: "board_pr_create",
     options: { codemode: false },
     description: [
-      "Open a pull request (a merge request on GitLab) on the host of the git remote (GitHub, GitLab, Gitea or Forgejo), as this project's account for that host, and put it on this project's board. Use this instead of `gh pr create` and `glab mr create`.",
-      "Push the branch first. Every PR belongs to a task: create the task with board_task_update first and pass its id.",
-      "The board reads the PR's title and state from the host itself and keeps them in sync by itself: you do not report them.",
-      "Give `note` a short description for the board (one or two sentences: what the PR does, or what you are waiting on); it stays empty otherwise.",
+      "Open a pull request (a merge request on GitLab) for a pushed branch, on GitHub, GitLab, Gitea or Forgejo, and put it on the board. Create its task first and pass the id.",
+      "The board keeps the title and state in sync with the host by itself.",
       reviewRequest()
         ? `The review cycle starts by itself: when the PR has no merge conflicts, this tool comments "${reviewRequest()}". The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.`
         : "The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.",
@@ -90,19 +90,18 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     name: "board_pr_view",
     options: { codemode: false },
     description: [
-      "Read a pull request or merge request: title, description, state, author, branches, labels, assignees, requested reviewers, latest reviews, size and dates.",
+      "Read pull requests or merge requests, every one you need in one call: title, description, state, author, branches, labels, assignees, requested reviewers, latest reviews, size and dates.",
       "Pass `files` to also list the changed files. Use this instead of `gh pr view` and `glab mr view`.",
       "It only reads: to see CI results and the board state call board_pr_status, and for review threads and comments call board_pr_conversations.",
     ].join(" "),
     input: {
       type: "object",
-      properties: { url: urlProperty, files: { type: "boolean", description: "Also list the changed files. Default false." } },
-      required: ["url"],
+      properties: { url: urlProperty, urls: urlsProperty, files: { type: "boolean", description: "Also list the changed files. Default false." } },
       additionalProperties: false,
     },
     execute: async (input) => {
-      const args = input as { url: string; files?: boolean }
-      return text(await viewPr(forge, args.url, args.files === true, marks(args.url)))
+      const args = input as { url?: string; urls?: string[]; files?: boolean }
+      return text(await readPulls(args, (url) => viewPr(forge, url, args.files === true, marks(url))))
     },
   })
 
@@ -123,6 +122,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       type: "object",
       properties: {
         url: urlProperty,
+        urls: { ...urlsProperty, description: `${urlsProperty.description} Only to read them, without \`state\`, \`note\` and \`task\`.` },
         state: { enum: [...STATE_IDS], description: "Override the board state. Leave it out to take the state from the host." },
         note: {
           type: "string",
@@ -130,13 +130,17 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
         },
         task: { type: "string", description: "Id of the task, only needed for a PR that is not on the board yet." },
       },
-      required: ["url"],
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      const args = input as { url: string; state?: StateID; note?: string; task?: string }
-      const synced = await syncPr(args.url, context.sessionID, args)
-      return text(withAuto(describe(synced.info, synced.state), synced))
+      const { url, urls, ...change } = input as { url?: string; urls?: string[]; state?: StateID; note?: string; task?: string }
+      if (urls && Object.values(change).some((value) => value !== undefined)) throw new Error("Pass `state`, `note` and `task` for one PR at a time, with `url`.")
+      return text(
+        await readPulls({ url, urls }, async (url) => {
+          const synced = await syncPr(url, context.sessionID, change)
+          return withAuto(describe(synced.info, synced.state), synced)
+        }),
+      )
     },
   })
 
@@ -228,27 +232,30 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     name: "board_pr_conversations",
     options: { codemode: false },
     description: [
-      "List the conversations on a pull request: review threads (with their ids, files and every comment), reviews and plain comments.",
+      "List the conversations on one or more pull requests: review threads (with their ids, files and every comment), reviews and plain comments.",
       "By default only unresolved threads are listed. Answer a thread with board_pr_reply, using the thread id shown here.",
     ].join(" "),
     input: {
       type: "object",
-      properties: { url: urlProperty, all: { type: "boolean", description: "Include resolved threads. Default false." } },
-      required: ["url"],
+      properties: { url: urlProperty, urls: urlsProperty, all: { type: "boolean", description: "Include resolved threads. Default false." } },
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      const args = input as { url: string; all?: boolean }
-      const listing = await conversations(forge, args.url, args.all === true, marks(args.url))
-      const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
-      return text([describe(info, state), "", listing].join("\n") + untracked(tracked))
+      const args = input as { url?: string; urls?: string[]; all?: boolean }
+      return text(
+        await readPulls(args, async (url) => {
+          const listing = await conversations(forge, url, args.all === true, marks(url))
+          const { info, state, tracked } = await syncPr(url, context.sessionID, { optional: true })
+          return [describe(info, state), "", listing].join("\n") + untracked(tracked)
+        }),
+      )
     },
   })
 
   editor.add({
     name: "board_pr_reply",
     options: { codemode: false },
-    description: "Reply to a review thread on a pull request, optionally resolving it. Get the thread id from board_pr_conversations.",
+    description: "Reply to review threads on a pull request, optionally resolving them: all your answers in one call with `replies`. Get the thread ids from board_pr_conversations.",
     input: {
       type: "object",
       properties: {
@@ -256,21 +263,35 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
         thread: { type: "string", description: "Review thread id from board_pr_conversations." },
         body: { type: "string", description: "Reply text. Markdown allowed." },
         resolve: { type: "boolean", description: "Resolve the thread after replying. Default false." },
+        replies: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_READ,
+          description: "Several replies instead of one, each with the fields above.",
+          items: { type: "object", properties: { thread: { type: "string" }, body: { type: "string" }, resolve: { type: "boolean" } }, required: ["thread", "body"], additionalProperties: false },
+        },
       },
-      required: ["url", "thread", "body"],
+      required: ["url"],
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      const args = input as { url: string; thread: string; body: string; resolve?: boolean }
+      type Reply = { thread: string; body: string; resolve?: boolean }
+      const { url, replies, ...one } = input as { url: string; replies?: Reply[] } & Partial<Reply>
+      if (replies && Object.values(one).some((value) => value !== undefined)) throw new Error("Pass one reply, or `replies`, not both.")
+      const given = replies ?? [one as Reply]
+      if (!given.length || given.some((reply) => !reply.thread || !reply.body?.trim())) throw new Error("A reply needs `thread` and `body`.")
       // A reply in a thread cannot start a review: Claude reads comments on the PR, not replies. Ask with board_pr_comment.
-      if (/(^|[^\w@/])@claude(?![\w-])/i.test(args.body))
+      if (given.some((reply) => /(^|[^\w@/])@claude(?![\w-])/i.test(reply.body)))
         throw new Error('Do not ask Claude for a review in a thread reply: Claude does not act on it. Answer the thread without "@claude", then ask for the review with board_pr_comment, starting the comment with "@claude review".')
-      const reply = await replyToThread(forge, args.url, args.thread, noCommand(args.body), args.resolve === true)
-      const done = [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : [])]
+      const send = async ({ thread, body, resolve }: Reply) => {
+        const reply = await replyToThread(forge, url, thread, noCommand(body), resolve === true)
+        return [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : [])].join("\n")
+      }
+      const done = await doEach(given, send, (reply) => `thread ${reply.thread}`)
       return text(
-        await written(done.join("\n"), async () => {
-          const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
-          return [...done, "", describe(info, state)].join("\n") + untracked(tracked)
+        await written(done, async () => {
+          const { info, state, tracked } = await syncPr(url, context.sessionID, { optional: true })
+          return [done, "", describe(info, state)].join("\n") + untracked(tracked)
         }),
       )
     },

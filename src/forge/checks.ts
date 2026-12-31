@@ -56,10 +56,11 @@ async function checkNames(api: ForgeApi, url: string, sha: string): Promise<stri
 }
 
 /**
- * The names of the checks that pull requests had: those last merged into `base`, and this one before `head`. A check that
- * runs only for the base branch, such as a deployment, is not among them. Where they had none, the base branch's.
+ * The names of the checks that pull requests had: those last merged into `base`, and this one before `head`; and those of
+ * the newest commits of `base`. `baseOnly` are the ones no pull request had: a deployment, say, or a job whose paths none of
+ * them touched. Which of the two cannot be told from here.
  */
-export async function knownChecks(context: Context, url: string, base: string, head: string, seen: string[] = []): Promise<string[]> {
+export async function knownChecks(context: Context, url: string, base: string, head: string, seen: string[] = []): Promise<{ names: string[]; baseOnly: string[] }> {
   const ref = parsePr(url)
   const api = apiOf(context, ref)
   const repo = `repos/${ref.owner}/${ref.repo}`
@@ -82,14 +83,15 @@ export async function knownChecks(context: Context, url: string, base: string, h
     .filter((row) => Number(row.iid ?? row.number) !== ref.number)
     .slice(0, OTHERS)
     .map((row) => String(row.head?.sha ?? row.sha))
-  const names = new Set<string>()
   const read = async (commits: string[]) => {
+    const names = new Set<string>()
     for (const sha of new Set(commits)) {
       // A head that was pushed over may be gone from the host.
       if (sha !== head) for (const name of (await checkNames(api, url, sha).catch(none)) ?? []) names.add(name)
     }
+    return names
   }
-  await read([...others, ...(own.length > 2 * EARLIER ? [...own.slice(0, EARLIER), ...own.slice(-EARLIER)] : own), ...seen])
-  if (!names.size) await read((await shas(bases)).slice(0, BASE))
-  return [...names].sort()
+  const had = await read([...others, ...(own.length > 2 * EARLIER ? [...own.slice(0, EARLIER), ...own.slice(-EARLIER)] : own), ...seen])
+  const baseOnly = [...(await read((await shas(bases)).slice(0, BASE)))].filter((name) => !had.has(name))
+  return { names: [...had, ...baseOnly].sort(), baseOnly }
 }

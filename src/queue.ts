@@ -8,7 +8,7 @@ import { createJail, jailName, killJail, readJail, removeJail, sweepJails } from
 import { fence, formatWake, forSubagent } from "./format.js"
 import { minReserveMb, pickNext } from "./schedule.js"
 import { adviseWeight, commandKey, learnFrom, type Advice, type Learned } from "./advice.js"
-import { bootId, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, readShared, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
+import { bootId, canWriteBeside, freeMemoryMb, isAlive, lastCheck, readExit, readLog, readProc, readTail, readShared, replaceFile, sessionUsage, systemUsage, totalMemoryMb } from "./proc.js"
 import { closeJob, hitLimit, jobUsage, startJob, suspendJob, terminateJob, WINDOWS } from "./windows.js"
 
 export { fence, formatWake, freeMemoryMb, systemUsage }
@@ -106,6 +106,8 @@ export type JobResult = {
   peakMb: number
   budgetMb: number
   lost: boolean
+  /** Lost because its exit code was not saved, after it ran to the end or may have. */
+  unsaved?: boolean
   /** The weight this command should be given next time, from what it used. Only for a command that succeeded. */
   advice?: Advice
   restored: boolean
@@ -963,7 +965,7 @@ export class CommandQueue {
     this.emit()
   }
 
-  private complete(job: Persisted, exitCode: number | null, lost = false) {
+  private complete(job: Persisted, exitCode: number | null, lost = false, unsaved = false) {
     this.jobs = this.jobs.filter((j) => j !== job)
     const jail = WINDOWS ? { kills: hitLimit(job.jail, exitCode) ? 1 : 0 } : readJail(job.jail)
     // The kernel killed it at the hard limit, between two polls: the same outcome as the poll killing it over budget.
@@ -990,6 +992,7 @@ export class CommandQueue {
       peakMb: Math.max(job.peakMb, hardKilled ? (job.hardMb ?? 0) : 0),
       budgetMb: this.budget(job.weight),
       lost,
+      unsaved,
       advice: undefined,
       restored: job.restored,
       waitedMs: startedAt - job.queuedAt,
@@ -1210,6 +1213,9 @@ export class CommandQueue {
           const late = readExit(job.exitFile)
           if (late !== undefined) this.complete(job, late)
           else if (this.killed.has(job.id) || (WINDOWS ? hitLimit(job.jail, null) : readJail(job.jail).kills > 0)) this.complete(job, null)
+          // The shell makes the exit file once the command has ended: left empty, the disk was full. Where no file can be
+          // made it may have ended too, so neither runs again.
+          else if (existsSync(job.exitFile) || !canWriteBeside(job.exitFile)) this.complete(job, null, true, true)
           else if (job.attempts < MAX_ATTEMPTS) {
             job.state = "queued"
             // It waits again from now: the time it ran is not time in the queue.

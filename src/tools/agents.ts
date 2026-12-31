@@ -5,8 +5,9 @@ import { activity, starterName } from "../agents.js"
 import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "../copies.js"
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
+import { dropOutsideLinks } from "../reading.js"
 import { markedName } from "../role-marks.js"
-import { deniesShell, findRole, permissionsFor, ALONE_RULES, READING_RULES, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
+import { deniesShell, findRole, permissionsFor, ALONE_RULES, readingRules, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
@@ -61,8 +62,8 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
  * in `directory`, a folder inside it. `goal` is the goal it works for. `reading` holds the session to reading and handing in, whatever its role may do.
  * The caller sends the first prompt.
  */
-export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean; alone?: boolean }) {
-  const { directory, role, goal, at, reading, alone } = input
+export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean; held?: string; alone?: boolean }) {
+  const { directory, role, goal, at, reading, held, alone } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
   const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, at, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
@@ -70,7 +71,8 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
   try {
     const missing = made !== undefined && (await isDirty(directory))
     const folder = made ? await folderIn(made, directory) : directory
-    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: READING_RULES } : alone ? { more: ALONE_RULES } : {}), asked: directory })
+    if (made && reading) dropOutsideLinks(made.directory)
+    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: readingRules(folder, held) } : alone ? { more: ALONE_RULES } : {}), asked: directory })
     const name = await names.assign(sessionID, async () => true)
     await ctx.session.update({ sessionID, title: markedName(name, role?.name) }).catch(() => undefined)
     const copy = input.copy ?? made
@@ -132,15 +134,10 @@ export function registerAgentTools(editor: Editor, services: Services) {
     name: "board_agent_send",
     options: { codemode: false },
     description: [
-      "Send a message to another agent of this project, by its name (board_task_list shows the names, and your own). It returns at once:",
-      "the message reaches the other agent as a new prompt, merged with whatever else wakes it, even after a server restart.",
-      "The other agent answers the same way, so the answer arrives later as a new message: end your turn instead of waiting for it, and do not poll.",
-      "Use it when you need something from another agent or have something it must know, for example a task of yours that depends on its work.",
-      "Do not use it to report to the human (use board_ask) and do not send a message that needs no action.",
-      "Write the message so the other agent can act on it with no other context: say what you need and what you already know.",
-      "An agent that you message again and again is refused for a while: wait for its answer.",
-      "Subagents use it too, while they work: a subagent writes to its main agent with `to: \"main\"`, and to another subagent of the same main agent by its title or session ID;",
-      "a main agent reaches its own working subagents the same way.",
+      "Send a message to another agent of this project. It arrives there as a new prompt, and an answer comes back to you the same way: end your turn instead of waiting.",
+      "Use it when you need something from that agent or it must know something. It has none of your context: say what you need and what you already know.",
+      "Not for the human (use board_ask), and not for messages that need no action. Sending again and again is refused for a while.",
+      "Subagents and their main agent, and subagents of one main agent, can write to each other while they work.",
     ].join(" "),
     input: {
       type: "object",
@@ -232,11 +229,10 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       "Start a new agent on this project with a task, and return its name at once. The new agent is a normal agent of its own: it gets a name,",
       "uses the same model as you,",
       "appears on the board, and works in its own session, in parallel with you. It starts from nothing, so write the task so it can be done with no other context.",
-      "When it stops, the board sends you its last reply as a new prompt: end your turn instead of waiting for it. To look in on it before that, call board_agent_status.",
-      "With `role` it gets that role's instructions and limits. A role that edits works in a copy of the repository of its own, on a new branch from the last commit of `directory`;",
+      "When it stops, its last reply reaches you as a new prompt: end your turn instead of waiting.",
+      "`role` gives it that role's instructions and limits. A role that edits works in its own copy of the repository, on a new branch from the last commit of `directory`, so commit what it needs to see;",
       "a role that only checks gets a throwaway copy, and `review` names the agent whose work it checks.",
-      "NEVER use this unless the human has explicitly asked you to start another agent, or your own role or task says to. Doing the work yourself, or with a subagent, is the default.",
-      "Each new agent costs the human model quota and queue capacity, so only a few may be at work at once.",
+      "NEVER use this unless the human explicitly asked for another agent, or your own role or task says to: each one costs quota, and only a few may be at work at once.",
     ].join(" "),
     input: {
       type: "object",

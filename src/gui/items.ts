@@ -1,4 +1,4 @@
-import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, otherPulls, rowButtons, skipLabel, skipQuestion, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, FOLDER_LABEL, goalFromIssue, holding, otherPulls, rowButtons, skipLabel, skipQuestion, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -171,6 +171,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   const changed = ctx.CreateSignal()
   const instruction = ctx.CreateEditor()
   const limit = ctx.CreateEditor()
+  const folder = ctx.CreateEditor()
   const { muted, heading, note, card } = fileParts(ui)
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -206,6 +207,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     starting = { ...next, role: acts?.roles.find((item) => item.kind === next.kind)?.standard ?? "", post: (next.target && acts?.post[next.kind]) ?? false, sending: false }
     instruction.SetText("")
     limit.SetText("")
+    folder.SetText("")
     Dialog.Open(START)
     if (next.target) void read(next.feed, next.target)
   }
@@ -229,6 +231,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     mine.sending = true
     changed.Fire()
     const typed = instruction.Text().trim()
+    const under = kind === "audit" ? folder.Text().trim() : ""
     const what = target ? `#${target.number}` : (finding?.id ?? "the codebase")
     try {
       const { agent } = await feed.run<{ agent: string }>("startAction", {
@@ -238,6 +241,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ...(mine.role ? { role: mine.role } : {}),
         ...(typed ? { instruction: typed } : {}),
         ...(budget === undefined ? {} : { budget }),
+        ...(under ? { folder: under } : {}),
         ...(target && kind !== "implement" ? { post: mine.post } : {}),
       })
       Toast.Success(`${agent} is ${KINDS[kind].doing} ${what}`)
@@ -275,7 +279,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ui.col({ w: "full", gap: 4 }, [
           ui.text(title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
           about ? ui.text(fitted(about, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }) : null,
-          ui.text(finding ? FINDING_HINT : startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
+          ui.text(finding ? FINDING_HINT : startHint(kind, owner, acts?.asksFolder), { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
         ]),
         detail?.writer === false ? note(noWriteAccess(detail.author), "warning") : null,
         roles.length && !owner
@@ -295,6 +299,12 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
             ])
           : null,
         ui.field({ key: "start-instruction", w: "full", minH: 72, maxH: 200, editor: instruction, multiline: true, placeholder: "Anything to add (optional)", label: "Instruction", onSubmit: view.Handler(() => void submit()) }),
+        kind === "audit" && acts?.asksFolder
+          ? ui.col({ w: "full", gap: 6 }, [
+              ui.text(FOLDER_LABEL, { size: 12, lineHeight: 16, color: "text-muted", wrap: true }),
+              ui.field({ key: "start-folder", w: "full", editor: folder, placeholder: "projects/app", label: FOLDER_LABEL, onSubmit: view.Handler(() => void submit()) }),
+            ])
+          : null,
         kind === "audit"
           ? ui.col({ w: "full", gap: 6 }, [
               ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),

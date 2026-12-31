@@ -10,7 +10,7 @@ import { Serial } from "./serial.js"
 // on once it gets an answer. One server runs every project, so there is one of these per process.
 
 /** The pauses between tries. After the last one the human is asked. */
-export const PAUSES = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30].map((minutes) => minutes * 60_000)
+export const PAUSES = [1, 2, 4, 8, ...Array<number>(11).fill(15)].map((minutes) => minutes * 60_000)
 export const GIVE_UP_MS = 6 * 60 * 60_000
 export const TICK_MS = 5000
 /** A message that started no turn after this long did not arrive. */

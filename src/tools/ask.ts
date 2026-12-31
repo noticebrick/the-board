@@ -7,39 +7,32 @@ export function registerAskTool(editor: Editor, { questions, notify, names, owne
     name: "board_ask",
     options: { codemode: false },
     description: [
-      "Ask the human a question through the project's board inbox. It returns at once: the answer arrives later as a new message. Use this instead of",
-      "asking in chat whenever you need a decision, approval or missing information, so the human sees every",
-      "agent's questions in one place. The board shows `question` as the title of the card and `context` as its",
-      "body: make `question` a short title (under 70 characters) and `context` a short description of one or two",
-      "sentences saying what you need decided. Do not repeat the options in `context` and do not write long",
-      "background there: the options are listed separately, and the human can ask you side questions before answering.",
-      "Always give options, and mark exactly one of them `recommended: true`: the answer you would pick yourself.",
-      "The human picks one option. Set `multiple: true` when several can be right at once (which of these to build, which files to include): then they can pick any number, and you may recommend more than one.",
-      "Also set the PR's state to waiting_human with board_pr_status.",
-      "To propose a standing wish, when the human keeps asking for the same way of working, pass it as `wish` and leave out `options`: the human decides, and only their yes adds it.",
-      "After you call it, finish what you can without the answer and end your turn: when the human answers (or dismisses the question),",
-      "the answer is sent to you as a new message, even after a server restart. Do not ask again and do not poll for it.",
+      "Ask the human for a decision, an approval or missing information. The answer arrives later as a new message: do what does not depend on it, then end your turn. Do not ask again.",
+      "The board shows `question` as the title of a card and `context` as its body. The human picks one option or writes their own.",
+      "Set `multiple: true` when several can be right at once: then they can pick any number, and you may recommend more than one.",
+      "If it is about a PR, also set that PR to waiting_human with board_pr_status.",
+      "To propose a standing wish, when the human keeps asking for the same way of working, pass `wish` and leave out `options`.",
     ].join(" "),
     input: {
       type: "object",
       properties: {
-        question: { type: "string", description: "Short title of the question, shown as the card's border title. Under 70 characters." },
+        question: { type: "string", description: "Short title, under 70 characters." },
         context: {
           type: "string",
-          description: "Short description shown as the card's body: one or two sentences. Do not include the options or long background.",
+          description: "One or two sentences on what you need decided, without the options or long background.",
         },
         multiple: { type: "boolean", description: "The human may pick several options. Default false: one." },
         options: {
           type: "array",
           description:
-            "Suggested answers. Exactly one must have recommended: true, or at least one with `multiple`. The human can also write their own.",
+            "Suggested answers. Exactly one has recommended: true, or at least one with `multiple`.",
           minItems: 1,
           items: {
             type: "object",
             properties: {
               label: { type: "string" },
               description: { type: "string" },
-              recommended: { type: "boolean", description: "Set on exactly one option: the one you recommend." },
+              recommended: { type: "boolean", description: "The answer you would pick." },
             },
             required: ["label"],
             additionalProperties: false,

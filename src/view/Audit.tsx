@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { TextAttributes } from "@opentui/core"
 import { createSignal, For, Show } from "solid-js"
-import { auditLine, auditOf, numberIn, publicQuestion, statusLine, type Action, type ActionsView, type Finding } from "../action-text.js"
+import { auditLine, auditOf, findingNotes, findingState, numberIn, publicQuestion, statusLine, type Action, type ActionsView, type Finding } from "../action-text.js"
 import { errorText as message } from "../refusal.js"
 import type { BoardHost } from "./host.js"
 
@@ -83,6 +83,9 @@ export function createAuditWindow(tools: AuditTools) {
     if (reason?.trim()) await change(() => api.dismissFinding!({ id: finding.id, reason: reason.trim() }), `Dismissed ${finding.id}`, `Could not dismiss ${finding.id}`)
   }
 
+  const markFixed = (id: string) => change(() => api.dismissFinding!({ id, fixed: true }), `Marked ${id} as fixed`, `Could not mark ${id} as fixed`)
+  const reopen = (id: string) => change(() => api.dismissFinding!({ id, reopen: true }), `Reopened ${id}`, `Could not reopen ${id}`)
+
   const Ways = (props: { action: Action }) => (
     <>
       <Button label={`Go to ${props.action.agent}`} run={() => (tools.shut(), tools.openSession(props.action.sessionID, props.action.agent))} />
@@ -148,7 +151,7 @@ export function createAuditWindow(tools: AuditTools) {
     return (
       <box border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1} flexDirection="column" flexShrink={0}>
         <text attributes={TextAttributes.BOLD} wrapMode="word" fg={still() ? theme.text.base : theme.text.muted}>
-          {`${item().id} · ${item().priority}${item().security ? " · security" : ""}${still() ? "" : ` · ${item().state}`} · ${item().title}`}
+          {`${item().id} · ${item().priority}${item().security ? " · security" : ""}${still() ? "" : ` · ${findingState(item())}`} · ${item().title}`}
         </text>
         <Show when={item().file}>
           <text wrapMode="char" fg={theme.text.muted}>
@@ -158,6 +161,7 @@ export function createAuditWindow(tools: AuditTools) {
         <Show when={item().dismissed}>
           <text wrapMode="word" fg={theme.text.muted}>{`Dismissed: ${item().dismissed}`}</text>
         </Show>
+        <For each={findingNotes(item())}>{(note) => <text flexShrink={0} wrapMode="word" fg={theme.text.muted}>{note}</text>}</For>
         <Show when={unfolded()}>
           <Markdown content={item().fix ? `${item().body}\n\nSuggested fix: ${item().fix}` : item().body} />
         </Show>
@@ -172,10 +176,15 @@ export function createAuditWindow(tools: AuditTools) {
           </Show>
           <Show when={idle()}>
             <Button label="Fix" run={() => (tools.shut(), tools.start(item(), open))} />
+          </Show>
+          <Show when={idle() || item().claimed}>
+            <Button label="Mark as fixed" run={() => void markFixed(props.id)} />
+          </Show>
+          <Show when={idle()}>
             <Button label="Dismiss" run={() => void dismiss(item())} />
           </Show>
-          <Show when={item().state === "dismissed"}>
-            <Button label="Reopen" run={() => void change(() => api.dismissFinding!({ id: props.id, reopen: true }), `Reopened ${props.id}`, `Could not reopen ${props.id}`)} />
+          <Show when={item().state === "dismissed" || item().state === "fixed"}>
+            <Button label="Reopen" run={() => void reopen(props.id)} />
           </Show>
           <Show when={fix()}>{(action: () => Action) => <Ways action={action()} />}</Show>
         </box>
@@ -212,6 +221,10 @@ export function createAuditWindow(tools: AuditTools) {
               <text attributes={TextAttributes.BOLD} fg={theme.text.base}>{`${audit().open.length} open finding${audit().open.length === 1 ? "" : "s"}`}</text>
             </Show>
             <For each={audit().open.map((item) => item.id)}>{(id) => <Card id={id} />}</For>
+            <Show when={audit().claimed.length}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text.base}>{`${audit().claimed.length} fixed, not checked yet`}</text>
+            </Show>
+            <For each={audit().claimed.map((item) => item.id)}>{(id) => <Card id={id} />}</For>
             <Show when={audit().closed.length}>
               <box flexDirection="row" flexShrink={0}>
                 <Button label={`${toggled().has("closed") ? "Hide" : "Show"} ${audit().closed.length} fixed or dismissed`} run={() => flip(setToggled, "closed")} />

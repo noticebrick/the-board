@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
-import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
+import { AUDIT_ONLY, auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { digest, fromOutside, type Heard } from "./outside.js"
-import { AUDIT, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { at, AUDIT, auditOf, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, numberIn, patchLines, PRIORITIES, reopenFinding, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput, headOf } from "./copies.js"
@@ -12,11 +12,13 @@ import { issueRepo, type Repo } from "./forge/issues.js"
 import { readDiff, readFiles } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import { signed } from "./made-with.js"
+import { auditFolder, tooWide } from "./reading.js"
 import { findRole, type Role } from "./roles.js"
 import { NOTICE, quoted } from "./rules.js"
 import { Serial } from "./serial.js"
 import type { Entry } from "./store.js"
 import { atWork, launch, startsOf } from "./tools/agents.js"
+import { doEach } from "./tools/many.js"
 import type { Services } from "./tools/context.js"
 
 /**
@@ -51,8 +53,9 @@ const about = (action: Pick<Action, "kind" | "number" | "finding">) => action.fi
 /** The work ends in a pull request, not in a result handed in. */
 const opens = (action: Action) => action.kind === "implement" || !!action.finding
 /** What one board_change_read gives. */
-const READ_LINES = 2000
-const READ_CHARS = 40_000
+const READ_LINES = 1_990
+/** With the line limit, this keeps an answer below what OpenCode cuts the middle out of. */
+const READ_BYTES = 45_000
 
 export class ActionStore extends JsonStore<Book> {
   private async load(): Promise<Book> {
@@ -132,6 +135,8 @@ export type StartRequest = {
   budget?: number
   /** The finding of an audit to fix. */
   finding?: string
+  /** The folder an audit reads, where the project is too wide to read whole. */
+  folder?: string
   /** A round of "Review and fix until clean", which counts its own rounds. */
   loop?: { round: number; of: number }
 }
@@ -237,13 +242,25 @@ export function createActions({ store, services, directory, waits, record, holdi
   }
 
   const finish = async (action: Action, state: "done" | "stopped", reason?: string) => {
-    await store.update(action.id, { state, finishedAt: now(), reason })
+    const copy = state === "done" && action.finding ? (await agentRoles.get(action.sessionID))?.copy?.directory : undefined
+    const last = copy ? await headOf(copy).catch(() => undefined) : undefined
+    await store.change((book) => {
+      const stored = book.actions.find((item) => item.id === action.id)
+      if (!stored) return
+      Object.assign(stored, { state, finishedAt: now(), reason })
+      // The pull request of an audit finding's fix is its report that it is fixed, when its agent made none. It is written
+      // with the end of the action, so that the two are never seen apart.
+      const finding = state === "done" && stored.pr ? book.findings[AUDIT]?.find((item) => item.id === stored.finding) : undefined
+      if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, last && last !== stored.head ? `commit ${last.slice(0, 7)}` : `PR #${numberIn(stored.pr!)}`)
+    })
     if (state === "stopped") {
       await move(action, "blocked", reason)
       await record({ at: now(), agent: action.agent, kind: "agent", tone: "warning", text: `Did not finish: ${KINDS[action.kind].label} ${about(action)}. ${reason}`.slice(0, 200), session: action.sessionID })
     }
     notify()
   }
+
+  const claim = (finding: Finding, by: string, session: string, how: string) => Object.assign(finding, { state: "fixed" as const, claimed: now(), report: { by, session, how } })
 
   /** Looks at a working action whose agent may be over. `stop` is how its turn ended, when that is known. */
   const settle = async (action: Action, stop?: Stop) => {
@@ -282,7 +299,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (working.length >= services.maxAgents()) throw new NoRoom(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
   }
 
-  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean, alone?: boolean) => launch(services, { directory: from, role, ...(reading ? { reading } : {}), ...(alone ? { alone } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
+  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean, alone?: boolean, held?: string) => launch(services, { directory: from, role, ...(reading ? { reading, held } : {}), ...(alone ? { alone } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
 
   /** Puts the started action on the roadmap and in the book, and sends its agent the first prompt. */
   const begin = async (action: Action, task: { title: string; note: string; parent?: string }, text: string, also?: (book: Book) => void) => {
@@ -315,7 +332,13 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (finding && !(await headOf(directory()))) throw new Error("The project is not in git, so the board has no copy to fix in. Put it under git and commit, then press Fix again.")
     await room(by)
 
-    const started = await startAgent(roleFor(kind, request.role), directory(), by)
+    // Without git the audit is in the person's own folder, which may be their home folder: it only reads there.
+    const reading = !finding && !(await headOf(directory()))
+    const folder = reading && tooWide(directory()) ? auditFolder(request.folder, directory()) : undefined
+    // A session in another folder would be of another project, so a repository there is audited from its own board.
+    if (folder && (await headOf(folder))) throw new Error(`"${folder}" is in a git repository. Open the board there and press Audit: it reads a copy of the commit and has a shell.`)
+    const role = roleFor(kind, request.role)
+    const started = await startAgent(reading ? { ...role, instructions: AUDIT_ONLY, starts: false } : role, directory(), by, undefined, reading, undefined, folder)
     const instruction = request.instruction?.trim() || undefined
     const action: Action = {
       id: crypto.randomUUID().slice(0, 8),
@@ -325,6 +348,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       by,
       ...(instruction ? { instruction } : {}),
       post: false,
+      ...(folder ? { folder } : {}),
       ...(finding ? { finding: finding.id } : budget === undefined ? {} : { budget }),
       sessionID: started.sessionID,
       agent: started.name,
@@ -336,7 +360,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
     return begin(
       action,
-      { title: finding ? `Fix audit finding ${finding.id}` : "Codebase audit", note: oneLine(finding?.title ?? "", 160) },
+      { title: finding ? `Fix audit finding ${finding.id}` : "Codebase audit", note: oneLine(finding?.title ?? folder ?? "", 160) },
       finding ? findingPrompt(action, finding) : auditPrompt(action, earlier),
     )
   }
@@ -579,14 +603,21 @@ export function createActions({ store, services, directory, waits, record, holdi
       return { created }
     })
 
-  const dismiss = async (id: string, reason: string | undefined, reopen = false) => {
+  /** What a person decides about a finding: dismissed, fixed, or open again. */
+  const dismiss = async (id: string, reason: string | undefined, reopen = false, fixed = false) => {
     const why = reason?.trim().slice(0, 500)
-    if (!reopen && !why) throw new Error("Say why it is dismissed.")
+    if (!reopen && !fixed && !why) throw new Error("Say why it is dismissed.")
     await setFinding(id, (finding) => {
-      if (finding.state !== (reopen ? "dismissed" : "open")) throw new Error(`${id} is ${finding.state}.`)
-      finding.state = reopen ? "open" : "dismissed"
-      if (reopen) delete finding.dismissed
-      else finding.dismissed = why
+      const fits = reopen ? finding.state === "dismissed" || finding.state === "fixed" : finding.state === "open" || (fixed && !!finding.claimed)
+      if (!fits) throw new Error(`${id} is ${finding.state}.`)
+      if (reopen) {
+        reopenFinding(finding)
+        delete finding.dismissed
+      } else if (fixed) {
+        finding.state = "fixed"
+        finding.checkedBy = HUMAN
+        delete finding.claimed
+      } else Object.assign(finding, { state: "dismissed" as const, dismissed: why })
     })
     notify()
   }
@@ -607,13 +638,79 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
   }
 
+  /** What an agent writes, as the board keeps and may post it: no account's token, no ping and no folder of this machine. */
+  const cleaner = async (sessionID: string) => {
+    const folders = [(await agentRoles.get(sessionID))?.copy?.directory ?? "", directory(), (await sessionInfo(sessionID))?.directory ?? "", homedir()]
+    return (value: unknown, max = MAX_TEXT) => withoutFolders(defused(forge.accounts.redact(String(value ?? ""))), folders, homedir()).trim().slice(0, max)
+  }
+
+  /** The findings of audits in full, as far as OpenCode passes an answer on whole, and what is not checked yet. */
+  const listed = (findings: Finding[]) => {
+    const { open, claimed } = auditOf([], { [AUDIT]: findings })
+    let bytes = 0
+    const texts = open.map((finding) => {
+      const full = quoted(findingText(finding))
+      bytes += Buffer.byteLength(full)
+      return bytes > READ_BYTES ? quoted(findingText({ ...finding, body: "Call again once those above are reported.", fix: undefined })) : full
+    })
+    return [
+      `Findings: ${open.length || "none"} open`,
+      ...texts,
+      ...(claimed.length ? [`Fixed, not checked yet:\n${claimed.map((finding) => `- ${finding.id} ${finding.priority} ${finding.title}${at(finding)} (${finding.report?.by}: ${finding.report?.how})`).join("\n")}`] : []),
+    ].join("\n\n")
+  }
+
+  /**
+   * What any agent says about the findings of audits. That it fixed one is a claim, which a Reviewer or an audit's agent
+   * checks: neither that one's own, and nobody dismisses or takes one back this way. Without either, the findings as they are.
+   */
+  const report = async (sessionID: string, given: { fixed?: { id?: string; how?: string }[]; confirm?: string[] }) => {
+    const all = [...(given.fixed ?? []).map((item) => ({ id: item.id ?? "", how: item.how ?? "" })), ...(given.confirm ?? []).map((id) => ({ id, how: undefined }))]
+    if (!all.length) return listed((await store.read()).findings[AUDIT] ?? [])
+    const clean = await cleaner(sessionID)
+    const checker = (await agentRoles.get(sessionID))?.access === "check" || (await store.read()).actions.some((action) => action.sessionID === sessionID && action.kind === "audit")
+    const agent = (await names.all())[sessionID] ?? (await names.assign(sessionID, async () => true))
+    const reported: string[] = []
+    const confirmed: string[] = []
+    const fits = (finding: Finding, open: boolean) => {
+      if (!open) throw new Error(`${finding.id} is ${finding.state === "fixed" ? "already fixed" : finding.state}.`)
+    }
+    const fixed = async (id: string, given: string) => {
+      const how = oneLine(clean(given, 500), 500)
+      if (!id || !how) throw new Error("A fixed finding needs its id and the commit or a sentence on how.")
+      await setFinding(id, (finding) => {
+        fits(finding, finding.state === "open")
+        claim(finding, agent, sessionID, how)
+      })
+      reported.push(id)
+      return `Reported ${id} fixed, not checked yet`
+    }
+    const confirm = async (id: string) => {
+      if (!checker) throw new Error("Only a Reviewer or an audit agent confirms a finding. Report what you fixed in `fixed`.")
+      await setFinding(id, (finding) => {
+        fits(finding, finding.state === "open" || !!finding.claimed)
+        if (finding.report?.session === sessionID) throw new Error(`You reported ${id} yourself, so someone else checks it.`)
+        finding.state = "fixed"
+        finding.checkedBy = agent
+        delete finding.claimed
+      })
+      confirmed.push(id)
+      return `Confirmed ${id} fixed`
+    }
+    return doEach(all, ({ id, how }) => (how === undefined ? confirm(id) : fixed(id, how)), ({ id }) => id || "a finding").finally(async () => {
+      if (!reported.length && !confirmed.length) return
+      const done = [...(reported.length ? [`Reported fixed: ${reported.join(", ")}`] : []), ...(confirmed.length ? [`Confirmed fixed: ${confirmed.join(", ")}`] : [])]
+      await record({ at: now(), agent, kind: "agent", text: `Audit findings. ${done.join(". ")}`.slice(0, 200), session: sessionID })
+      notify()
+    })
+  }
+
   const handIn = async (sessionID: string, given: HandIn) => {
     const book = await store.read()
     const mine = book.actions.filter((item) => item.sessionID === sessionID && !opens(item))
     const action = mine.findLast((item) => !item.result)
     if (!action) throw new Error(mine.length ? "Your result is already handed in." : "The board did not ask you for a result: say it in your reply.")
-    const folders = [(await agentRoles.get(sessionID))?.copy?.directory ?? "", directory(), (await sessionInfo(sessionID))?.directory ?? "", homedir()]
-    const clean = (value: unknown, max = MAX_TEXT) => withoutFolders(defused(forge.accounts.redact(String(value ?? ""))), folders, homedir()).trim().slice(0, max)
+    const clean = await cleaner(sessionID)
     const summary = clean(given.summary)
     const checked = clean(given.checked)
     if (!summary) throw new Error("`summary` is empty.")
@@ -653,6 +750,11 @@ export function createActions({ store, services, directory, waits, record, holdi
         if (action.kind === "review" && (!settles || finding.commit === action.head)) return false
         if (fixing && action.head && at === action.head) return false
         Object.assign(finding, { state: "fixed" as const, ...(fixing ? { claimed: now() } : {}), ...(at ? { fixedIn: at } : {}) })
+        // An audit that no longer finds it has checked it, unless its own agent is the one that said so.
+        if (audit && finding.report?.session !== sessionID) {
+          delete finding.claimed
+          finding.checkedBy = stored.agent
+        }
         return true
       })
       const rejected = fixing
@@ -677,10 +779,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         const known = audit ? all.find((item) => sameFinding(item, finding)) : undefined
         if (known) {
           // What an earlier audit reported stays that finding, also a dismissed one. One that was fixed is back.
-          if (known.state === "fixed") {
-            known.state = "open"
-            delete known.fixedIn
-          }
+          if (known.state === "fixed") reopenFinding(known)
           if (finding.line) known.line = finding.line
           continue
         }
@@ -731,14 +830,18 @@ export function createActions({ store, services, directory, waits, record, holdi
     const lines = found.split("\n")
     const first = Math.max(1, Math.floor(from))
     let last = first - 1
-    for (let size = 0; last < lines.length && last - first + 1 < READ_LINES; last++) {
-      size += lines[last]!.length + 1
-      if (size > READ_CHARS && last >= first) break
+    for (let rows = 0, bytes = 0; last < lines.length; last++) {
+      const line = quoted(lines[last]!)
+      rows += line.split("\n").length
+      bytes += Buffer.byteLength(line) + 1
+      if ((rows > READ_LINES || bytes > READ_BYTES) && last >= first) break
     }
-    const text = lines.slice(first - 1, last).join("\n")
+    // Only a single line can be over a limit by itself.
+    const text = quoted(lines.slice(first - 1, last).join("\n"))
+    const whole = text.split("\n").length <= READ_LINES && Buffer.byteLength(text) <= READ_BYTES
     return [
       `${diff ? "The diff of " : ""}${name} at ${action.head!.slice(0, 12)}, lines ${first} to ${last} of ${lines.length}. ${NOTICE}`,
-      quoted(text.length > READ_CHARS ? `${text.slice(0, READ_CHARS)} (line cut)` : text),
+      whole ? text : `${Buffer.from(text.split("\n").slice(0, READ_LINES).join("\n")).subarray(0, READ_BYTES).toString()} (line cut)`,
       ...(last < lines.length ? [`For more, pass from: ${last + 1}.`] : []),
     ].join("\n\n")
   }
@@ -752,6 +855,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     barred,
     start,
     handIn,
+    report,
     post,
     preview,
     repository,
@@ -759,6 +863,11 @@ export function createActions({ store, services, directory, waits, record, holdi
     dismiss,
     watch,
     readChange,
+
+    /** Whether an audit needs a folder named: the project is too wide, and no repository an audit would copy. */
+    async asksFolder() {
+      return tooWide(directory()) && !(await headOf(directory()))
+    },
 
     /** What is still being worked on, as stored. */
     async working() {

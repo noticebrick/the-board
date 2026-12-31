@@ -179,7 +179,7 @@ describe("an agent that a provider error stopped", () => {
     }
     expect(r.questions.map((q) => q.options)).toEqual([[TRY_AGAIN, LEAVE]])
     expect(r.questions[0]!.question).toBe("Still stopped: alma")
-    expect(r.questions[0]!.context).toContain("Gave up after 10 tries")
+    expect(r.questions[0]!.context).toContain("Gave up after 15 tries")
     expect(r.left).toEqual(["alma"])
     expect(r.control.view("p").alma![0]).toMatchObject({ state: "stopped", why: expect.stringContaining("Gave up") })
     // Its question is open: whoever else recovers agents waits.

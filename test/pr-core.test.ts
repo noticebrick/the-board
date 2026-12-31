@@ -517,6 +517,23 @@ describe("PR tools: what reached the host is not reported as failed", () => {
     expect((await tools(net.context)("board_pr_reply", { url: url(1), thread: "PRRT_1", body: "done" })).content).toContain("Replied: the-reply")
   })
 
+  test("board_pr_reply answers several threads in one call, and names the one that failed", async () => {
+    let asked = 0
+    const net = host(() => (++asked === 2 ? { errors: [{ message: "gone" }] } : { data: { addPullRequestReviewThreadReply: { comment: { url: `reply-${asked}` } } } }))
+    const run = tools(net.context)
+    const replies = ["A", "B", "C"].map((thread) => ({ thread, body: "done" }))
+    const said = (await run("board_pr_reply", { url: url(1), replies })).content
+    expect(said).toContain("Replied: reply-1")
+    expect(said).toContain("FAILED, thread B: ")
+    expect(said).toContain("Replied: reply-3")
+    expect(said).toContain("1 of 3 failed: repeat only those.")
+    const before = asked
+    await expect(run("board_pr_reply", { url: url(1), replies: [replies[0], { thread: "B", body: "@claude review" }] })).rejects.toThrow("Do not ask Claude")
+    await expect(run("board_pr_reply", { url: url(1), replies: [replies[0], { thread: "B", body: " " }] })).rejects.toThrow("needs `thread` and `body`")
+    await expect(run("board_pr_reply", { url: url(1), thread: "A", body: "done", replies })).rejects.toThrow("not both")
+    expect(asked).toBe(before)
+  })
+
   test("board_pr_create names the PR it opened", async () => {
     const directory = mkdtempSync(join(tmpdir(), "board-open-"))
     execFileSync("git", ["init", "-q", "-b", "feature"], { cwd: directory })
