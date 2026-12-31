@@ -115,6 +115,8 @@ export type Action = {
   spent?: number
   /** The finding of an audit that is being fixed. */
   finding?: string
+  /** The folder an audit reads, where the project is too wide to read whole. */
+  folder?: string
   result?: Result
   model?: string
   posted?: { at: number; url: string }
@@ -220,6 +222,8 @@ export type ActionsView = {
   waiting?: Record<string, string>
   /** By URL: the checks that have not reported, which a person may have the merge do without. */
   skips?: Record<string, string[]>
+  /** The project is too wide to audit whole, so an audit is given a folder below it. */
+  asksFolder?: boolean
 }
 
 /** What the menu of a pull request offers about the board's own merge, and what its row says while it is held or waits. */
@@ -303,7 +307,7 @@ export type Audit = ReturnType<typeof auditOf>
 
 /** The line under the heading of the audit, also where it opens from. */
 export function auditLine(audit: Audit): string {
-  if (!audit.latest) return "An agent reads the whole repository and reports what is wrong."
+  if (!audit.latest) return "An agent reads the code and reports what is wrong."
   if (audit.latest.state !== "done") return standing(audit.latest, audit.all)
   const open = audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority] as const).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : ""
   const waiting = audit.claimed.length
@@ -334,11 +338,15 @@ export function parseLimit(typed: string): number | undefined {
   return amount > 0 && Number.isFinite(amount) ? amount : NaN
 }
 
+export const FOLDER_LABEL = "Folder to audit, below your home folder"
+
 export const FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request."
 
-export const startHint = (kind: ActionKind, owner?: string | null) =>
+export const startHint = (kind: ActionKind, owner?: string | null, asksFolder?: boolean) =>
   ({
-    audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
+    audit: asksFolder
+      ? "An agent reads one folder, changes nothing and reports what is wrong here."
+      : "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
     implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
     investigate: "A new agent looks for the cause and reports it here.",
     review: "A new agent checks the pull request and reports its findings here.",

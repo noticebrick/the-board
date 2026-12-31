@@ -116,7 +116,7 @@ function task({ action, findings = [], failing = [], conflicts, base, baseSha, b
 const startedBy = ({ by, asker }: Brief["action"], what: string) =>
   by === HUMAN ? "The human started this from the board." : asker ? `${asker} asked for this on the ${what}, and the rule "${by}" of the project's board started you.` : `${by} on the project's board started this.`
 
-type Audited = Pick<Action, "by" | "instruction" | "head" | "taskID">
+type Audited = Pick<Action, "by" | "instruction" | "head" | "taskID" | "folder">
 
 const intro = (title: string, { by, head }: Audited, task: string[], instruction: string | undefined) =>
   [
@@ -140,7 +140,7 @@ export function auditPrompt(action: Audited, earlier: Finding[]) {
     [
       action.head
         ? `Read the whole repository in your copy, at commit ${action.head.slice(0, 12)}, and report what is wrong in it. Change nothing, in the repository or on the host.`
-        : "Read the whole project in your folder, and report what is wrong in it. It is not in git, so this is the project's own folder: change nothing in it, or on the host. This session only reads: it runs no commands.",
+        : `Read the whole project in ${action.folder ? `${action.folder}, your folder` : "your folder"}, and report what is wrong in it. It is not in git, so this is the project's own folder: change nothing in it, or on the host. This session only reads: it runs no commands.`,
       "Report real problems that the code shows: bugs, security holes, data loss, broken error handling, races, leaks and broken builds. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and line, what happens and a suggested fix, and set `security` for a security hole.",
       "For a large repository, list its areas first and go through them one at a time, the riskiest first. In board_result, `summary` is a short verdict on the codebase, and `checked` names the areas you covered and then what you did not cover.",
       ...(earlier.length

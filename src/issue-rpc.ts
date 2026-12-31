@@ -90,6 +90,7 @@ const action = object(
     limited: bool,
     spent: num,
     finding: str,
+    folder: str,
     result: object({ summary: str, checked: str, findings: strings, fixed: strings, rejected: strings, verdict: str }, ["summary", "checked", "findings", "fixed"]),
     model: str,
     posted: object({ at: num, url: str }, ["at", "url"]),
@@ -114,6 +115,7 @@ export const issueMethods = {
         findings: { type: "object", additionalProperties: { type: "array", items: finding } },
         post: { type: "object", properties: { investigate: bool, review: bool, fix: bool, implement: bool, audit: bool }, additionalProperties: false },
         roles: { type: "array", items: role },
+        asksFolder: bool,
         merges: bool,
         holds: strings,
         skips: { type: "object", additionalProperties: strings },
@@ -130,7 +132,7 @@ export const issueMethods = {
   hostItem: { input: object({ on, number: num }, ["on", "number"]), output: detail },
   // An audit and the fix of one of its findings have no number.
   startAction: {
-    input: object({ kind, number: num, role: str, instruction: str, post: bool, budget: num, finding: str }, ["kind"]),
+    input: object({ kind, number: num, role: str, instruction: str, post: bool, budget: num, finding: str, folder: str }, ["kind"]),
     output: object({ sessionID: str, agent: str, id: str }, ["sessionID", "agent", "id"]),
   },
   commentItem: { input: object({ on, number: num, body: str }, ["on", "number", "body"]), output: object({ url: str }, ["url"]) },

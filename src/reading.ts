@@ -20,7 +20,9 @@ export const FILE_TOOLS = ["read", "grep", "glob"]
 /** Folders and files that hold credentials, wherever they are. */
 const SECRET_FOLDER = /^(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|AppData|Application Data|Keychains)$/i
 const SECRET_FILE = /^(\.netrc|_netrc|\.git-credentials|\.npmrc|\.pypirc|\.env(\.(?!(example|sample|template|dist)$).+)?|\.credentials\.json|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/i
-const SECRET_PATH = /[\\/](\.git[\\/]config|opencode[\\/](auth\.json|opencode[^\\/]*\.db[^\\/]*)|\.codex[\\/]auth\.json|\.config[\\/]gcloud([\\/]|$))/i
+/** Keys and passwords by their names. Source code called `secrets` is what a review has to read. */
+const SECRET_NAME = /\.(pem|key|pfx|p12|kdbx|ppk|tfstate|tfstate\.backup)$|^(credentials.*\.json|\.pgpass|\.htpasswd|\.envrc)$|^secrets\.(?!(.*\.)?(ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|cs|swift|c|cpp|h)$)/i
+const SECRET_PATH = /[\\/](opencode[\\/](auth\.json|opencode[^\\/]*\.db[^\\/]*)|\.codex[\\/]auth\.json|\.config[\\/]gcloud([\\/]|$))/i
 /** In a home folder, or above one, whatever is hidden or an application's own is left alone, known or not. */
 const PERSONAL = /^(\..*|AppData|Application Data|Library)$/i
 
@@ -30,6 +32,9 @@ const INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md"]
 const MOST = 100_000
 
 type Folder = { path: string; home: boolean }
+
+/** As Node has it: $HOME where there is one. Bun keeps the value it started with. */
+const userHome = () => (process.platform !== "win32" && process.env.HOME) || homedir()
 
 const fold = (path: string) => (process.platform === "linux" ? path : path.toLowerCase())
 const inside = (folder: string, path: string) => {
@@ -49,7 +54,29 @@ function barred(path: string, folder: Folder) {
   if (!inside(folder.path, path)) return "leads outside your folder"
   const parts = relative(folder.path, path).split(sep).filter(Boolean)
   if (folder.home && parts.some((part) => PERSONAL.test(part))) return "is hidden or an application's own, in a home folder"
-  if (parts.some((part) => SECRET_FOLDER.test(part)) || SECRET_FILE.test(parts.at(-1) ?? "") || SECRET_PATH.test(path) || TOKEN_FILE.test(path)) return "is a place for credentials"
+  // A repository's own files hold remote addresses with tokens in them, in more places than `config`.
+  if (parts.some((part) => part.toLowerCase() === ".git")) return "is git's own"
+  const name = parts.at(-1) ?? ""
+  if (parts.some((part) => SECRET_FOLDER.test(part)) || SECRET_FILE.test(name) || SECRET_NAME.test(name) || SECRET_PATH.test(path) || TOKEN_FILE.test(path)) return "is a place for credentials"
+}
+
+/** Whether a folder holds all that is the person's: a whole drive, their home folder or one above it. */
+export function tooWide(directory: string, home = userHome()) {
+  const path = real(directory) ?? directory
+  return dirname(path) === path || inside(path, real(home) ?? home)
+}
+
+/** The folder an audit reads where the project is too wide, as typed in the Audit form. */
+export function auditFolder(typed: string | undefined, directory: string, home = userHome()) {
+  const text = typed?.trim()
+  if (!text) throw new Error("This project is your home folder or above it. Give a folder below it to audit.")
+  const project = real(directory) ?? directory
+  const found = real(resolve(project, text.replace(/^~(?=$|[\\/])/, home)))
+  if (!found || !statSync(found).isDirectory()) throw new Error(`There is no folder "${text}".`)
+  if (!inside(project, found) || tooWide(found, home)) throw new Error(`"${text}" is not a folder below ${project}, or it holds your home folder.`)
+  const why = barred(found, { path: project, home: true })
+  if (why) throw new Error(`"${text}" ${why}.`)
+  return found
 }
 
 /** What a path argument can mean, with `..` taken before a link or after it. A string says why there is nothing to open. */
@@ -90,8 +117,8 @@ async function blocker(root: string, folder: Folder, { hidden, only }: { hidden:
     if (!entries) return `${relative(folder.path, folders[at]!) || "."}, which cannot be listed`
     for (const entry of entries) {
       if (++seen > MOST) return `more than ${MOST} files`
-      // OpenCode's search and listing leave these out themselves.
-      if ((!hidden && entry.name.startsWith(".")) || (entry.name === ".git" && entry.isDirectory())) continue
+      // OpenCode's search leaves `.git` folders out itself. A `.git` file, as a copy has one, holds a path and no more.
+      if ((!hidden && entry.name.startsWith(".")) || (entry.name === ".git" && !entry.isSymbolicLink())) continue
       const path = join(folders[at]!, entry.name)
       const name = relative(folder.path, path)
       if (entry.isSymbolicLink()) {
@@ -120,15 +147,19 @@ function instructions(path: string, directory: string, folder: Folder) {
     }
 }
 
-/** Why a call of a reading session is refused, or undefined when it may run. `directory` is the session's folder. */
-export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = homedir()): Promise<string | undefined> {
+/**
+ * Why a call of a reading session is refused, or undefined when it may run. `directory` is where the session is, which
+ * its relative paths are taken from, and `held` the folder it was started for.
+ */
+export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = userHome(), held = directory): Promise<string | undefined> {
   if (!TOOLS.includes(tool)) return `This session only reads: it has ${TOOLS.join(", ")}.`
   const { path, pattern, include, hidden, wish } = (input ?? {}) as Record<string, unknown>
   if (tool === "board_ask") return wish === undefined ? undefined : "A session that only reads proposes no standing wish: ask without `wish`."
   if (!FILE_TOOLS.includes(tool)) return
-  const refused = (why: string) => `This session only reads inside its own folder, and no credentials: ${why}.`
-  const root = directory && real(directory)
-  if (!root) return refused("its folder cannot be resolved")
+  const root = held && real(held)
+  // Where the folder is not the session's own, a relative path starts elsewhere, so the refusal names it.
+  const refused = (why: string) => `This session only reads inside its own folder, and no credentials: ${why}.${root && directory && root !== real(directory) ? ` Your folder is ${root}: give a full path inside it.` : ""}`
+  if (!directory || !root) return refused("its folder cannot be resolved")
   const folder = { path: root, home: inside(root, real(home) ?? home) }
   if (path !== undefined && typeof path !== "string") return refused("`path` is not a path")
   if (tool === "read" && !path) return refused("`path` is missing")
@@ -156,19 +187,26 @@ export async function readingRefusal(tool: string, input: unknown, directory: st
  * and configured instruction files, their agent prompt and their references. Of instruction files only its folder's
  * stays, and OpenCode's notices of changed instructions go. The board adds its rules and the role after this.
  */
-export function keepToFolder(request: { system: { type: "text"; text: string }[]; messages: { role: string }[] }, directory: string | undefined) {
-  const root = directory && real(directory)
+export function keepToFolder(request: { system: { type: "text"; text: string }[]; messages: { role: string; metadata?: Record<string, unknown> }[] }, held: string | undefined, directory = held) {
+  const root = held && real(held)
+  const open = (path: string) => {
+    const found = root ? real(path) : undefined
+    return found && !barred(found, { path: root!, home: false }) && statSync(found).isFile() ? found : undefined
+  }
   let own: string | undefined
   // As OpenCode does: CLAUDE.md counts where there is no AGENTS.md.
   for (const name of root ? INSTRUCTIONS : []) {
-    const found = real(join(root!, name))
-    if (!found || barred(found, { path: root!, home: false }) || !statSync(found).isFile()) continue
-    own = `Instructions from: ${join(directory!, name)}\n${readFileSync(found, "utf8")}`
+    const found = open(join(root!, name))
+    if (!found) continue
+    own = `Instructions from: ${join(held!, name)}\n${readFileSync(found, "utf8")}`
     break
   }
-  const base = `You are a coding agent in OpenCode. This session reads code and reports on it.\n\nWorking directory: ${directory}\nPlatform: ${process.platform}`
+  const where = held === directory ? `Working directory: ${held}` : `Your folder is ${held}. A relative path starts at ${directory}, so give full paths inside your folder.`
+  const base = `You are a coding agent in OpenCode. This session reads code and reports on it.\n\n${where}\nPlatform: ${process.platform}`
   request.system.splice(0, request.system.length, { type: "text", text: [base, own].filter(Boolean).join("\n\n") })
-  request.messages.splice(0, request.messages.length, ...request.messages.filter((message) => message.role !== "system"))
+  // With a file that is read, OpenCode brings in the instruction files of the folders above it, up to the session's.
+  const brought = (message: (typeof request.messages)[number]) => (message.metadata?.instruction as { paths?: string[] } | undefined)?.paths
+  request.messages.splice(0, request.messages.length, ...request.messages.filter((message) => message.role !== "system" && (brought(message) ?? []).every(open)))
 }
 
 /**

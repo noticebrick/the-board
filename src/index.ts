@@ -24,7 +24,7 @@ import { registerPrTools } from "./tools/pr.js"
 import { registerQueueTools } from "./tools/queue.js"
 import { registerTaskTools } from "./tools/tasks.js"
 import { MAX_AGENTS, settingsStore, type Settings } from "./settings.js"
-import { AgentRoleStore, findRole, requireCopy, roleText } from "./roles.js"
+import { AgentRoleStore, findRole, heldTo, requireCopy, roleText } from "./roles.js"
 import { roleStore, type RoleInput } from "./role-store.js"
 import { QUIET_MS } from "./stuck.js"
 import { REVIEW_REQUEST } from "./tools/watcher.js"
@@ -140,14 +140,14 @@ export default Plugin.define({
       const info = await sessionInfo(event.sessionID)
       const refusal = !info
         ? FILE_TOOLS.includes(event.tool) ? "The board could not check what this session may read. Try again." : undefined
-        : isReading(info.permissions) ? await readingRefusal(event.tool, event.input, info.directory) : undefined
+        : isReading(info.permissions) ? await readingRefusal(event.tool, event.input, info.directory, undefined, heldTo(info.permissions)) : undefined
       if (refusal) throw new Error(refusal)
     })
     // A hook that throws sends no request.
     const hold = async (request: Parameters<typeof keepToFolder>[0] & { sessionID: string }) => {
       const info = await sessionInfo(request.sessionID)
       if (!info) throw new Error("The board could not check what this session may be told. Try again.")
-      if (isReading(info.permissions)) keepToFolder(request, info.directory)
+      if (isReading(info.permissions)) keepToFolder(request, heldTo(info.permissions) ?? info.directory, info.directory)
     }
     const holding = await Promise.all([
       ctx.session.hook("context", hold),
@@ -347,6 +347,11 @@ export default Plugin.define({
       skipCheck: async (input) => {
         const { url, check } = input as { url: string; check: string }
         await automation!.skip(url, check)
+        return {}
+      },
+      waitForCheck: async (input) => {
+        const { base, check } = input as { base: string; check: string }
+        await automation!.waitFor(base, check)
         return {}
       },
       goals: async () => ({ goals: await goals.views() }),

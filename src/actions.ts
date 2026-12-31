@@ -12,6 +12,7 @@ import { issueRepo, type Repo } from "./forge/issues.js"
 import { readDiff, readFiles } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import { signed } from "./made-with.js"
+import { auditFolder, tooWide } from "./reading.js"
 import { findRole, type Role } from "./roles.js"
 import { NOTICE, quoted } from "./rules.js"
 import { Serial } from "./serial.js"
@@ -133,6 +134,8 @@ export type StartRequest = {
   budget?: number
   /** The finding of an audit to fix. */
   finding?: string
+  /** The folder an audit reads, where the project is too wide to read whole. */
+  folder?: string
   /** A round of "Review and fix until clean", which counts its own rounds. */
   loop?: { round: number; of: number }
 }
@@ -295,7 +298,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (working.length >= services.maxAgents()) throw new NoRoom(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
   }
 
-  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean, alone?: boolean) => launch(services, { directory: from, role, ...(reading ? { reading } : {}), ...(alone ? { alone } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
+  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean, alone?: boolean, held?: string) => launch(services, { directory: from, role, ...(reading ? { reading, held } : {}), ...(alone ? { alone } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
 
   /** Puts the started action on the roadmap and in the book, and sends its agent the first prompt. */
   const begin = async (action: Action, task: { title: string; note: string; parent?: string }, text: string, also?: (book: Book) => void) => {
@@ -330,8 +333,11 @@ export function createActions({ store, services, directory, waits, record, holdi
 
     // Without git the audit is in the person's own folder, which may be their home folder: it only reads there.
     const reading = !finding && !(await headOf(directory()))
+    const folder = reading && tooWide(directory()) ? auditFolder(request.folder, directory()) : undefined
+    // A session in another folder would be of another project, so a repository there is audited from its own board.
+    if (folder && (await headOf(folder))) throw new Error(`"${folder}" is in a git repository. Open the board there and press Audit: it reads a copy of the commit and has a shell.`)
     const role = roleFor(kind, request.role)
-    const started = await startAgent(reading ? { ...role, instructions: AUDIT_ONLY, starts: false } : role, directory(), by, undefined, reading)
+    const started = await startAgent(reading ? { ...role, instructions: AUDIT_ONLY, starts: false } : role, directory(), by, undefined, reading, undefined, folder)
     const instruction = request.instruction?.trim() || undefined
     const action: Action = {
       id: crypto.randomUUID().slice(0, 8),
@@ -341,6 +347,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       by,
       ...(instruction ? { instruction } : {}),
       post: false,
+      ...(folder ? { folder } : {}),
       ...(finding ? { finding: finding.id } : budget === undefined ? {} : { budget }),
       sessionID: started.sessionID,
       agent: started.name,
@@ -352,7 +359,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
     return begin(
       action,
-      { title: finding ? `Fix audit finding ${finding.id}` : "Codebase audit", note: oneLine(finding?.title ?? "", 160) },
+      { title: finding ? `Fix audit finding ${finding.id}` : "Codebase audit", note: oneLine(finding?.title ?? folder ?? "", 160) },
       finding ? findingPrompt(action, finding) : auditPrompt(action, earlier),
     )
   }
@@ -861,6 +868,11 @@ export function createActions({ store, services, directory, waits, record, holdi
     dismiss,
     watch,
     readChange,
+
+    /** Whether an audit needs a folder named: the project is too wide, and no repository an audit would copy. */
+    async asksFolder() {
+      return tooWide(directory()) && !(await headOf(directory()))
+    },
 
     /** What is still being worked on, as stored. */
     async working() {
