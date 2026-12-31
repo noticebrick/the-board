@@ -1007,6 +1007,10 @@ export default Plugin.define({
         source: readHost,
         start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item), act: (request) => actions!.start(request) }),
         note: (text) => activityLog.record({ at: Date.now(), agent: null, kind: "agent", tone: "warning", text: text.slice(0, 200) }),
+        pin: async (on, number) => {
+          const item = await (await actions!.repository()).read(on, number)
+          return { ...(item.head ? { head: item.head } : {}), ...(item.updatedAt ? { updated: item.updatedAt } : {}) }
+        },
         standby: () => queue.standby,
         changed: notify,
       },

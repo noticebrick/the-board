@@ -178,13 +178,15 @@ function world() {
   const boot = () => {
     const store = new RuleStore(storage, `rules/${projectID}`)
     const start = ruleStarter(services, { store, directory, holding: () => flags.holding, record: (item) => void feed.push(item), act, now: () => clock.now })
-    const engine: RuleEngine = new RuleEngine({ store, source: async () => source, start, note: (text) => void notes.push(text), now: () => clock.now }, projectID)
+    const engine: RuleEngine = new RuleEngine({ store, source: async () => source, start, note: (text) => void notes.push(text), pin: async (_, number) => pins.get(number) ?? {}, now: () => clock.now }, projectID)
     return { engine, store }
   }
   /** The board's actions, as far as the rules see them: one of a kind at a time on each issue or pull request. */
   const started: StartRequest[] = []
   const working = new Set<string>()
   const notes: string[] = []
+  /** What the host says an issue or pull request is at. */
+  const pins = new Map<number, { head?: string; updated?: number }>()
   const act = async (request: StartRequest) => {
     const key = `${request.kind}:${request.number}`
     if (working.has(key)) throw new Later(`Alma is already on #${request.number}.`)
@@ -206,7 +208,7 @@ function world() {
     clock.now += ms
     await engine.check()
   }
-  return { ...boot(), boot, clock, host, sessions, prompts, busy, feed, flags, roles, dispatches, issue, look, tell, started, working, notes }
+  return { ...boot(), boot, clock, host, sessions, prompts, busy, feed, flags, roles, dispatches, issue, look, tell, started, working, notes, pins }
 }
 
 const runs = async (w: ReturnType<typeof world>) => (await w.store.all())[0]!.state.runs
@@ -590,6 +592,24 @@ describe("a rule on labels and comments", () => {
     await expect(w.engine.run(id)).rejects.toThrow("when someone asks")
     await expect(w.engine.save(asked({ labels: { implement: "go", investigate: "Go", review: "", fix: "" } }, { id }))).rejects.toThrow("one action")
     await expect(w.engine.save(asked({ people: ["a b"] }, { id }))).rejects.toThrow("not a user name")
+  })
+
+  test("keeps to what was there when it was asked, and drops what waited a day", async () => {
+    const w = world()
+    await w.engine.save(asked())
+    w.pins.set(1, { head: "abc", updated: 5 })
+    w.tell({ number: 1, on: "pr", label: "board:review" })
+    await w.look(w.engine)
+    expect(w.started).toEqual([{ kind: "review", number: 1, by: "Label or comment", asker: "alma", post: true, head: "abc", updated: 5 }])
+    w.clock.now += 1000
+    w.tell({ number: 1, on: "pr", label: "board:review" })
+    await w.look(w.engine)
+    expect(await statuses(w)).toEqual(["started", "waiting"])
+    await w.look(w.engine, 25 * HOUR)
+    expect((await runs(w))[1]).toMatchObject({ status: "failed", reason: "Waited more than a day. Ask again." })
+    w.working.clear()
+    await w.look(w.engine)
+    expect(w.started).toHaveLength(1)
   })
 
   test("shows why a start failed", async () => {

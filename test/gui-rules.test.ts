@@ -147,6 +147,13 @@ describe("rules in the settings", () => {
     expect(failed.called("runRule")).toEqual([{ id: "r1", run: "n1" }])
   })
 
+  test("turns labels and comments on without posting results", async () => {
+    const { host, draw, called } = await settings([])
+    byKey(byKey(draw(), "row:asks")!, "asks")!.props.onChange({ checked: true })
+    await host.pass(100)
+    expect(called("saveRule")).toMatchObject([{ trigger: { type: "asked", post: false } }])
+  })
+
   test("leaves the section out for a server whose board has no rules", async () => {
     const { draw } = await settings([], (host) => host.server.unknown.add("rules"))
     expect(byKey(draw(), "rules")).toBeUndefined()

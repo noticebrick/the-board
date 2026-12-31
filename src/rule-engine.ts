@@ -6,6 +6,8 @@ import type { Entry, RuleStore } from "./rule-store.js"
 import { branchNews, ciHappening, cleanRule, emptyState, isSchedule, lastSlot, MAX_BODY, startsToday, type Happening, type Rule, type RuleInput, type RuleState, type Run } from "./rules.js"
 
 export const POLL_MS = 2 * 60_000
+/** What was asked for and could not start for this long is dropped. */
+const ASK_WAIT_MS = 24 * 60 * 60_000
 const TICK_MS = 30_000
 /** The longest a host that cannot be read is left alone. */
 const BACKOFF_MS = 10 * 60_000
@@ -29,6 +31,8 @@ export type RuleDeps = {
   start: (ruleID: string, runID: string) => Promise<"full" | void>
   /** Whether another OpenCode server runs the board's queue: that one watches. */
   standby?: () => boolean
+  /** What an issue or pull request is at now, for a start someone asked for to keep to. */
+  pin?: (on: "issue" | "pr", number: number) => Promise<{ head?: string; updated?: number }>
   changed?: () => void
   /** Why something that was asked for starts nothing. */
   note?: (text: string) => unknown
@@ -293,12 +297,22 @@ export class RuleEngine {
     const { state } = await this.deps.store.get(rule.id)
     const seen = new Set(state.seen)
     const told = await source.asked(Math.max(rule.since, (state.cursor ?? 0) - OVERLAP_MS), labelsOf(rule.trigger))
-    const { judged, failed } = await judge(
+    const answer = await judge(
       told.filter((item) => item.at >= rule.since && !seen.has(item.key)),
       rule.trigger,
       (author, authorID) => source.canWrite({ author, ...(authorID === undefined ? {} : { authorID }) }),
       (error) => error instanceof NotTold,
     )
+    let failed = answer.failed
+    const judged: typeof answer.judged = []
+    for (const item of answer.judged) {
+      try {
+        judged.push(item.ask ? { ...item, ask: { ...item.ask, ...(await this.deps.pin?.(item.told.on, item.told.number)) } } : item)
+      } catch (error) {
+        // It is judged again the next time.
+        failed = error
+      }
+    }
     const passed: string[] = []
     const moved = await this.apply(rule, ({ state }) => {
       delete state.problem
@@ -314,6 +328,8 @@ export class RuleEngine {
           continue
         }
         state.seen.push(key)
+        // Asking again is for what is there now.
+        if (waiting) Object.assign(waiting.ask!, { head: item.ask!.head, updated: item.ask!.updated })
         if (waiting && item.ask!.words) waiting.ask!.words = [waiting.ask!.words, item.ask!.words].filter(Boolean).join("\n\n").slice(-MAX_WORDS)
         if (item.passed) {
           state.passed = item.passed
@@ -329,6 +345,17 @@ export class RuleEngine {
   /** Starts what waits, the longest waiting first, until there is no room. */
   async drain() {
     const now = this.now()
+    const dropped = await this.deps.store.change((data) => {
+      let found = false
+      for (const { state } of Object.values(data))
+        for (const run of state.runs)
+          if (run.status === "waiting" && run.ask && !run.manual && now - run.at > ASK_WAIT_MS) {
+            Object.assign(run, { status: "failed", reason: "Waited more than a day. Ask again." })
+            found = true
+          }
+      return found
+    })
+    if (dropped) this.deps.changed?.()
     const waiting = (await this.deps.store.all())
       .flatMap(({ rule, state }) =>
         state.runs

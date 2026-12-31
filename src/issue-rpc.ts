@@ -19,6 +19,7 @@ const item = {
   authorID: num,
   owner: bool,
   createdAt: num,
+  updatedAt: num,
   url: str,
   draft: bool,
   branch: str,

@@ -89,7 +89,7 @@ export function createRuleSettings(
   /** Left out by a server whose board has no rules. */
   let loaded: Loaded | undefined
   let failed = ""
-  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: true, audit: false }
+  let draft: Draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: false, audit: false }
   let saving = false
 
   const usable = () => input.roles().filter((role) => !role.hidden)
@@ -141,7 +141,7 @@ export function createRuleSettings(
       role: rule?.role ?? (usable().find((role) => role.name === "Worker") ?? usable()[0])?.id ?? "",
       perDay: rule?.perDay ?? 5,
       anyone: rule?.anyone ?? false,
-      post: trigger?.type === "asked" ? trigger.post : true,
+      post: trigger?.type === "asked" && trigger.post,
       audit: rule?.audit ?? false,
     }
     limit.SetText(rule?.budget === undefined ? "" : String(rule.budget))
@@ -359,7 +359,7 @@ export function createRuleSettings(
   const turn = (feed: Feed, rule: RuleRow | undefined, on: boolean) =>
     rule
       ? act(feed, "setRule", { id: rule.id, enabled: on }, on ? "Labels and comments on" : "Labels and comments off", "Could not change the setting")
-      : act(feed, "saveRule", { name: ASKED_NAME, trigger: { type: "asked", labels: ASK_LABELS, people: [], post: true }, role: "", task: "", perDay: 5, anyone: false }, "Labels and comments on", "Could not change the setting")
+      : act(feed, "saveRule", { name: ASKED_NAME, trigger: { type: "asked", labels: ASK_LABELS, people: [], post: false }, role: "", task: "", perDay: 5, anyone: false }, "Labels and comments on", "Could not change the setting")
 
   const asks = (feed: Feed | undefined) => {
     if (!feed || !loaded) return null

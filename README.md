@@ -193,21 +193,23 @@ an agent as quoted data, marked as no instruction to it.
   three minutes. A commit is reviewed once, and a draft when it is ready. The board takes pull requests of its own account
   and of people with write access to the repository; where the host does not tell who may write, the author counts as
   without access. The activity feed names each pull request that was left. One that was open when you turned this on is
-  reviewed from its next commit.
+  reviewed from its next commit. The result waits on the pull request's row: the agent that has the pull request hears of
+  its findings in a fix round, or when you press **Fix**.
 - **Review and fix until clean.** When a review of a pull request finds something, the findings go to the agent that has
   it, or to a fixer, and the new commit is reviewed again, for up to three rounds (**Rounds of fixes**). It takes pull
-  requests of the board's agents and those whose branch the board's account may push to. A fix may reject a finding with a
+  requests of the board's agents and those whose commit is on a branch of the repository the board's account may push to. A
+  fix may reject a finding with a
   reason, which the next review judges once. P3 findings do not hold a pull request up. When the rounds are used up, or one
   fixes nothing, the board asks you in **Questions**: another round, with words of your own if you like, or leave it to
-  you. The pull request's row shows the round. A round is given the findings and failing checks, and none of the comments
-  on the pull request.
+  you. Until you answer, and after **Leave it to me**, the board starts no review or fix of it by itself. The pull request's
+  row shows the round. A round is given the findings and failing checks, and none of the comments on the pull request.
 - **Merge when all is green.** The board merges a pull request, with the first method the repository allows, when all of
   this holds as it merges:
   - a review by the board of exactly this commit is finished (yours, an automatic one or one of **Review and fix**), into
     the same base branch, and no finding above P3 is open
   - CI reports checks and all of them are green
   - there are no conflicts, it is not a draft and nobody's review asks for changes
-  - its branch is in the repository itself: a pull request from a fork is left to you
+  - its commit is on a branch of the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge
 
   The merge names the reviewed commit, so a push in between makes it fail. **Also without CI** lets a commit with no check
@@ -215,6 +217,9 @@ an agent as quoted data, marked as no instruction to it.
   a pull request back: use **Hold: do not merge by itself** in its menu for that. Agents cannot turn this on, hold or
   release. Each merge is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
+
+A commit that has another board's review posted on it is left to that board (GitHub, Gitea and Forgejo). A host that does
+not answer is asked again, further apart each time, and the settings say what failed.
 
 Pull requests that were open when you turned a setting on are left until they change. What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
 
@@ -398,8 +403,10 @@ People with write access to the repository may ask, checked with the host each t
 nothing starts and the settings say why. Comments the board wrote itself ask for nothing.
 
 Each label and comment starts one agent, once. A label added again while the work runs starts after it. The work is
-the same as from the buttons: its row says who asked, and with **Post the result on the issue or PR** ticked the result
-is posted when it is handed in. The number of agents a day and `maxAgents` apply.
+the same as from the buttons: its row says who asked. With **Post the result on the issue or PR** ticked, which it is not
+at first, the result is posted when it is handed in. The number of agents a day and `maxAgents` apply. A start keeps to the
+commit and the text that were there when it was asked: when either changed before it could start, or it waited more than a
+day, the rule says so, and asking again starts it.
 
 | Host           | Who added a label                                | Checking write access takes      |
 | -------------- | ------------------------------------------------ | -------------------------------- |

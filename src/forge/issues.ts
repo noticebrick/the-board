@@ -1,5 +1,5 @@
 import { apiFor, kindOf, repoOf, type Context } from "../forge.js"
-import { ruleSource } from "./events.js"
+import { NotTold, ruleSource } from "./events.js"
 import { ForgeError, type ForgeApi, type Kind } from "./http.js"
 import { family, NAMES } from "./instance.js"
 
@@ -21,6 +21,8 @@ export type Item = {
   /** The host says the author owns the repository. */
   owner?: boolean
   createdAt: number
+  /** When it was last changed, when the host says. */
+  updatedAt?: number
   url: string
   draft?: boolean
   branch?: string
@@ -53,7 +55,7 @@ export type Repo = {
   holds(branch: string, commit: string): Promise<boolean>
   /** The ref a pull request's head can be fetched as. */
   headRef(number: number): string
-  /** Undefined when the host does not tell this account. */
+  /** Undefined when the host does not tell this account. Throws when it could not be asked. */
   canWrite(item: Item): Promise<boolean | undefined>
   /** Whether the board's account may push to the repository. */
   pushes(): Promise<boolean | undefined>
@@ -61,7 +63,7 @@ export type Repo = {
   create(title: string, body: string): Promise<{ number: number; url: string }>
   close(on: On, number: number): Promise<void>
   /** The text of everything said on it, for finding what the board has already posted. */
-  said(on: On, number: number): Promise<{ body: string; url: string }[]>
+  said(on: On, number: number): Promise<{ body: string; url: string; commit?: string }[]>
   /** The issue made since then with `marker` in its text, for one the board may have made before it was cut off. */
   made(marker: string, since: number): Promise<{ number: number; url: string } | undefined>
   /** Whether people without access can read its issues. True when the host does not say. */
@@ -100,6 +102,7 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
     author: row.user?.login ?? "unknown",
     ...(row.author_association === "OWNER" || row.user?.login?.toLowerCase() === path.split("/")[0]!.toLowerCase() ? { owner: true } : {}),
     createdAt: time(row.created_at),
+    ...(row.updated_at ? { updatedAt: time(row.updated_at) } : {}),
     url: on === "issue" ? row.html_url : `${web}/${path}/${gitea ? "pulls" : "pull"}/${row.number}`,
     ...(on === "pr"
       ? { draft: Boolean(row.draft), branch: row.head?.ref, head: row.head?.sha, base: row.base?.ref, fork: row.head?.repo?.full_name?.toLowerCase() !== path.toLowerCase() }
@@ -149,7 +152,7 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
       const comments = await said(number)
       if (on === "issue") return comments
       const reviews = await all(api, `${repo}/pulls/${number}/reviews`, size)
-      return [...comments, ...reviews.map((row) => ({ body: String(row.body ?? ""), url: String(row.html_url ?? "") }))]
+      return [...comments, ...reviews.map((row) => ({ body: String(row.body ?? ""), url: String(row.html_url ?? ""), ...(row.commit_id ? { commit: String(row.commit_id) } : {}) }))]
     },
     async review(number, head, body, lines) {
       const comments = lines.map((line) => ({ path: line.path, body: `${line.body}\n${line.marker}`, ...(gitea ? { new_position: line.line } : { line: line.line, side: "RIGHT" }) }))
@@ -177,6 +180,7 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
     author: row.author?.username ?? "unknown",
     authorID: row.author?.id,
     createdAt: time(row.created_at),
+    ...(row.updated_at ? { updatedAt: time(row.updated_at) } : {}),
     url: on === "issue" ? row.web_url : `${web}/${path}/-/merge_requests/${row.iid}`,
     ...(on === "pr" ? { draft: Boolean(row.draft), branch: row.source_branch, head: row.sha, base: row.target_branch, fork: row.source_project_id !== row.target_project_id } : {}),
   })
@@ -260,7 +264,10 @@ export async function issueRepo(context: Context, directory: string, gitlabHosts
       if (item.owner) return true
       const source = await ruleSource(context, directory, gitlabHosts)
       const issue = { number: item.number, title: item.title, body: "", url: item.url, author: item.author, authorID: item.authorID, createdAt: item.createdAt, labels: item.labels }
-      return source.canWrite(issue).catch(() => undefined)
+      return source.canWrite(issue).catch((error) => {
+        if (error instanceof NotTold) return undefined
+        throw error
+      })
     },
   }
 }

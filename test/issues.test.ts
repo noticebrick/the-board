@@ -416,6 +416,38 @@ describe("asked for on the host", () => {
   }, 20_000)
 })
 
+describe("what was asked for and waited", () => {
+  test("starts only for the commit and the text that were there when it was asked", async () => {
+    const w = await world()
+    const sha = w.request(7)
+    const updated = "2026-12-30T10:00:00Z"
+    Object.assign(w.forge.pulls[0]!, { updated_at: updated })
+    await w.rpc("saveRule", {
+      name: "Label or comment",
+      trigger: { type: "asked", labels: { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" }, people: [] },
+      role: "",
+      task: "",
+      perDay: 5,
+      anyone: false,
+    })
+    const rules = async () => Object.values((await w.storage.get(`rules/${w.projectID}`)) as Record<string, any>)[0]!
+    const waiting = (id: string, pin: object) => ({ id, at: Date.now(), status: "waiting", key: id, text: "Review PR #7, asked by me", number: 7, ask: { kind: "review", asker: "me", ...pin } })
+    await w.restart(async () => {
+      const rule = await rules()
+      rule.state.runs.push(waiting("pushed", { head: "older" }), waiting("edited", { head: sha, updated: 1 }), waiting("same", { head: sha, updated: Date.parse(updated) }))
+      await w.storage.set(`rules/${w.projectID}`, { [rule.rule.id]: rule })
+    })
+    // The rules look first a few seconds after the start.
+    for (let i = 0; i < 300 && (await rules()).state.runs.some((run: any) => run.status !== "failed" && run.status !== "started"); i++) await sleep(30)
+    expect((await rules()).state.runs.map((run: any) => [run.id, run.status, run.reason])).toEqual([
+      ["pushed", "failed", "#7 has new commits."],
+      ["edited", "failed", "#7 changed after me asked. Ask again."],
+      ["same", "started", undefined],
+    ])
+    expect((await w.rpc("actions")).actions).toHaveLength(1)
+  }, 20_000)
+})
+
 describe("a goal started from an issue", () => {
   test("gets a pull request from its steps, once, which closes the issue", async () => {
     const w = await world()

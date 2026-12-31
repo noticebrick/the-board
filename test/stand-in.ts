@@ -23,6 +23,8 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   const branch: Raw = { name: "main", user_can_merge: true }
   const merging: { push: boolean; refuse?: string; before?: () => unknown; lost?: boolean } = { push: true }
   let hidden = false
+  /** Requests under the repository that match are answered with a 502. */
+  const broken: { path?: RegExp } = {}
 
   const at = () => `${base}/${owner}/${repo}`
   const day = (n: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + n * 3_600_000).toISOString()
@@ -41,6 +43,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     branch,
     /** What happens at a merge: `before` runs first, `refuse` is the host's no, `lost` merges and answers with an error. */
     merging,
+    broken,
     comments: (number: number) => comments.get(number) ?? [],
     reviews: (number: number) => reviews.get(number) ?? [],
     issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][], created = day(number) } = {}) {
@@ -84,6 +87,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       if (path === "user") return json({ login: account })
       if (!path.startsWith(prefix)) return missing()
       const rest = path.slice(prefix.length + 1)
+      if (broken.path?.test(rest)) return json({ message: "Bad gateway" }, 502)
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
@@ -159,7 +163,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
         const list = reviews.get(number) ?? []
         if (request.method === "GET") return paged(list)
         const id = ++ids
-        const made = { id, user: { login: account }, state: body.event, body: body.body, comments: body.comments, comments_count: body.comments?.length ?? 0, html_url: `${at()}/pulls/${number}#issuecomment-${id}`, submitted_at: day(number + 3) }
+        const made = { id, user: { login: account }, state: body.event, commit_id: body.commit_id, body: body.body, comments: body.comments, comments_count: body.comments?.length ?? 0, html_url: `${at()}/pulls/${number}#issuecomment-${id}`, submitted_at: day(number + 3) }
         reviews.set(number, [...list, made])
         return json(made, 201)
       }

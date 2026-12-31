@@ -38,8 +38,10 @@ export function ruleStarter(services: Starting, { store, directory, holding, rec
 
   const asked = async (rule: Rule, run: Run): Promise<Started> => {
     if (rule.trigger.type !== "asked") throw new Error("The rule no longer starts on what someone asks.")
-    const { kind, asker, words } = run.ask!
-    return act({ kind, number: run.number!, by: rule.name, asker, post: rule.trigger.post, ...(words ? { instruction: words } : {}) })
+    const { kind, asker, words, head, updated } = run.ask!
+    // A run a person tries again takes it as it is now.
+    const pinned = run.manual ? {} : { ...(head ? { head } : {}), ...(updated === undefined ? {} : { updated }) }
+    return act({ kind, number: run.number!, by: rule.name, asker, post: rule.trigger.post, ...(words ? { instruction: words } : {}), ...pinned })
   }
 
   const audit = (rule: Rule) => act({ kind: "audit", by: rule.name, ...(rule.task ? { instruction: rule.task } : {}), ...(rule.budget === undefined ? {} : { budget: rule.budget }) })

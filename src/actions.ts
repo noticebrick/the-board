@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { auditPrompt, findingPrompt, promptFor, type Brief } from "./action-prompt.js"
-import { AUDIT, defused, findingText, HUMAN, issueText, KINDS, marker, message, patchLines, PRIORITIES, sameFinding, tally, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { AUDIT, defused, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, tally, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git } from "./copies.js"
@@ -96,6 +96,8 @@ export type StartRequest = {
   post?: boolean
   /** Start only while the pull request is at this commit. */
   head?: string
+  /** Start only while the issue or pull request was last changed then. */
+  updated?: number
   /** The spending limit of an audit, in dollars. */
   budget?: number
   /** The finding of an audit to fix. */
@@ -287,6 +289,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       const target = await repo.read(on, number)
       if (target.state !== "open") throw new Error(`#${number} is ${target.state}.`)
       if (request.head && target.head !== request.head) throw new Moved(`#${number} has new commits.`)
+      if (request.updated !== undefined && target.updatedAt !== request.updated) throw new Moved(`#${number} changed after ${asker} asked. Ask again.`)
       const before = book.actions.filter((item) => item.kind === kind && item.url === target.url)
       if (by !== HUMAN && !asker && !request.loop && kind === "fix" && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
       await room(by)
@@ -309,7 +312,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       const info = kind === "fix" ? await prInfo(forge, target.url) : undefined
       if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !(book.findings[target.url] ?? []).some((finding) => finding.state === "open"))
         throw new Error(`The board knows nothing to fix on #${number}: no open finding, failed check or conflict. Say in the instruction what to change.`)
-      const writer = await repo.canWrite(target)
+      const writer = await repo.canWrite(target).catch(() => undefined)
 
       let agent = owner
       if (!agent) {
@@ -580,7 +583,9 @@ export function createActions({ store, services, directory, waits, record, holdi
     notify()
 
     // The agent that has the pull request gets the review once, from here: its watcher skips what the board's account writes.
-    if (action.kind === "review" && action.url) {
+    // A review that started by itself goes to nobody: an agent would fix and push, and that would be reviewed again without end.
+    // Its findings reach the agent in a fix round, which is counted.
+    if (action.kind === "review" && action.url && action.by !== REVIEWS && action.by !== LOOP) {
       const owner = (await entryOf(action.url))?.sessionID
       if (owner && owner !== sessionID) {
         queue.deliver({ id: `result:${action.id}`, projectID, sessionID: owner, text: `# ${action.agent} reviewed PR #${action.number}\n\n${action.url}\n\n${message(done.action, done.findings)}` })

@@ -21,7 +21,8 @@ export type Told = {
   actorID?: number
 } & ({ label: string; body?: undefined } | { body: string; label?: undefined })
 
-export type Asked = { kind: AskKind; asker: string; words?: string }
+/** `head` and `updated` are what the pull request or issue was at when this was judged: a start needs both unchanged. */
+export type Asked = { kind: AskKind; asker: string; words?: string; head?: string; updated?: number }
 
 /** `passed` says why nothing starts, `ask` what does. Neither: it asks for nothing. */
 export type Judged = { told: Told; ask?: Asked; passed?: string }

@@ -1,9 +1,11 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { statusLine } from "../src/action-text.ts"
 import { personsCall, refusalFor } from "../src/guard.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
 
 afterAll(closeWorlds)
+// Each test makes commits and worktrees, which takes several times as long on Windows.
+setDefaultTimeout(60_000)
 
 const SETTLE = 250
 const QUICK = { autoPollMs: 40, autoSettleMs: SETTLE }
@@ -13,7 +15,7 @@ const quiet = () => sleep(SETTLE + 400)
 const fresh = (author = "me") => ({ author, created: new Date(Date.now() + 1000).toISOString() })
 
 async function until<T>(read: () => Promise<T | undefined | false>, what: string): Promise<T> {
-  for (let i = 0; i < 250; i++) {
+  for (let i = 0; i < 750; i++) {
     const found = await read()
     if (found) return found
     await sleep(20)
@@ -60,7 +62,7 @@ describe("automatic reviews", () => {
     expect(await review(w, 2)).toMatchObject({ number: 7, head: changed })
     const again = w.push(8)
     expect(await review(w, 3)).toMatchObject({ number: 8, head: again })
-  }, 20_000)
+  })
 
   test("wait until the pushes stop and skip drafts until they are ready", async () => {
     const w = await world({ autoPollMs: 40, autoSettleMs: 800 })
@@ -80,7 +82,7 @@ describe("automatic reviews", () => {
     expect(await reviews(w)).toHaveLength(1)
     w.forge.pulls[1]!.draft = false
     expect((await review(w, 2)).number).toBe(8)
-  }, 20_000)
+  })
 
   test("take only people with write access, and say who was passed over", async () => {
     const w = await world(QUICK)
@@ -98,7 +100,7 @@ describe("automatic reviews", () => {
     w.request(10, fresh("carol"))
     await noted(w, "PR #10, the host does not tell whether carol may write, so they count as without access")
     expect((await reviews(w)).map((action) => action.number)).toEqual([8, 9])
-  }, 20_000)
+  })
 
   test("post by their own setting, and leave the button's remembered choice", async () => {
     const w = await world(QUICK)
@@ -120,7 +122,7 @@ describe("automatic reviews", () => {
     await handIn(w, posted.sessionID)
     expect(w.forge.reviews(8)).toHaveLength(1)
     expect((await w.rpc("actions")).post).toEqual({ review: false })
-  }, 20_000)
+  })
 
   test("do not review a commit a person had reviewed", async () => {
     const w = await world(QUICK)
@@ -149,7 +151,7 @@ describe("automatic reviews", () => {
     await quiet()
     expect(await reviews(w)).toHaveLength(2)
     expect((await w.rpc("automation")).spent).toBe(true)
-  }, 20_000)
+  })
 
   test("are not made twice after a restart, and one cut off is said and left to a person", async () => {
     const w = await world(QUICK)
@@ -172,7 +174,7 @@ describe("automatic reviews", () => {
     await quiet()
     expect(await reviews(w)).toHaveLength(1)
     expect((await stored(w)).prs[w.url("pulls/8")]).toMatchObject({ reviewed: sha })
-  }, 20_000)
+  })
 
   test("are changed by a person only", () => {
     const command = "curl -X POST http://localhost:4096/api/rpc/the-board/saveAutomation -d '{\"review\":true}'"
@@ -209,6 +211,109 @@ async function reviewed(change: object, found: object[] = [finding("P1", "Crash"
   return { w, owner }
 }
 
+const heard = (w: World, sessionID: string) => w.prompts.filter((item) => item.sessionID === sessionID && item.text.includes("reviewed PR #7"))
+/** Another board's result, as it marks what it posts. */
+const foreign = (sha: string) => ({ id: 90, user: { login: "bot" }, state: "COMMENT", commit_id: sha, body: "## Review of #7\n<!-- the-board:result:0badc0de -->" })
+
+describe("what another has a say in", () => {
+  test("asks again when the host did not answer about access, instead of taking that for no access", async () => {
+    const w = await world(QUICK)
+    await on(w)
+    w.forge.writers.add("eve")
+    w.forge.broken.path = /^collaborators\//
+    w.request(7, fresh("eve"))
+    await until(async () => (await w.rpc("automation")).problem?.includes("PR #7"), "the problem")
+    expect(await reviews(w)).toEqual([])
+    expect((await w.rpc("automation")).passed).toBeUndefined()
+    w.forge.broken.path = undefined
+    await review(w)
+    await until(async () => !(await w.rpc("automation")).problem, "the problem to go")
+  })
+
+  test("counts no try against a start the host did not answer", async () => {
+    const w = await world(QUICK)
+    await on(w)
+    w.forge.broken.path = /^pulls\/7$/
+    w.request(7, fresh())
+    await sleep(1500)
+    expect(await reviews(w)).toEqual([])
+    w.forge.broken.path = undefined
+    await review(w)
+  })
+
+  test("leaves a commit another board has reviewed to that board", async () => {
+    const w = await world(QUICK)
+    await on(w)
+    const sha = w.request(7, fresh())
+    w.forge.reviews(7).push(foreign(sha))
+    await noted(w, "from another board")
+    await quiet()
+    expect(await reviews(w)).toEqual([])
+    const next = w.push(7)
+    expect(await review(w)).toMatchObject({ head: next })
+  })
+
+  test("merges no commit that another board has reviewed, and is not stopped by its own review", async () => {
+    const { w, sha } = await candidate()
+    w.forge.reviews(7).push(foreign(sha))
+    const mine = await w.rpc("startAction", { kind: "review", number: 7, post: true })
+    await handIn(w, mine.sessionID)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    w.forge.reviews(7).splice(0, 1)
+    await merged(w)
+  })
+
+  test("merges nothing that no branch of this repository holds", async () => {
+    const { w, sha } = await candidate()
+    // As after a push to refs/for/, which a reader can do.
+    w.forge.branches.delete("topic-7")
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    w.forge.branches.set("topic-7", sha)
+    await merged(w)
+  })
+
+  test("fixes nothing that no branch of this repository holds", async () => {
+    const w = await world(QUICK)
+    await on(w, { fix: true })
+    const sha = w.request(7, fresh())
+    w.forge.branches.delete("topic-7")
+    const mine = await w.rpc("startAction", { kind: "review", number: 7 })
+    await handIn(w, mine.sessionID, { findings: [finding("P1", "Crash")] })
+    await noted(w, "PR #7 is not on a branch of this repository")
+    expect(await fixes(w)).toEqual([])
+    w.forge.branches.set("topic-7", sha)
+    await nth(w, "fix", 1)
+  })
+
+  test("sends an automatic review to no agent, and starts none once the rounds stopped or asked", async () => {
+    const w = await world(QUICK)
+    const owner = w.session("owner")
+    await on(w, { review: true, fix: true, rounds: 1 })
+    w.request(7, fresh("bot"))
+    await w.call("board_task_update", owner, { id: "work", title: "Work", status: "working" })
+    await w.call("board_pr_status", owner, { url: w.url("pulls/7"), task: "work" })
+    await handIn(w, (await nth(w, "review", 1)).sessionID, { findings: [finding("P1", "Crash")] })
+    await nth(w, "fix", 1)
+    w.push(7)
+    await w.call("board_result", owner, { summary: "Fixed.", checked: "Ran it.", fixed: ["F1"] })
+    await handIn(w, (await nth(w, "review", 2)).sessionID, { findings: [finding("P2", "Leak")] })
+    const question = await asked(w, "PR #7 is not clean after 1 fix round")
+
+    w.push(7, "five")
+    await quiet()
+    expect(await reviews(w)).toHaveLength(2)
+    await w.rpc("answer", { id: question.id, answer: "Leave it to me" })
+    w.push(7, "six")
+    await quiet()
+    expect(await reviews(w)).toHaveLength(2)
+    expect(await fixes(w)).toHaveLength(1)
+    expect(heard(w, owner)).toEqual([])
+  })
+})
+
 describe("review and fix until clean", () => {
   test("is off until a person turns it on", async () => {
     const w = await world(QUICK)
@@ -217,7 +322,7 @@ describe("review and fix until clean", () => {
     await handIn(w, mine.sessionID, { findings: [finding("P1", "Crash")] })
     await quiet()
     expect(await fixes(w)).toEqual([])
-  }, 20_000)
+  })
 
   test("sends the findings to the pull request's agent and has the new commit reviewed until it is clean", async () => {
     const { w, owner } = await reviewed({ fix: true })
@@ -240,7 +345,7 @@ describe("review and fix until clean", () => {
     expect(await states(w)).toEqual(["F1 fixed", "F2 open"])
     await quiet()
     expect(await fixes(w)).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("goes on while a round gets somewhere, and reopens what is not fixed", async () => {
     const { w, owner } = await reviewed({ fix: true }, [finding("P1", "Crash"), finding("P2", "Leak")])
@@ -255,14 +360,14 @@ describe("review and fix until clean", () => {
     await handIn(w, (await nth(w, "review", 3)).sessionID, { reopened: ["F2"] })
     await asked(w, "fix round 2 fixed nothing")
     expect(await fixes(w)).toHaveLength(2)
-  }, 30_000)
+  })
 
   test("is not held up by P3 findings", async () => {
     const { w } = await reviewed({ fix: true }, [finding("P3", "Name")])
     await quiet()
     expect(await fixes(w)).toEqual([])
     expect((await w.rpc("list")).questions).toEqual([])
-  }, 20_000)
+  })
 
   test("asks the human when a round fixes nothing, and does what they answer", async () => {
     const { w, owner } = await reviewed({ fix: true })
@@ -283,7 +388,7 @@ describe("review and fix until clean", () => {
     await quiet()
     expect(await fixes(w)).toHaveLength(2)
     expect((await reviews(w))).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("asks when the rounds are used up, and takes written words as the next round's instruction", async () => {
     const { w, owner } = await reviewed({ fix: true, rounds: 1 })
@@ -297,7 +402,7 @@ describe("review and fix until clean", () => {
     await w.rpc("answer", { id: question.id, answer: "Close the file before returning." })
     const next = await nth(w, "fix", 2)
     expect(next).toMatchObject({ instruction: "Close the file before returning.", loop: { round: 2, of: 2 } })
-  }, 30_000)
+  })
 
   test("gives a rejected finding back to the reviewer once", async () => {
     const { w, owner } = await reviewed({ fix: true }, [finding("P1", "Crash")])
@@ -317,7 +422,7 @@ describe("review and fix until clean", () => {
     await asked(w, "fix round 2 fixed nothing")
     expect(await states(w)).toEqual(["F1 open"])
     expect(await reviews(w)).toHaveLength(2)
-  }, 30_000)
+  })
 
   test("is clean when the reviewer agrees that a finding was wrong", async () => {
     const { w, owner } = await reviewed({ fix: true }, [finding("P1", "Crash")])
@@ -327,7 +432,7 @@ describe("review and fix until clean", () => {
     await noted(w, "PR #7 is clean after 1 fix round.")
     expect(await states(w)).toEqual(["F1 withdrawn"])
     expect((await w.rpc("list")).questions).toEqual([])
-  }, 30_000)
+  })
 
   test("asks when the fixer stops without a result, once, also after a restart", async () => {
     const { w, owner } = await reviewed({ fix: true })
@@ -339,7 +444,7 @@ describe("review and fix until clean", () => {
     await quiet()
     expect(await fixes(w)).toHaveLength(1)
     expect((await w.rpc("list")).questions).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("leaves a branch it cannot push to, and a pull request from before it was turned on", async () => {
     const w = await world(QUICK)
@@ -357,14 +462,14 @@ describe("review and fix until clean", () => {
     const after = await w.rpc("startAction", { kind: "review", number: 6 })
     await handIn(w, after.sessionID, { findings: [finding("P2", "Again")] })
     expect((await nth(w, "fix", 1)).number).toBe(6)
-  }, 30_000)
+  })
 
   test("does not change what the button does", async () => {
     const { w } = await reviewed({})
     const first = await w.rpc("startAction", { kind: "fix", number: 7 })
     expect(first.id).toBeTruthy()
     expect((await actionsOf(w)).at(-1)!.loop).toBeUndefined()
-  }, 20_000)
+  })
 })
 
 const merges = (w: World) => w.forge.posted.filter((item) => /pulls\/\d+\/merge$/.test(item.path))
@@ -393,7 +498,7 @@ describe("merging by itself", () => {
     await judged(w)
     await quiet()
     expect(merges(w)).toEqual([])
-  }, 20_000)
+  })
 
   test("merges a reviewed, green pull request once, at the reviewed commit, and says so", async () => {
     const { w, sha } = await candidate()
@@ -412,7 +517,7 @@ describe("merging by itself", () => {
     await w.restart()
     await quiet()
     expect(merges(w)).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("waits for a review of exactly this commit, without open findings above P3", async () => {
     const { w } = await candidate()
@@ -433,7 +538,7 @@ describe("merging by itself", () => {
     const third = await w.rpc("startAction", { kind: "review", number: 7 })
     await handIn(w, third.sessionID, { fixed: ["F1"] })
     await merged(w)
-  }, 30_000)
+  })
 
   test("counts no review that a rule started, nor one of another base branch", async () => {
     const { w } = await candidate()
@@ -453,7 +558,7 @@ describe("merging by itself", () => {
     expect(merges(w)).toEqual([])
     await change({ base: "main" })
     await merged(w)
-  }, 30_000)
+  })
 
   test("waits for green CI, and merges without CI only when that was ticked too", async () => {
     const { w, sha } = await candidate({ checks: null })
@@ -468,7 +573,7 @@ describe("merging by itself", () => {
     w.forge.checks.delete(sha)
     await w.rpc("saveAutomation", { mergeWithoutCI: true })
     await merged(w)
-  }, 30_000)
+  })
 
   test("forgets the tick for no CI when merging is turned off", async () => {
     const w = await world(QUICK)
@@ -500,7 +605,7 @@ describe("merging by itself", () => {
       expect(merges(w)).toEqual([])
       lift(w)
       await merged(w)
-    }, 30_000)
+    })
 
   test("takes only an author with write access", async () => {
     const { w } = await candidate({ author: "eve" })
@@ -509,7 +614,7 @@ describe("merging by itself", () => {
     expect(merges(w)).toEqual([])
     w.forge.writers.add("eve")
     await merged(w)
-  }, 30_000)
+  })
 
   test("counts an author the host does not tell about as without access", async () => {
     const { w } = await candidate({ author: "eve" })
@@ -518,7 +623,7 @@ describe("merging by itself", () => {
     await judged(w)
     await quiet()
     expect(merges(w)).toEqual([])
-  }, 30_000)
+  })
 
   test("asks the host nothing while everything is off, and nothing once the board is closed", async () => {
     const off = await world(QUICK)
@@ -534,16 +639,17 @@ describe("merging by itself", () => {
       await quiet()
       expect(w.requests.length).toBe(before)
     })
-  }, 20_000)
+  })
 
   test("leaves a pull request from a fork to the human", async () => {
-    const { w } = await candidate({ author: "bot", from: "bot/app" })
+    const { w, sha } = await candidate({ author: "bot", from: "bot/app" })
     await judged(w)
     await quiet()
     expect(merges(w)).toEqual([])
     w.forge.pulls[0]!.head.repo.full_name = "me/app"
+    w.forge.branches.set("topic-7", sha)
     await merged(w)
-  }, 30_000)
+  })
 
   test("is stopped by a hold until it is released", async () => {
     const { w } = await candidate()
@@ -556,7 +662,7 @@ describe("merging by itself", () => {
     expect(merges(w)).toEqual([])
     await w.rpc("holdPr", { url: w.url("pulls/7"), held: false })
     await merged(w)
-  }, 30_000)
+  })
 
   test("leaves pull requests from before it was turned on until they change", async () => {
     const w = await world(QUICK)
@@ -568,7 +674,7 @@ describe("merging by itself", () => {
     green(w, w.push(7))
     await judged(w)
     await merged(w)
-  }, 30_000)
+  })
 
   test("names the reviewed commit, so that a push in between makes the host refuse", async () => {
     const { w, sha } = await candidate()
@@ -581,7 +687,7 @@ describe("merging by itself", () => {
     green(w, next)
     await quiet()
     expect(merges(w)).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("says once that the host refused, and does not ask again at once", async () => {
     const { w } = await candidate()
@@ -592,7 +698,7 @@ describe("merging by itself", () => {
     await w.restart()
     await quiet()
     expect(merges(w)).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("sees a merge whose answer got lost, also after OpenCode stopped in it", async () => {
     const { w } = await candidate()
@@ -610,7 +716,7 @@ describe("merging by itself", () => {
     await noted(w, "Merged PR #8 by itself")
     await quiet()
     expect(merges(w)).toHaveLength(1)
-  }, 30_000)
+  })
 
   test("is reached by no command of an agent", () => {
     for (const method of ["saveAutomation", "holdPr", "mergePr"]) {

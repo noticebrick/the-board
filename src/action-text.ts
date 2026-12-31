@@ -11,6 +11,9 @@ export type ActionState = "working" | "done" | "stopped"
 export type On = "issue" | "pr" | "project"
 
 export const HUMAN = "human"
+/** What the reviews and fixes that the settings for pull requests start are by (see automation.ts). */
+export const REVIEWS = "Automatic reviews"
+export const LOOP = "Review and fix"
 
 export const KINDS: Record<ActionKind, { label: string; doing: string; done: string; role: string; access: readonly string[] }> = {
   implement: { label: "Implement", doing: "implementing", done: "implemented", role: "builtin:worker", access: ["full"] },

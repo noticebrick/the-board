@@ -1,8 +1,9 @@
-import { blocking, HUMAN, type Action, type Finding } from "./action-text.js"
+import { blocking, HUMAN, LOOP, REVIEWS, type Action, type Finding } from "./action-text.js"
 import type { Merged, PullSettings } from "./automation-text.js"
 import { Later, Moved, type Actions, type StartRequest } from "./actions.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { login, parsePr, type Context } from "./forge.js"
+import { ForgeError } from "./forge/http.js"
 import type { Item, Repo } from "./forge/issues.js"
 import { mergeRequest, type Header } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
@@ -21,8 +22,6 @@ const DEFAULTS: PullSettings = { review: false, post: false, fix: false, rounds:
 const FEATURES: Feature[] = ["review", "fix", "merge"]
 export const MAX_ROUNDS = 10
 
-export const REVIEWS = "Automatic reviews"
-export const LOOP = "Review and fix"
 export const MORE = "Try another round"
 export const LEAVE = "Leave it to me"
 
@@ -72,6 +71,8 @@ type Memo = {
   loop?: Loop
   /** The commit at which it was said that its branch cannot be pushed to. */
   unfixable?: string
+  /** The commit that has another board's review: that board looks after it. */
+  elsewhere?: string
   starting?: { head: string; at: number; kind: "review" | "fix" }
   tries?: number
   next?: number
@@ -104,6 +105,10 @@ const DAY = 24 * 60 * 60 * 1000
 const FORGET_MS = 30 * DAY
 const TRIES = 3
 const RETRY_MS = 10 * 60_000
+const MAX_BACKOFF_MS = 30 * 60_000
+
+/** The host did not answer, or not with what was asked for: worth asking again. */
+const hostTrouble = (error: unknown) => error instanceof ForgeError || error instanceof TypeError || (error as Error | undefined)?.name === "TimeoutError"
 
 export class AutomationStore extends JsonStore<Data> {
   private async load(): Promise<Data> {
@@ -175,6 +180,9 @@ export class Automation {
   private timer: ReturnType<typeof setInterval> | undefined
   private running: Promise<void> | undefined
   private due = 0
+  private failures = 0
+  /** By pull request: one the host did not answer about waits longer each time. */
+  private waits = new Map<string, { count: number; next: number; why: string }>()
   private settleMs: number
   private pollMs: number
 
@@ -217,11 +225,28 @@ export class Automation {
     if (!this.lead || this.deps.standby?.() || this.now() < this.due) return Promise.resolve()
     this.due = this.now() + this.pollMs
     return (this.running = this.check()
+      .then(() => void (this.failures = 0))
       .catch(async (error) => {
-        await this.deps.store.change((data) => void (data.problem = oneLine(message(error), 300)))
-        this.deps.changed()
+        this.due = this.now() + this.backoff(++this.failures)
+        await this.trouble(message(error))
       })
       .finally(() => (this.running = undefined)))
+  }
+
+  private backoff(count: number) {
+    return Math.min(MAX_BACKOFF_MS, this.pollMs * 2 ** (count - 1))
+  }
+
+  /** What the settings page says went wrong, or nothing. */
+  private async trouble(why: string | undefined) {
+    const problem = why === undefined ? undefined : oneLine(why, 300)
+    const changed = await this.deps.store.change((data) => {
+      const before = data.problem
+      if (problem === undefined) delete data.problem
+      else data.problem = problem
+      return before !== problem
+    })
+    if (changed) this.deps.changed()
   }
 
   async view() {
@@ -276,6 +301,7 @@ export class Automation {
     const lead = this.started.at(-1) ?? this
     void (lead.running ?? Promise.resolve()).then(() => {
       lead.due = 0
+      lead.waits.clear()
       return lead.tick()
     })
   }
@@ -294,21 +320,29 @@ export class Automation {
     for (const pull of pulls.toSorted((a, b) => a.createdAt - b.createdAt)) {
       // A board that was closed in the middle of a round asks nothing further.
       if (!this.lead) return
-      // Read for each: what was started for the one before is part of it.
-      const views = await this.deps.actions().views()
-      const round = { repo, actions: views.actions, findings: views.findings }
-      await this.fix(round, pull)
-      await this.review(round, pull)
-      await this.merge(round, pull)
+      if ((this.waits.get(pull.url)?.next ?? 0) > this.now()) continue
+      try {
+        // Read for each: what was started for the one before is part of it.
+        const views = await this.deps.actions().views()
+        const round = { repo, actions: views.actions, findings: views.findings }
+        await this.fix(round, pull)
+        await this.review(round, pull)
+        await this.merge(round, pull)
+        this.waits.delete(pull.url)
+      } catch (error) {
+        const count = (this.waits.get(pull.url)?.count ?? 0) + 1
+        this.waits.set(pull.url, { count, next: this.now() + this.backoff(count), why: `PR #${pull.number}: ${message(error)}` })
+      }
     }
+    for (const url of this.waits.keys()) if (!pulls.some((pull) => pull.url === url)) this.waits.delete(url)
+    await this.trouble(this.waits.values().next().value?.why)
   }
 
   private async note(repo: Repo, pulls: Item[]) {
     const now = this.now()
     const changed = await this.deps.store.change((data) => {
-      const before = JSON.stringify([data.repository, data.problem])
+      const before = data.repository
       data.repository = repo.name
-      delete data.problem
       for (const pull of pulls) {
         const key = `${pull.head}${pull.draft ? " draft" : ""}`
         const memo = (data.prs[pull.url] ??= { key, at: now, seen: now, old: {} })
@@ -324,7 +358,7 @@ export class Automation {
       }
       for (const feature of FEATURES) if (data.settings[feature]) data.noted[feature] = data.since[feature]
       for (const [url, memo] of Object.entries(data.prs)) if (now - memo.seen > FORGET_MS) delete data.prs[url]
-      return before !== JSON.stringify([data.repository, data.problem])
+      return before !== data.repository
     })
     if (changed) this.deps.changed()
   }
@@ -371,21 +405,42 @@ export class Automation {
     return writes === false ? `${pull.author} has no write access` : `the host does not tell whether ${pull.author} may write, so they count as without access`
   }
 
+  /** Whether a branch of this repository is at its commit, which only someone with write access can do. */
+  private async holds(repo: Repo, pull: Item) {
+    if (pull.fork || !pull.branch || !pull.head) return false
+    return repo.holds(pull.branch, pull.head).catch((error) => {
+      if (error instanceof ForgeError && error.status === 404) return false
+      throw error
+    })
+  }
+
+  /** Whether another board's review of this very commit is on the pull request. */
+  private async elsewhere(repo: Repo, pull: Item, actions: Action[]) {
+    return (await repo.said("pr", pull.number)).some(
+      ({ commit, body }) => commit === pull.head && [...body.matchAll(/<!-- the-board:result:([\w-]+) -->/g)].some(([, id]) => !actions.some((action) => action.id === id)),
+    )
+  }
+
   /** Whether the findings can be fixed: a board agent's own pull request, or a branch of this repository the account may push to. */
   private async fixable(repo: Repo, pull: Item) {
     const owned = (await this.deps.entries()).some((entry) => entry.sessionID && entry.url.toLowerCase() === pull.url.toLowerCase())
     if (owned && pull.author.toLowerCase() === (await this.me(pull))) return true
-    return !pull.fork && (await repo.pushes()) === true
+    return (await this.holds(repo, pull)) && (await repo.pushes()) === true
   }
 
   /**
    * Starts an agent, within the day's starts and the limit of agents at once. "wait" is to be tried again later, "gave up"
    * is not.
    */
-  private async begin(pull: Item, request: StartRequest & { kind: "review" | "fix" }): Promise<Action | "wait" | "gave up"> {
+  private async begin({ repo, actions }: Round, pull: Item, request: StartRequest & { kind: "review" | "fix" }): Promise<Action | "wait" | "gave up"> {
     const data = await this.deps.store.read()
     if (startsToday(data.starts, this.now()) >= data.settings.perDay || (await this.deps.full())) return "wait"
     if (!this.lead || inFlight().has(pull.url)) return "wait"
+    if (await this.elsewhere(repo, pull, actions)) {
+      await this.deps.store.change((data) => void (data.prs[pull.url]!.elsewhere = pull.head))
+      await this.say(pull.url, `Left alone: PR #${pull.number} has a review of its latest commit from another board.`)
+      return "gave up"
+    }
     inFlight().add(pull.url)
     try {
       await this.deps.store.change((data) => void (data.prs[pull.url]!.starting = { head: pull.head!, at: this.now(), kind: request.kind }))
@@ -399,6 +454,10 @@ export class Automation {
       })
       return action
     } catch (error) {
+      if (hostTrouble(error)) {
+        await this.deps.store.change((data) => void delete data.prs[pull.url]!.starting)
+        throw error
+      }
       const later = error instanceof Later || error instanceof Moved
       const given = await this.deps.store.change((data) => {
         const memo = data.prs[pull.url]!
@@ -428,12 +487,14 @@ export class Automation {
     return this.now() - memo.at >= this.settleMs && (memo.next ?? 0) <= this.now()
   }
 
-  private async review({ repo, actions }: Round, pull: Item) {
+  private async review(round: Round, pull: Item) {
+    const { repo, actions } = round
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
-    if (!data.settings.review || !pull.head || pull.draft) return
-    // While fix rounds go on, they ask for their own reviews.
-    if (memo.old.review?.key === memo.key || memo.reviewed === pull.head || (data.settings.fix && going(memo.loop))) return
+    if (!data.settings.review || !pull.head || pull.draft || memo.elsewhere === pull.head) return
+    // While fix rounds go on, they ask for their own reviews. After they stopped or asked, the person says what is next.
+    const rounds = data.settings.fix && (going(memo.loop) || !!memo.loop?.asked || !!memo.loop?.stopped)
+    if (memo.old.review?.key === memo.key || memo.reviewed === pull.head || rounds) return
     if (!this.settled(memo)) return
     const done = () => this.deps.store.change((data) => void Object.assign(data.prs[pull.url]!, { reviewed: pull.head, tries: undefined, next: undefined }))
     const about = actions.filter((action) => action.url === pull.url)
@@ -445,7 +506,7 @@ export class Automation {
       await done()
       return this.say(pull.url, `Not reviewed by itself: PR #${pull.number}, ${why}.`)
     }
-    await this.begin(pull, { kind: "review", number: pull.number, head: pull.head, by: REVIEWS, post: data.settings.post })
+    await this.begin(round, pull, { kind: "review", number: pull.number, head: pull.head, by: REVIEWS, post: data.settings.post })
   }
 
   /**
@@ -457,7 +518,7 @@ export class Automation {
     const memo = data.prs[pull.url]!
     const sha = pull.head
     // A review of another repository's commit reads it and runs nothing, so merging it is left to the human.
-    if (!data.settings.merge || !sha || pull.draft || pull.fork || memo.old.merge?.key === memo.key || isHeld(data.holds, pull.url)) return
+    if (!data.settings.merge || !sha || pull.draft || pull.fork || memo.old.merge?.key === memo.key || memo.elsewhere === sha || isHeld(data.holds, pull.url)) return
     if (memo.refused?.head === sha && (memo.refused.tries >= TRIES || memo.refused.next > this.now())) return
     if (this.now() - memo.at < this.settleMs || !passed(pull.url, sha, round) || inFlight().has(pull.url)) return
     inFlight().add(pull.url)
@@ -469,8 +530,11 @@ export class Automation {
       })
       await this.done(pull)
     } catch (error) {
-      // Not all of it holds yet, or the host did not answer: the next round looks again.
-      if (!asked) return
+      // Not all of it holds yet: the next round looks again.
+      if (!asked) {
+        if (hostTrouble(error)) throw error
+        return
+      }
       // The host may have taken the merge and only its answer got lost.
       if ((await round.repo.read("pr", pull.number).catch(() => undefined))?.state === "merged") return await this.done(pull)
       const tries = await this.deps.store.change((data) => {
@@ -495,7 +559,10 @@ export class Automation {
     const item = await repo.read("pr", pull.number)
     unless(item.state === "open" && !item.draft && !item.fork && item.head === header.head)
     unless((item.author.toLowerCase() === (await this.me(pull)) ? await repo.pushes() : await repo.canWrite(item)) === true)
-    unless(passed(pull.url, header.head, await this.deps.actions().views(), header.base))
+    unless(await this.holds(repo, item))
+    const views = await this.deps.actions().views()
+    unless(passed(pull.url, header.head, views, header.base))
+    unless(!(await this.elsewhere(repo, item, views.actions)))
     unless(this.lead && !this.deps.holding())
     // What the person set is read last.
     unless(
@@ -523,10 +590,11 @@ export class Automation {
    * Review and fix until clean: blocking findings of a review go to a fix, a review looks at what it did, and the human is
    * asked when the rounds are used up or one of them got nowhere.
    */
-  private async fix({ repo, actions, findings }: Round, pull: Item) {
+  private async fix(all: Round, pull: Item) {
+    const { repo, actions, findings } = all
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
-    if (!data.settings.fix || !pull.head || memo.old.fix?.key === memo.key) return
+    if (!data.settings.fix || !pull.head || memo.old.fix?.key === memo.key || memo.elsewhere === pull.head) return
     const about = actions.filter((action) => action.url === pull.url)
     if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return
     const found = findings[pull.url] ?? []
@@ -540,7 +608,7 @@ export class Automation {
     }
     const look = async () => {
       if (pull.draft || !this.settled(memo)) return
-      await this.begin(pull, { kind: "review", number: pull.number, head: pull.head, by: LOOP, post: data.settings.post, loop: { round: loop!.round, of: data.settings.rounds + (loop!.extra ?? 0) } })
+      await this.begin(all, pull, { kind: "review", number: pull.number, head: pull.head, by: LOOP, post: data.settings.post, loop: { round: loop!.round, of: data.settings.rounds + (loop!.extra ?? 0) } })
     }
     if (loop?.asked || loop?.stopped) return void (reviewed && !standing.length && (await clean()))
 
@@ -568,7 +636,7 @@ export class Automation {
     if (!(await this.fixable(repo, pull))) {
       if (memo.unfixable === pull.head) return
       await this.deps.store.change((data) => void (data.prs[pull.url]!.unfixable = pull.head))
-      return this.say(pull.url, `Not fixed by itself: the branch of PR #${pull.number} cannot be pushed to.`)
+      return this.say(pull.url, `Not fixed by itself: PR #${pull.number} is not on a branch of this repository that the board's account can push to.`)
     }
     const round = (loop?.round ?? 0) + 1
     const of = data.settings.rounds + (loop?.extra ?? 0)
@@ -577,7 +645,7 @@ export class Automation {
       const memo = data.prs[pull.url]!
       memo.loop = { ...(memo.loop ?? { round: 0, session: "" }), targets: standing.map((finding) => finding.id) }
     })
-    await this.begin(pull, { kind: "fix", number: pull.number, head: pull.head, by: LOOP, post: data.settings.post, loop: { round, of }, ...(loop?.note ? { instruction: loop.note } : {}) })
+    await this.begin(all, pull, { kind: "fix", number: pull.number, head: pull.head, by: LOOP, post: data.settings.post, loop: { round, of }, ...(loop?.note ? { instruction: loop.note } : {}) })
   }
 
   private async ask(pull: Item, loop: Loop, standing: Finding[], why: "limit" | "fixed nothing" | "ended without a result" | "was not reviewed") {

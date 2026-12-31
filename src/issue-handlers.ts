@@ -53,7 +53,7 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
       const { on, number } = input as { on: On; number: number }
       const repo = await actions().repository()
       const found = await repo.read(on, number)
-      const writer = await repo.canWrite(found)
+      const writer = await repo.canWrite(found).catch(() => undefined)
       const info = on === "pr" ? await prInfo(forge, found.url).catch(() => undefined) : undefined
       return { ...found, ...(writer === undefined ? {} : { writer }), ...(info ? { failing: info.checks.failing, conflicts: info.mergeable === "CONFLICTING" } : {}) }
     },
