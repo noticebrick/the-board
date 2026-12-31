@@ -2536,6 +2536,7 @@ function workSections(work, now) {
 var SEEN_MS = 12000;
 var FORGET_MS = 10 * 60000;
 var SOON_SEC = 0.3;
+var LATER_SEC = 1.5;
 var FIRST_RETRY_SEC = 1.5;
 var FIRST_RETRIES = 8;
 var RETRY_MS = 15000;
@@ -2603,6 +2604,8 @@ function createPill(ctx, deps) {
         one.items = [];
       } else if (++one.failures <= FIRST_RETRIES)
         task.delay(FIRST_RETRY_SEC, () => void (one.failures && load(one)));
+      else
+        one.items = [];
     }
     delete one.loading;
     pill.Refresh();
@@ -2611,12 +2614,15 @@ function createPill(ctx, deps) {
       load(one);
     }
   };
-  const soon = (one) => {
-    if (one.pending)
+  const soon = (one, seconds = SOON_SEC) => {
+    const due = System.Now() + seconds * 1000;
+    if (one.due !== undefined && one.due <= due)
       return;
-    one.pending = true;
-    task.delay(SOON_SEC, () => {
-      delete one.pending;
+    one.due = due;
+    task.delay(seconds, () => {
+      if (one.due !== due)
+        return;
+      delete one.due;
       load(one);
     });
   };
@@ -2634,9 +2640,14 @@ function createPill(ctx, deps) {
       const session = Sessions.Get(props.sessionId);
       const server = session?.serverId ?? Servers.Current() ?? "local";
       const key = `${server}\x00${props.sessionId}`;
+      const directory = session?.directory ?? props.directory;
       let one = sessions.get(key);
       if (!one)
-        sessions.set(key, one = { server, sessionID: props.sessionId, directory: session?.directory ?? props.directory, items: [], busy: !!session?.busy, seenAt: 0, askedAt: 0, stale: true, failures: 0 });
+        sessions.set(key, one = { server, sessionID: props.sessionId, directory, items: [], busy: !!session?.busy, seenAt: 0, askedAt: 0, stale: true, failures: 0 });
+      if (one.directory !== directory) {
+        one.directory = directory;
+        one.stale = true;
+      }
       one.seenAt = System.Now();
       turned(one, !!session?.busy);
       if (one.stale) {
@@ -2662,12 +2673,12 @@ function createPill(ctx, deps) {
     if (one)
       turned(one, session.busy);
   });
-  const changed = (server) => {
+  const changed = (server, directory) => {
     for (const one of sessions.values()) {
       if (one.server !== server)
         continue;
       if (onScreen(one))
-        soon(one);
+        soon(one, directory && directory !== one.directory ? LATER_SEC : SOON_SEC);
       else
         one.stale = true;
     }
@@ -5538,7 +5549,7 @@ function setup(ctx, ui) {
   };
   updates().Connect((event) => {
     const server = event.server ?? event.serverId;
-    pill?.changed(server);
+    pill?.changed(server, event.directory);
     if (event.directory)
       loadSoon(feedFor(server, event.directory));
     const routed = routedFeed();
