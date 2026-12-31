@@ -240,11 +240,15 @@ export function createActions({ store, services, directory, waits, record, holdi
   const finish = async (action: Action, state: "done" | "stopped", reason?: string) => {
     const stored = await store.update(action.id, { state, finishedAt: now(), reason })
     // The pull request of an audit finding's fix is its report that it is fixed, when it made none itself.
-    if (state === "done" && stored?.finding && stored.pr)
+    if (state === "done" && stored?.finding && stored.pr) {
+      const copy = (await agentRoles.get(stored.sessionID))?.copy?.directory
+      const last = copy ? await headOf(copy).catch(() => undefined) : undefined
+      const how = last && last !== stored.head ? `commit ${last.slice(0, 7)}` : `PR #${numberIn(stored.pr)}`
       await store.change((book) => {
         const finding = book.findings[AUDIT]?.find((item) => item.id === stored.finding)
-        if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, `PR #${numberIn(stored.pr!)}`)
+        if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, how)
       })
+    }
     if (state === "stopped") {
       await move(action, "blocked", reason)
       await record({ at: now(), agent: action.agent, kind: "agent", tone: "warning", text: `Did not finish: ${KINDS[action.kind].label} ${about(action)}. ${reason}`.slice(0, 200), session: action.sessionID })

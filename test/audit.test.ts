@@ -3,6 +3,7 @@ import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { auditLine, auditOf, findingNotes, findingState, sameFinding } from "../src/action-text.ts"
 import { personsCall } from "../src/guard.ts"
+import { commit } from "./repository.ts"
 import { READING_RULES } from "../src/roles.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
 
@@ -113,6 +114,7 @@ describe("a codebase audit", () => {
     expect(prompt).toContain("Anyone can read the table.")
     expect(prompt).toContain(`Closes #${created[0].number}`)
     await expect(w.rpc("startAction", { kind: "fix", finding: "F1" })).rejects.toThrow("already fixing F1")
+    const made = commit(w.sessions.get(sessionID).location.directory, "src/db.ts", "bound")
     await w.call("board_pr_create", sessionID, { title: "Bind the values", body: "Binds them.", task: "fix-audit-f1", note: "Fixes F1.", head: "topic-fix" })
     expect(w.forge.pulls.at(-1)!.body).toContain(`Closes #${created[0].number}`)
     for (let i = 0; i < 100 && (await view(w)).fix("F1")?.state !== "done"; i++) {
@@ -122,7 +124,7 @@ describe("a codebase audit", () => {
     expect((await view(w)).fix("F1")).toMatchObject({ state: "done", finding: "F1" })
     // The pull request is its report: nobody has checked it yet.
     const [claimed] = (await view(w)).claimed
-    expect(claimed).toMatchObject({ id: "F1", report: { session: sessionID, how: `PR #${w.forge.pulls.at(-1)!.number}` } })
+    expect(claimed).toMatchObject({ id: "F1", report: { session: sessionID, how: `commit ${made.slice(0, 7)}` } })
     expect(findingState(claimed!)).toBe("fixed, not checked yet")
     await expect(w.call("board_findings", sessionID, { confirm: ["F1"] })).rejects.toThrow("Only a Reviewer or an audit agent")
     await w.rpc("dismissFinding", { id: "F2", reason: "No." })
