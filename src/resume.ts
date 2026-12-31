@@ -70,6 +70,8 @@ type Entry = Who & {
   failedAt: number
   /** When the usage limit that stopped it ends. */
   limit?: number
+  /** A try of its own failed: its next one is no sooner than this, though others get answers. */
+  after?: number
   why?: string
   /** The board gave up, or the human told it to: a next failure is not taken on. */
   final?: true
@@ -149,6 +151,8 @@ export class ResumeControl {
   private judging = new Set<string>()
   /** What was said to each stop: several plugin instances can hear one. */
   private seen = new Map<string, Promise<boolean>>()
+  /** When the activity feed last said that a session stopped. */
+  private said = new Map<string, number>()
   /** The model each session asked last, and when. */
   private asked = new Map<string, { provider: string; model: string; at: number }>()
   private saved = ""
@@ -248,6 +252,16 @@ export class ResumeControl {
     delete this.state.outages[key]
   }
 
+  /** The one that tried got its answer: those whose own tries failed go on too. */
+  private through(key: string) {
+    this.back(key)
+    for (const entry of Object.values(this.state.entries)) if (entry.key === key) delete entry.after
+  }
+
+  private notBefore(entry: Entry) {
+    return Math.max(entry.limit ?? 0, entry.after ?? 0)
+  }
+
   /** Tells the main agent about a subagent. It gets a turn for it only when `wake` and it is not waiting itself. */
   private async tell(entry: Entry, why: string, wake: boolean) {
     if (!entry.parent) return
@@ -322,6 +336,7 @@ export class ResumeControl {
       }
       const at = verdict.resume === "after" ? verdict.at : undefined
       if (at !== undefined) entry.limit = at
+      if (tried) entry.after = now + this.pause(this.resumed(sessionID))
       let outage = this.state.outages[key]
       if (!outage) outage = this.state.outages[key] = { began: now, since: at ?? now, next: at ?? now + this.pause(0), tries: 0 }
       else {
@@ -334,7 +349,11 @@ export class ResumeControl {
           outage.next = Math.max(outage.next, at)
         }
       }
-      if (!resumable(old)) await host.record(sessionID, entry.agent, logged(entry, `Stopped on a ${at ? "usage limit" : "provider error"}, trying again ${until(at ?? outage.next, now)}: ${oneLine(error.message, 100)}`), "warning")
+      // Said once per outage: a session that something else wakes meanwhile fails for the same reason.
+      if (!resumable(old) && !((this.said.get(sessionID) ?? 0) >= outage.began)) {
+        this.said.set(sessionID, now)
+        await host.record(sessionID, entry.agent, logged(entry, `Stopped on a ${at ? "usage limit" : "provider error"}, trying again ${until(at ?? outage.next, now)}: ${oneLine(error.message, 100)}`), "warning")
+      }
       if (outage.tries >= PAUSES.length || (tried && now - outage.since >= GIVE_UP_MS)) await this.giveUp(key)
       else if (this.resumed(sessionID) >= MOST_RESUMES) await this.stopFor(host, entry, `It failed again after ${MOST_RESUMES} tries.`, { final: true })
       return true
@@ -364,16 +383,17 @@ export class ResumeControl {
     })
   }
 
-  /** A step of a turn got its answer, or the whole turn ended well. */
-  answered(sessionID: string) {
+  /** A step of a turn got its answer, or the whole turn ended well, at `at`. */
+  answered(sessionID: string, at = this.now()) {
     const used = this.asked.get(sessionID)
-    const keys = used ? [used.provider, `${used.provider}/${used.model}`].filter((key) => this.state.outages[key] && used.at > this.state.outages[key].began) : []
+    // The next step's request can be out before the board hears of this answer, which says nothing about that one.
+    const keys = used && used.at <= at ? [used.provider, `${used.provider}/${used.model}`].filter((key) => this.state.outages[key] && used.at > this.state.outages[key].began) : []
     if (!this.known(sessionID) && !keys.length) return Promise.resolve()
     return this.change(async () => {
       const entry = this.state.entries[sessionID]
       if (entry) {
         this.drop(sessionID)
-        if (entry.state === "trying") this.back(entry.key)
+        if (entry.state === "trying") this.through(entry.key)
       }
       for (const key of keys) this.back(key)
     })
@@ -414,16 +434,16 @@ export class ResumeControl {
     const all = Object.values(this.state.entries).filter((entry) => entry.key === key && resumable(entry) && this.host(entry.projectID))
     if (!all.length) return
     const { tries, since } = this.outage(key)
-    const hours = Math.max(1, Math.round((this.now() - since) / 3_600_000))
+    const minutes = Math.round((this.now() - since) / 60_000)
     this.back(key)
-    const why = `Gave up after ${tries} ${tries === 1 ? "try" : "tries"} in ${hours} h.`
+    const why = `Gave up after ${tries} ${tries === 1 ? "try" : "tries"} in ${minutes < 90 ? `${Math.max(1, minutes)} min` : `${Math.round(minutes / 60)} h`}.`
     for (const entry of all) await this.stopFor(this.host(entry.projectID)!, entry, why, { final: true })
     // One question per project, so that the board's notification reaches the human.
     for (const projectID of new Set(all.map((entry) => entry.projectID))) {
       const mine = all.filter((entry) => entry.projectID === projectID)
       const names = mine.map(named)
       const title = names.length === 1 ? `Still stopped: ${cut(names[0]!, 50)}` : `Still stopped: ${names.length} agents after an error`
-      const context = `${names.length > 1 ? `${names.join(", ")}: ` : ""}${oneLine(mine[0]!.error.message, 200)} ${why}`
+      const context = `${names.length > 1 ? `${names.join(", ")}: ` : ""}${oneLine(mine[0]!.error.message, 200).replace(/\.?$/, ".")} ${why}`
       const id = await this.host(projectID)!.ask(mine[0]!.root, title, context, [{ label: TRY_AGAIN, recommended: true }, { label: LEAVE }])
       this.state.questions[id] = projectID
       for (const entry of mine) entry.question = id
@@ -452,6 +472,7 @@ export class ResumeControl {
     Object.assign(entry, { state: "waiting", failedAt: now })
     delete entry.why
     delete entry.final
+    delete entry.after
     delete entry.question
     delete this.state.resumes[entry.sessionID]
     this.state.outages[entry.key] = { began: now, since: now, next: now, tries: 0 }
@@ -525,7 +546,7 @@ export class ResumeControl {
     const now = this.now()
     if ((session.time?.busy ?? 0) >= entry.sentAt! && session.outcome === "succeeded") {
       this.drop(entry.sessionID)
-      return this.back(entry.key)
+      return this.through(entry.key)
     }
     Object.assign(entry, { state: "waiting", failedAt: now })
     const outage = this.outage(entry.key)
@@ -563,7 +584,7 @@ export class ResumeControl {
         if (outage && (now < outage.next || Object.values(this.state.entries).some((entry) => entry.key === key && entry.state === "trying"))) continue
         for (const entry of this.order(waiting(key))) {
           const host = this.host(entry.projectID)
-          if (!host || !host.enabled() || host.holding() || (entry.limit ?? 0) > now || !(await this.check(host, entry))) continue
+          if (!host || !host.enabled() || host.holding() || this.notBefore(entry) > now || !(await this.check(host, entry))) continue
           await this.send(host, entry)
           break
         }
@@ -594,7 +615,8 @@ export class ResumeControl {
       const outage = this.state.outages[entry.key]
       const same = entries.filter((other) => other.key === entry.key)
       const next = this.order(same.filter((other) => other.state === "waiting"))[0] === entry && !same.some((other) => other.state === "trying")
-      const at = entry.state !== "waiting" ? undefined : (entry.limit ?? 0) > now ? Math.max(entry.limit!, outage?.next ?? 0) : !outage ? now : next ? outage.next : undefined
+      const own = this.notBefore(entry)
+      const at = entry.state !== "waiting" ? undefined : own > now ? Math.max(own, outage?.next ?? 0) : !outage ? now : next ? outage.next : undefined
       ;(rows[entry.root] ??= []).push({
         sessionID: entry.sessionID,
         ...(entry.subagent ? { subagent: entry.subagent } : {}),

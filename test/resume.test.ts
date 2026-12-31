@@ -155,6 +155,17 @@ describe("an agent that a provider error stopped", () => {
     expect(r.records.length).toBe(1)
   })
 
+  test("is said to have stopped once when something else wakes it into the same outage", async () => {
+    const r = await board("alma")
+    await r.fail("alma")
+    r.clock.now += 3000
+    await r.control.started("alma")
+    await r.fail("alma")
+    expect(r.records.length).toBe(1)
+    await r.pass(2 * MINUTE)
+    expect(r.woken()).toEqual(["alma"])
+  })
+
   test("waits longer after each try, and the human is asked after the last", async () => {
     const r = await board("alma")
     await r.fail("alma")
@@ -347,6 +358,29 @@ describe("several agents of one provider", () => {
     expect(r.woken()).toEqual(["alma", "bo"])
   })
 
+  test("one whose own try failed waits longer each time, though others get answers", async () => {
+    const r = await board("alma", "bo")
+    await r.fail("alma")
+    const answers = async () => {
+      r.clock.now += 10
+      r.control.request("bo", "anthropic", "sonnet")
+      await r.control.answered("bo")
+    }
+    // Never tried: it goes as soon as the provider answers someone.
+    await answers()
+    await r.pass(1000)
+    expect(r.woken().length).toBe(1)
+    for (const [index, pause] of [PAUSES[1]!, PAUSES[2]!].entries()) {
+      await r.control.started("alma")
+      await r.fail("alma")
+      await answers()
+      await r.pass(pause - 5000)
+      expect(r.woken().length).toBe(index + 1)
+      await r.pass(10_000)
+      expect(r.woken().length).toBe(index + 2)
+    }
+  })
+
   test("an answer to any of them frees the rest", async () => {
     const r = await board("alma", "bo")
     r.control.request("bo", "anthropic", "sonnet")
@@ -356,6 +390,18 @@ describe("several agents of one provider", () => {
     await r.control.answered("bo")
     await r.pass(1000)
     expect(r.woken()).toEqual(["alma"])
+  })
+
+  test("an answer heard after the session asked again does not vouch for the newer request", async () => {
+    const r = await board("alma", "bo")
+    r.control.request("bo", "anthropic", "sonnet")
+    await r.fail("alma")
+    const ended = r.clock.now
+    r.clock.now += 5
+    r.control.request("bo", "anthropic", "sonnet")
+    await r.control.answered("bo", ended)
+    await r.pass(1000)
+    expect(r.woken()).toEqual([])
   })
 })
 

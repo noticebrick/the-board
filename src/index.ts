@@ -926,14 +926,15 @@ export default Plugin.define({
         const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.step.ended"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
           const { sessionID, reason, error } = (event as { data: { sessionID: string; reason?: string; error?: ModelError } }).data
+          const { created } = event as { created?: number }
           if (event.type === "session.execution.started") {
             restart.turnStarted(sessionID)
             void resume.started(sessionID).catch(() => undefined)
           }
-          if (event.type === "session.step.ended") void resume.answered(sessionID).catch(() => undefined)
+          if (event.type === "session.step.ended") void resume.answered(sessionID, created).catch(() => undefined)
           const stop = readStop(event)
           if (!stop) continue
-          if (stop.how === "finished") void resume.answered(sessionID).catch(() => undefined)
+          if (stop.how === "finished") void resume.answered(sessionID, created).catch(() => undefined)
           if (stop.how === "interrupted") void resume.interrupted(sessionID, reason === "user").catch(() => undefined)
           const taken = stop.how === "failed" && error ? resume.failed(projectID, stop, error).catch(() => false) : Promise.resolve(false)
           void taken.then((taken) => {
