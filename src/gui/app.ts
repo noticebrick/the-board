@@ -933,7 +933,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       if (up && ready.get(info.key) === false) {
         for (const feed of feeds.values()) if (feed.server === info.key) loadSoon(feed)
         pill?.reconnected(info.key)
-      }
+      } else if (!up && ready.get(info.key)) pill?.lost(info.key)
       ready.set(info.key, up)
     }
   }
@@ -941,7 +941,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   Server.Connected.Connect((up) => {
     const current = Servers.Current()
     if (up) for (const feed of feeds.values()) if (feed.server === current) loadSoon(feed)
-    if (up && current) pill?.reconnected(current)
+    if (current) pill?.[up ? "reconnected" : "lost"](current)
   })
   Sessions.RoutedChanged.Connect(follow)
   App.RouteChanged.Connect(follow)

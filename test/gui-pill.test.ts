@@ -223,6 +223,25 @@ describe("the pill above a session's composer", () => {
     expect(host.pill().label).toStartWith("Waiting for Test")
   })
 
+  test("goes when the app loses the server, though nothing was asked of it, and comes back with it", async () => {
+    const host = await chat([command("Test")])
+    await drawn(host)
+    for (const lose of [
+      (up: boolean) => host.connected(up),
+      (up: boolean) => {
+        host.servers[0].state = up ? "ready" : "failed"
+        host.serversChanged()
+      },
+    ]) {
+      lose(false)
+      await host.pass(100)
+      expect(host.pill()).toBeNull()
+      lose(true)
+      await host.pass(400)
+      expect(host.pill().label).toStartWith("Waiting for Test")
+    }
+  })
+
   test("is left out where the board is older, without asking again and again", async () => {
     const host = await chat([], (h) => h.server.unknown.add("waits"))
     expect(await drawn(host)).toBeNull()

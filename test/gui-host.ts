@@ -228,6 +228,8 @@ export function fakeHost(server = fakeServer(), remote = false) {
     focus: (on: boolean) => focus.Fire(on),
     route: (session: any) => ((routed = session), routedChanged.Fire(session)),
     serversChanged: () => changedServers.Fire(),
+    /** The event connection of the plugin's server goes up or down. */
+    connected: (up: boolean) => connected.Fire(up),
     /** A turn of a session begins or ends. */
     busy: (id: string, busy: boolean) => {
       const session = sessions.find((item) => item.id === id)

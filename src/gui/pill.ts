@@ -193,6 +193,11 @@ export function createPill(
   return {
     /** The server's board says something changed. */
     changed,
+    /** The app has lost the server: what it waits for is not known, and the times must not count on. */
+    lost(server: string) {
+      for (const one of sessions.values()) if (one.server === server) one.items = []
+      pill.Refresh()
+    },
     /** The server is back: its board may be another version, and events were missed. */
     reconnected(server: string) {
       without.delete(server)
