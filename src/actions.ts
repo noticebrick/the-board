@@ -5,7 +5,7 @@ import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git } from "./copies.js"
 import type { Stop } from "./dispatches.js"
-import { conversations, prInfo } from "./forge.js"
+import { prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
 import { readFiles } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
@@ -302,9 +302,13 @@ export function createActions({ store, services, directory, waits, record, holdi
         if (session && !session.time?.archived && !session.parentID && (!copy || (await has(copy.directory, "HEAD"))))
           owner = { sessionID: entry.sessionID, agent: await names.assign(entry.sessionID, async () => true) }
       }
+      // Only a commit on a branch of this repository was put there by someone who may write to it. When the host does not say so,
+      // the commit is a stranger's.
+      const foreign = on === "pr" && (!!target.fork || !target.branch || !target.head || !(await repo.holds(target.branch, target.head).catch(() => false)))
+      if (!owner && foreign && kind === "fix") throw new Error(`#${number} is not on a branch of this repository, so its author has to fix it. Review it, and post the review.`)
       const info = kind === "fix" ? await prInfo(forge, target.url) : undefined
-      // A round nobody watches is given the findings, not what anyone may have written on the pull request.
-      const threads = kind === "fix" && !request.loop ? await conversations(forge, target.url, false) : undefined
+      if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !(book.findings[target.url] ?? []).some((finding) => finding.state === "open"))
+        throw new Error(`The board knows nothing to fix on #${number}: no open finding, failed check or conflict. Say in the instruction what to change.`)
       const writer = await repo.canWrite(target)
 
       let agent = owner
@@ -312,7 +316,9 @@ export function createActions({ store, services, directory, waits, record, holdi
         const role = roleFor(kind, request.role)
         const from = directory()
         if (on === "pr") await fetchCommit(from, repo.remote, repo.headRef(number), target.head!)
-        const started = await startAgent(role, from, by, on === "pr" ? target.head : undefined)
+        // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
+        // stranger's commit is never checked out: the agent gets a copy of the project and reads the commit through git.
+        const started = await startAgent(role, from, by, on === "pr" && !foreign ? target.head : undefined)
         agent = { sessionID: started.sessionID, agent: started.name }
       }
 
@@ -339,17 +345,17 @@ export function createActions({ store, services, directory, waits, record, holdi
       }
       const brief: Brief = {
         action,
-        target: request.loop && kind === "fix" ? { ...target, comments: [] } : target,
+        // Anyone can comment, and a fixer changes and pushes code: it is not given what others wrote on the pull request.
+        target: kind === "fix" ? { ...target, comments: [] } : target,
         owned: !!request.loop && !!owner,
         writer,
         findings: book.findings[target.url],
         failing: info?.checks.failing,
         conflicts: info?.mergeable === "CONFLICTING",
-        threads,
         base: target.base,
         branch: target.branch,
         remote: repo.remote,
-        fork: target.fork,
+        fork: foreign,
       }
       const parent = entry?.task && entry.task !== taskID && (await tasks.get(entry.task)) ? { parent: entry.task } : {}
       return begin(action, { title: `${meta.label} ${on === "pr" ? "PR" : "issue"} #${number}`, note: oneLine(target.title, 160), ...parent }, promptFor(brief), (book) => {

@@ -166,7 +166,7 @@ Each row has the button that fits it now, and the rest are in its menu:
 | Issue        | Investigate | An agent looks for the cause in a throwaway copy and reports it.                                       |
 | Issue        | Start goal  | The issue starts a [goal](#goals) (desktop panel). The finished goal has **Open PR**.                  |
 | Pull request | Review      | An agent checks the commit it is at and reports findings (P0 to P3), with file and line.               |
-| Pull request | Fix         | The agent that has the pull request, or a new one, fixes findings, failing checks and review comments. |
+| Pull request | Fix         | The agent that has the pull request, or a new one, fixes findings, failing checks and conflicts.       |
 | Both         | Comment     | Your text is posted as you typed it.                                                                   |
 | Both         | Close       | Closes it on the host, after a confirmation.                                                           |
 
