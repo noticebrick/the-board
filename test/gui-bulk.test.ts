@@ -144,8 +144,12 @@ describe("more on one row", () => {
     host.reply.menu = "move"
     host.reply.select = "t2"
     await press("task:t1")
-    host.reply.menu = "status:ready"
+    const Menu = host.ctx.GetService("Menu")
+    const { OpenAsync } = Menu
+    const picks = ["status", "status:ready"]
+    Menu.OpenAsync = async () => picks.shift() ?? null
     await press("task:t1")
+    Menu.OpenAsync = OpenAsync
     host.reply.menu = "note"
     await press("task:t1")
     byKey(host.added.dialogs.get("compose").render(fakeView, {}), "compose-text")!.props.editor.SetText("")

@@ -1068,7 +1068,7 @@ function itemRow(kit, acts, target, key, lines, act, offered = true, color = tar
     latest ? statusRow(ui, latest, work.findings, 11) : null,
     holding(acts, target.url).note ? kit.small(holding(acts, target.url).note, { color: "text-muted" }) : null,
     narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null
-  ], pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open)]);
+  ], pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open, !narrow)]);
 }
 var badges = (ui, labels) => labels.length ? ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, role: "group", label: "Labels" }, labels.map((text) => ui.badge({ key: `label:${text}`, text, variant: "subtle" }))) : null;
 var hostLines = (kit, item) => [
@@ -1979,7 +1979,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       mark: ui.box({ w: 16, h: 16, center: true }, [ui.checkbox({ text: "", checked, presentation: true, surface: "layer-1" })])
     };
   };
-  const dotsButton = (key, label, open) => ui.box({ my: -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })]);
+  const dotsButton = (key, label, open, beside = false) => ui.box({ my: beside ? 0 : -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })]);
   const context = (key, open) => ({
     onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y }))
   });
@@ -2194,7 +2194,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     ]);
   };
   const closedRow = (row) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, icon(row.folded ? "chevron-right" : "chevron-down"), [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })]);
-  const newTask = () => ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) });
+  const newTask = (small = false) => small ? ui.iconButton({ key: "new-task", icon: "plus-small", size: "small", variant: "neutral", label: "New task", help: "New task", onPress: on(act.newTask) }) : ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) });
   const progress = () => {
     const parts = roadmapParts(snapshot.tasks);
     const total = parts.reduce((sum, part) => sum + part.count, 0);
@@ -2208,7 +2208,7 @@ function drawPanel(ui, view, props, feed, state, act) {
         muted(`${Math.round(done / total * 100)}%`, { tabular: true }),
         ui.spacer({ grow: 1 }),
         usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined),
-        newTask()
+        newTask(narrow)
       ]),
       ui.row({ w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 6, minW: 4, grow: part.count, fill: fill(part.tone) }))),
       ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
