@@ -139,7 +139,7 @@ async function blocker(root: string, folder: Folder, { hidden, only }: { hidden:
 
 /** The instruction file that reading `path` would bring in and that may not be opened. */
 function instructions(path: string, directory: string, folder: Folder) {
-  for (let at = statSync(path).isDirectory() ? path : dirname(path); at !== folder.path && at !== directory && (inside(folder.path, at) || inside(directory, at)); at = dirname(at))
+  for (let at = statSync(path).isDirectory() ? path : dirname(path); fold(at) !== fold(folder.path) && fold(at) !== fold(directory) && (inside(folder.path, at) || inside(directory, at)); at = dirname(at))
     for (const name of INSTRUCTIONS) {
       const found = real(join(at, name))
       const why = found && barred(found, folder)
@@ -151,14 +151,16 @@ function instructions(path: string, directory: string, folder: Folder) {
  * Why a call of a reading session is refused, or undefined when it may run. `directory` is where the session is, which
  * its relative paths are taken from, and `held` the folder it was started for.
  */
-export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = user.home(), held = directory): Promise<string | undefined> {
+export async function readingRefusal(tool: string, input: unknown, at: string | undefined, home = user.home(), held = at): Promise<string | undefined> {
   if (!TOOLS.includes(tool)) return `This session only reads: it has ${TOOLS.join(", ")}.`
   const { path, pattern, include, hidden, wish } = (input ?? {}) as Record<string, unknown>
   if (tool === "board_ask") return wish === undefined ? undefined : "A session that only reads proposes no standing wish: ask without `wish`."
   if (!FILE_TOOLS.includes(tool)) return
   const root = held && real(held)
+  // Windows can give a folder by a short name (RUNNER~1), and what is found in it by the long one.
+  const directory = at && (real(at) ?? at)
   // Where the folder is not the session's own, a relative path starts elsewhere, so the refusal names it.
-  const refused = (why: string) => `This session only reads inside its own folder, and no credentials: ${why}.${root && directory && root !== real(directory) ? ` Your folder is ${root}: give a full path inside it.` : ""}`
+  const refused = (why: string) => `This session only reads inside its own folder, and no credentials: ${why}.${root && directory && root !== directory ? ` Your folder is ${root}: give a full path inside it.` : ""}`
   if (!directory || !root) return refused("its folder cannot be resolved")
   const folder = { path: root, home: inside(root, real(home) ?? home) }
   if (path !== undefined && typeof path !== "string") return refused("`path` is not a path")
@@ -166,13 +168,14 @@ export async function readingRefusal(tool: string, input: unknown, directory: st
   const glob = tool === "glob" ? pattern : include
   if (tool === "glob" && typeof glob !== "string") return refused("`pattern` is missing")
   if (glob !== undefined && (typeof glob !== "string" || climbs(glob))) return refused("a pattern names files below the folder searched, without .. or a leading /")
-  const found = targets(path || ".", directory)
+  const asked = path && isAbsolute(path) && inside(at!, resolve(path)) && !path.split(/[\\/]/).includes("..") ? join(directory, relative(at!, path)) : path || "."
+  const found = targets(asked, directory)
   if (typeof found === "string") return refused(`${JSON.stringify(path)} ${found}`)
   for (const target of found) {
     const why = barred(target, folder)
     if (why) return refused(`${JSON.stringify(path ?? ".")} ${why}`)
     if (tool === "read") {
-      const brought = instructions(target, directory, folder) ?? instructions(resolve(directory, path as string), directory, folder)
+      const brought = instructions(target, directory, folder) ?? instructions(resolve(directory, asked), directory, folder)
       if (brought) return refused(brought)
     } else if (statSync(target).isDirectory()) {
       // A glob leaves hidden names out unless it is told otherwise or names one.
