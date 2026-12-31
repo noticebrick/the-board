@@ -28,8 +28,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   read, go only to their own host, and never reach an agent or the model.
 - **Review and merge.** Select a PR to see its state, checks, review decision, conflicts, changed files and each file's
   diff, and merge it there: merge commit, squash or rebase, whichever the repository allows, after a confirmation.
-  Merging is the human's: agents have no tool for it, and their commands that call it are rejected. The merge names the
-  commit you were looking at, so a PR that changed since is refused.
+  Agents have no tool to merge, and their commands that call it are rejected. The merge names the commit you were looking
+  at, so a PR that changed since is refused. The board can also [merge by itself](#pull-requests-by-themselves).
 - **Changes and comments.** On the Agents tab of the desktop panel, **View changes** in an agent's menu shows what it changed,
   before there is a pull request. For an agent with a copy of its own that is everything since the commit it started from,
   committed or not. For an agent in a shared folder it is what its editing tools and its subagents' recorded in their
@@ -198,9 +198,21 @@ an agent as quoted data, marked as no instruction to it.
   fixes nothing, the board asks you in **Questions**: another round, with words of your own if you like, or leave it to
   you. The pull request's row shows the round. A round is given the findings and failing checks, and none of the comments
   on the pull request.
+- **Merge when all is green.** The board merges a pull request, with the first method the repository allows, when all of
+  this holds as it merges:
+  - a review by the board of exactly this commit is finished (yours, an automatic one or one of **Review and fix**), into
+    the same base branch, and no finding above P3 is open
+  - CI reports checks and all of them are green
+  - there are no conflicts, it is not a draft and nobody's review asks for changes
+  - its author may write to the repository, and the branch's protection allows the merge
+
+  The merge names the reviewed commit, so a push in between makes it fail. **Also without CI** lets a commit with no check
+  through; it is off each time you turn merging on. A review you asked for on the host and have not got yet does not hold
+  a pull request back: use **Hold: do not merge by itself** in its menu for that. Agents cannot turn this on, hold or
+  release. Each merge is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
 
-What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
+Pull requests that were open when you turned a setting on are left until they change. What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
 
 ### Standing wishes
 

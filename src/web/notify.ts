@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js"
+import type { Merged } from "../automation-text.js"
 import type { Question } from "../questions.js"
 import type { BoardNotifications, NotificationState, OpenedQuestion } from "../view/host.js"
 
@@ -70,14 +71,14 @@ export function claim(storage: NotifyEnv["storage"], key: string): boolean {
 
 export interface NotifierOptions {
   env: NotifyEnv
-  /** Reads the questions of the project on screen, also while the page is hidden. */
-  read(): Promise<{ directory: string; questions: Question[] }>
+  /** Reads the questions and the board's own merges of the project on screen, also while the page is hidden. */
+  read(): Promise<{ directory: string; questions: Question[]; merged?: Merged[] }>
   onUpdated(listener: () => void): () => void
   /** A question the page was opened for, from a notification whose tab was closed. */
   initial?: OpenedQuestion
 }
 
-/** Tells about new questions of the project on screen while the user has notifications on. */
+/** Tells about new questions and the board's own merges of the project on screen while the user has notifications on. */
 export function createNotifier(options: NotifierOptions): BoardNotifications & { dispose(): void } {
   const { env } = options
   const chosen = () => env.storage.getItem(CHOICE_KEY) === "on"
@@ -110,6 +111,19 @@ export function createNotifier(options: NotifierOptions): BoardNotifications & {
     }
   }
 
+  const toldMerge = async (directory: string, item: Merged) => {
+    const key = `merged:${item.id}`
+    if (state() !== "on" || !(await env.exclusive(() => claim(env.storage, key)))) return
+    try {
+      await env.show({ title: `The board merged PR #${item.number}`, body: item.title, tag: `the-board:${key}`, question: { id: "", directory } }, () => {})
+    } catch {
+      failed = true
+      update()
+    }
+  }
+
+  /** Merges before this were not asked to be told about. */
+  let since = Date.now()
   let reading = false
   let again = false
   let lastRead = 0
@@ -120,10 +134,11 @@ export function createNotifier(options: NotifierOptions): BoardNotifications & {
     reading = true
     lastRead = Date.now()
     try {
-      const { directory, questions } = await options.read()
+      const { directory, questions, merged } = await options.read()
       if (stop) {
         open = new Set(questions.filter((question) => question.status === "pending").map(keyOf))
         for (const question of log.take(directory, questions)) void tell(directory, question)
+        for (const item of merged ?? []) if (item.at >= since) void toldMerge(directory, item)
       }
     } catch {
       // The next event or the timer reads again.
@@ -144,6 +159,7 @@ export function createNotifier(options: NotifierOptions): BoardNotifications & {
   const start = () => {
     // What was asked while notifications were off is not new.
     log.clear()
+    since = Date.now()
     const unsubscribe = options.onUpdated(soon)
     const poll = setInterval(soon, POLL_MS)
     stop = () => {

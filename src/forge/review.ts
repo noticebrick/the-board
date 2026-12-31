@@ -2,13 +2,14 @@ import { apiOf, kindOf, parsePr, type Context } from "../forge.js"
 import * as gitea from "../gitea.js"
 import { readPrInfo, type PrRef } from "../github.js"
 import { jobsQuery, readChecks, readDecision, readJobs } from "../gitlab.js"
-import { checksQuery, checkState, readRest, type CheckState } from "../pr-watcher.js"
+import { checksQuery, checkState, decide, readRest, type CheckState } from "../pr-watcher.js"
 import { ForgeError, type ForgeApi } from "./http.js"
 import { NAMES } from "./instance.js"
 
 /**
- * What the board's review window reads of a pull or merge request, and the merge a person starts from it. Read on demand and
- * never kept in the board snapshot. Merging has no agent tool: the only way in is the board's `mergePr` call.
+ * What the board's review window reads of a pull or merge request, and the merge. Read on demand and never kept in the board
+ * snapshot. Merging has no agent tool: a person's `mergePr` call starts it, or the board itself where a person turned that on
+ * (see automation.ts).
  */
 
 export type MergeMethod = "merge" | "squash" | "rebase"
@@ -104,7 +105,8 @@ export function readGithubHeader(repo: Raw, ref: PrRef): Header {
     head: pull.headRefOid,
     branch: info.head,
     base: info.base,
-    review: info.review,
+    // GitHub's decision leaves out who may not decide: their request for changes counts here too.
+    review: decide(null, (pull.reviews?.nodes ?? []).map((r: Raw) => ({ author: r.author?.login ?? "", state: r.state }))) === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : info.review,
     conflicts: info.mergeable === "CONFLICTING" ? "conflicting" : info.mergeable === "MERGEABLE" ? "none" : "unknown",
     checks: contexts.map((c) => ({ name: String(c.name ?? c.context ?? "unnamed check"), state: checkState(c) })),
     blocked: githubBlocked(pull, info.review, info.checks.fail > 0) ?? (methods.length ? null : "The repository allows no merge method."),
@@ -302,7 +304,11 @@ export async function readDiff(context: Context, url: string, path: string, head
   return { patch: file.patch, cut: file.cut, note: file.note }
 }
 
-export async function mergeRequest(context: Context, url: string, input: { sha: string; method: MergeMethod }): Promise<void> {
+/**
+ * `ready` is asked with what the host has just said, right before the merge call, and throws to leave the pull request alone.
+ * Without a `method` the first the repository allows is taken, as the review window offers it.
+ */
+export async function mergeRequest(context: Context, url: string, input: { sha: string; method?: MergeMethod }, ready?: (header: Header) => Promise<void>): Promise<void> {
   const ref = parsePr(url)
   const api = apiOf(context, ref)
   const name = NAMES[kindOf(context, ref)]
@@ -310,11 +316,13 @@ export async function mergeRequest(context: Context, url: string, input: { sha: 
   if (now.state !== "OPEN") throw new Error(`It is already ${now.state.toLowerCase()}.`)
   if (!input.sha || now.head !== input.sha) throw new Error(CHANGED)
   if (now.blocked) throw new Error(now.blocked)
-  if (!now.methods.some((m) => m.id === input.method)) throw new Error("The repository does not allow this merge method.")
+  const method = input.method ?? now.methods[0]!.id
+  if (!now.methods.some((m) => m.id === method)) throw new Error("The repository does not allow this merge method.")
+  await ready?.(now)
   try {
-    if (ref.kind === "gitlab") await api.rest("PUT", `${mrPath(ref)}/merge`, { sha: input.sha, squash: input.method === "squash" })
-    else if (ref.kind === "gitea") await gitea.merge(ref, input, api, name)
-    else await api.rest("PUT", `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/merge`, { sha: input.sha, merge_method: input.method })
+    if (ref.kind === "gitlab") await api.rest("PUT", `${mrPath(ref)}/merge`, { sha: input.sha, squash: method === "squash" })
+    else if (ref.kind === "gitea") await gitea.merge(ref, { sha: input.sha, method }, api, name)
+    else await api.rest("PUT", `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/merge`, { sha: input.sha, merge_method: method })
   } catch (error) {
     // Gitea and Forgejo also answer 409 when the merge itself fails, and then say why.
     if (error instanceof ForgeError && error.status === 409 && (ref.kind !== "gitea" || /head out of date/i.test(error.message))) throw new Error(CHANGED)

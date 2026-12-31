@@ -29,7 +29,7 @@ const stored = async (w: World) => (await w.storage.get(`automation/${w.projectI
 /** Turned on, and the pull requests that were there noted. */
 async function on(w: World, change: object = { review: true }) {
   await w.rpc("saveAutomation", change)
-  await until(async () => (await stored(w))?.noted["fix" in change ? "fix" : "review"], "the first look")
+  await until(async () => (await stored(w))?.noted["merge" in change ? "merge" : "fix" in change ? "fix" : "review"], "the first look")
 }
 const handIn = (w: World, sessionID: string, more: object = {}) => w.call("board_result", sessionID, { summary: "Fine.", checked: "Read it.", findings: [], ...more })
 
@@ -39,7 +39,7 @@ describe("automatic reviews", () => {
     w.request(7, fresh())
     await quiet()
     expect(await reviews(w)).toEqual([])
-    expect(await w.rpc("automation")).toEqual({ review: false, post: false, fix: false, rounds: 3, perDay: 10, spent: false })
+    expect(await w.rpc("automation")).toEqual({ review: false, post: false, fix: false, rounds: 3, merge: false, mergeWithoutCI: false, perDay: 10, spent: false })
   })
 
   test("start once for each settled commit of a new pull request, and leave the older ones until they change", async () => {
@@ -233,7 +233,8 @@ describe("review and fix until clean", () => {
     expect(again).toMatchObject({ head, by: "Review and fix", loop: { round: 1, of: 3 } })
     expect(await w.told(again.sessionID, "Review pull request #7")).toContain("A fix says these are fixed")
     await handIn(w, again.sessionID)
-    await noted(w, "PR #7 is clean after 1 fix round.")
+    expect((await noted(w, "PR #7 is clean after 1 fix round.")).tone).toBeUndefined()
+    expect(await w.rpc("automation")).not.toHaveProperty("passed")
     expect(await states(w)).toEqual(["F1 fixed", "F2 open"])
     await quiet()
     expect(await fixes(w)).toHaveLength(1)
@@ -362,4 +363,233 @@ describe("review and fix until clean", () => {
     expect(first.id).toBeTruthy()
     expect((await actionsOf(w)).at(-1)!.loop).toBeUndefined()
   }, 20_000)
+})
+
+const merges = (w: World) => w.forge.posted.filter((item) => /pulls\/\d+\/merge$/.test(item.path))
+const green = (w: World, sha: string, status = "success") => w.forge.checks.set(sha, [{ id: 1, context: "ci", status }])
+const merged = (w: World) => until(async () => merges(w).length, "the merge")
+
+/** Pull request 7 by the board's account, opened after merging was turned on, with green CI unless said otherwise. */
+async function candidate({ change = { merge: true } as object, checks = "success" as string | null, author = "bot" } = {}) {
+  const w = await world(QUICK)
+  await on(w, change)
+  const sha = w.request(7, fresh(author))
+  if (checks) green(w, sha, checks)
+  return { w, sha }
+}
+/** A person's review of it, handed in with these findings. */
+async function judged(w: World, found: object[] = []) {
+  const action = await w.rpc("startAction", { kind: "review", number: 7 })
+  await handIn(w, action.sessionID, { findings: found })
+  return action
+}
+
+describe("merging by itself", () => {
+  test("is off until a person turns it on", async () => {
+    const w = await world(QUICK)
+    green(w, w.request(7, fresh("bot")))
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+  }, 20_000)
+
+  test("merges a reviewed, green pull request once, at the reviewed commit, and says so", async () => {
+    const { w, sha } = await candidate()
+    const owner = w.session("owner")
+    await w.call("board_task_update", owner, { id: "work", title: "Work", status: "working" })
+    await w.call("board_pr_status", owner, { url: w.url("pulls/7"), task: "work" })
+    await quiet()
+    expect(merges(w)).toEqual([])
+
+    await judged(w, [finding("P3", "Name")])
+    await merged(w)
+    expect(merges(w)[0]!.body).toEqual({ Do: "merge", head_commit_id: sha })
+    await noted(w, "Merged PR #7 by itself: Change 7")
+    expect((await w.rpc("list")).merged).toMatchObject([{ number: 7, title: "Change 7", url: w.url("pulls/7") }])
+    await until(async () => (await w.task("work")).status === "completed", "the task to complete")
+    await w.restart()
+    await quiet()
+    expect(merges(w)).toHaveLength(1)
+  }, 30_000)
+
+  test("waits for a review of exactly this commit, without open findings above P3", async () => {
+    const { w } = await candidate()
+    await judged(w, [finding("P2", "Leak")])
+    await quiet()
+    expect(merges(w)).toEqual([])
+
+    const next = w.push(7)
+    green(w, next)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    // A review of the new commit that does not say the finding is fixed leaves it open.
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+
+    green(w, w.push(7, "five"))
+    const third = await w.rpc("startAction", { kind: "review", number: 7 })
+    await handIn(w, third.sessionID, { fixed: ["F1"] })
+    await merged(w)
+  }, 30_000)
+
+  test("counts no review that a rule started, nor one of another base branch", async () => {
+    const { w } = await candidate()
+    await w.rpc("holdPr", { url: w.url("pulls/7"), held: true })
+    await judged(w)
+    const change = async (patch: object) => {
+      const data = (await w.storage.get(`actions/${w.projectID}`)) as any
+      Object.assign(data.actions[0], patch)
+      await w.storage.set(`actions/${w.projectID}`, data)
+    }
+    await change({ by: "A rule" })
+    await w.rpc("holdPr", { url: w.url("pulls/7"), held: false })
+    await quiet()
+    expect(merges(w)).toEqual([])
+    await change({ by: "human", base: "release" })
+    await quiet()
+    expect(merges(w)).toEqual([])
+    await change({ base: "main" })
+    await merged(w)
+  }, 30_000)
+
+  test("waits for green CI, and merges without CI only when that was ticked too", async () => {
+    const { w, sha } = await candidate({ checks: null })
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    for (const status of ["pending", "failure"]) {
+      green(w, sha, status)
+      await quiet()
+      expect(merges(w)).toEqual([])
+    }
+    w.forge.checks.delete(sha)
+    await w.rpc("saveAutomation", { mergeWithoutCI: true })
+    await merged(w)
+  }, 30_000)
+
+  test("forgets the tick for no CI when merging is turned off", async () => {
+    const w = await world(QUICK)
+    await w.rpc("saveAutomation", { mergeWithoutCI: true })
+    expect(await w.rpc("automation")).toMatchObject({ merge: false, mergeWithoutCI: false })
+    await w.rpc("saveAutomation", { merge: true, mergeWithoutCI: true })
+    await w.rpc("saveAutomation", { merge: false })
+    await w.rpc("saveAutomation", { merge: true })
+    expect(await w.rpc("automation")).toMatchObject({ mergeWithoutCI: false })
+  })
+
+  const blockers: [string, (w: World) => void, (w: World) => void][] = [
+    ["conflicts", (w) => void (w.forge.pulls[0]!.mergeable = false), (w) => void (w.forge.pulls[0]!.mergeable = true)],
+    [
+      "a review asking for changes",
+      (w) => void w.forge.reviews(7).push({ id: 5, user: { login: "eve" }, state: "REQUEST_CHANGES", body: "No." }),
+      (w) => void w.forge.reviews(7).push({ id: 6, user: { login: "eve" }, state: "APPROVED", body: "Yes." }),
+    ],
+    ["a draft", (w) => void (w.forge.pulls[0]!.draft = true), (w) => void (w.forge.pulls[0]!.draft = false)],
+    ["branch protection", (w) => void (w.forge.branch.required_approvals = 1), (w) => void (w.forge.branch.required_approvals = 0)],
+    ["an account that may not push", (w) => void (w.forge.merging.push = false), (w) => void (w.forge.merging.push = true)],
+  ]
+  for (const [name, set, lift] of blockers)
+    test(`waits while there is ${name}`, async () => {
+      const { w } = await candidate()
+      set(w)
+      await judged(w)
+      await quiet()
+      expect(merges(w)).toEqual([])
+      lift(w)
+      await merged(w)
+    }, 30_000)
+
+  test("takes only an author with write access", async () => {
+    const { w } = await candidate({ author: "eve" })
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    w.forge.writers.add("eve")
+    await merged(w)
+  }, 30_000)
+
+  test("counts an author the host does not tell about as without access", async () => {
+    const { w } = await candidate({ author: "eve" })
+    w.forge.writers.add("eve")
+    w.forge.keepWritersSecret()
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+  }, 30_000)
+
+  test("is stopped by a hold until it is released", async () => {
+    const { w } = await candidate()
+    await w.rpc("holdPr", { url: w.url("pulls/7"), held: true })
+    expect(await w.rpc("actions")).toMatchObject({ merges: true, holds: [w.url("pulls/7")] })
+    await judged(w)
+    await quiet()
+    await w.restart()
+    await quiet()
+    expect(merges(w)).toEqual([])
+    await w.rpc("holdPr", { url: w.url("pulls/7"), held: false })
+    await merged(w)
+  }, 30_000)
+
+  test("leaves pull requests from before it was turned on until they change", async () => {
+    const w = await world(QUICK)
+    green(w, w.request(7, { author: "bot" }))
+    await judged(w)
+    await on(w, { merge: true })
+    await quiet()
+    expect(merges(w)).toEqual([])
+    green(w, w.push(7))
+    await judged(w)
+    await merged(w)
+  }, 30_000)
+
+  test("names the reviewed commit, so that a push in between makes the host refuse", async () => {
+    const { w, sha } = await candidate()
+    let next = ""
+    w.forge.merging.before = () => void (next ||= w.push(7))
+    await judged(w)
+    await noted(w, "Not merged by itself: PR #7.")
+    expect(merges(w).map((item) => item.body.head_commit_id)).toEqual([sha])
+    expect(w.forge.pulls[0]!.state).toBe("open")
+    green(w, next)
+    await quiet()
+    expect(merges(w)).toHaveLength(1)
+  }, 30_000)
+
+  test("says once that the host refused, and does not ask again at once", async () => {
+    const { w } = await candidate()
+    w.forge.merging.refuse = "Signed commits are required."
+    await judged(w)
+    await noted(w, "Signed commits are required.")
+    await quiet()
+    await w.restart()
+    await quiet()
+    expect(merges(w)).toHaveLength(1)
+  }, 30_000)
+
+  test("sees a merge whose answer got lost, also after OpenCode stopped in it", async () => {
+    const { w } = await candidate()
+    w.forge.merging.lost = true
+    await judged(w)
+    await noted(w, "Merged PR #7 by itself")
+
+    green(w, w.request(8, fresh("bot")))
+    await w.restart(async () => {
+      const data = await stored(w)
+      data.prs[w.url("pulls/8")] = { key: "x", at: Date.now(), seen: Date.now(), old: {}, merging: "x" }
+      await w.storage.set(`automation/${w.projectID}`, data)
+      Object.assign(w.forge.pulls[1]!, { state: "closed", merged: true })
+    })
+    await noted(w, "Merged PR #8 by itself")
+    await quiet()
+    expect(merges(w)).toHaveLength(1)
+  }, 30_000)
+
+  test("is reached by no command of an agent", () => {
+    for (const method of ["saveAutomation", "holdPr", "mergePr"]) {
+      expect(personsCall(`curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method} -d '{}'`)).toBeTruthy()
+      expect(refusalFor("execute", { code: `curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method}` })).toBeTruthy()
+    }
+    expect(personsCall("grep -rn holdPr src")).toBeUndefined()
+  })
 })

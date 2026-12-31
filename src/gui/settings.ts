@@ -518,7 +518,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
         ]),
         ui.settingsList({ key: "notifications", title: "Notifications" }, [
           ui.settingsRow(
-            { key: "row:notifications", id: "notifications", title: "New questions", description: "Notify me when an agent asks something" },
+            { key: "row:notifications", id: "notifications", title: "New questions", description: "Notify me when an agent asks something or the board merges a PR" },
             ui.switch({ key: "notify", label: "New questions", checked: input.notify.Get(), onChange: (event) => {
               input.notify.Set(!!event.checked)
               changed.Fire()

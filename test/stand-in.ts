@@ -17,6 +17,9 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   let base = "http://host"
   /** The host refuses to say who may write. */
   let secretive = false
+  /** What the branch endpoint says about main, and whether the account may push. */
+  const branch: Raw = { name: "main", user_can_merge: true }
+  const merging: { push: boolean; refuse?: string; before?: () => unknown; lost?: boolean } = { push: true }
 
   const at = () => `${base}/${owner}/${repo}`
   const day = (n: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + n * 3_600_000).toISOString()
@@ -30,6 +33,9 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     writers,
     keepWritersSecret: () => void (secretive = true),
     checks,
+    branch,
+    /** What happens at a merge: `before` runs first, `refuse` is the host's no, `lost` merges and answers with an error. */
+    merging,
     comments: (number: number) => comments.get(number) ?? [],
     reviews: (number: number) => reviews.get(number) ?? [],
     issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][] } = {}) {
@@ -62,7 +68,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
-      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, permissions: { push: true } })
+      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, permissions: { push: merging.push } })
       if (rest === "issues" && request.method === "GET") return paged(issues.filter((row) => row.state === "open").map(issueRow))
       if (rest === "issues") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
@@ -97,6 +103,15 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
         if (request.method === "PATCH") Object.assign(row, body)
         return json(pullRow(row))
       }
+      if ((found = rest.match(/^pulls\/(\d+)\/merge$/))) {
+        const row = pulls.find((item) => item.number === Number(found![1]))
+        if (!row || row.state !== "open") return missing()
+        await merging.before?.()
+        if (merging.refuse) return json({ message: merging.refuse }, 405)
+        if (body.head_commit_id !== row.head.sha) return json({ message: "head out of date" }, 409)
+        Object.assign(row, { state: "closed", merged: true })
+        return merging.lost ? json({ message: "Bad gateway" }, 502) : json({})
+      }
       if ((found = rest.match(/^pulls\/(\d+)\/files$/))) {
         const patch = patches.get(Number(found[1])) ?? ""
         const { additions, deletions } = pulls.find((item) => item.number === Number(found![1]))!
@@ -113,7 +128,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       }
       if ((found = rest.match(/^pulls\/(\d+)\/reviews\/(\d+)\/comments$/))) return paged([])
       if ((found = rest.match(/^commits\/([^/]+)\/status$/))) return json({ statuses: page > 1 ? [] : (checks.get(found[1]!) ?? []) })
-      if (rest.startsWith("branches/")) return json({ name: "main", user_can_merge: true })
+      if (rest.startsWith("branches/")) return json(branch)
       if ((found = rest.match(/^collaborators\/([^/]+)\/permission$/))) return secretive ? json({ message: "Must have admin access" }, 403) : json({ permission: writers.has(decodeURIComponent(found[1]!)) ? "write" : "read" })
       return missing()
     },

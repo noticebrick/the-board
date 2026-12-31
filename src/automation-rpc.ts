@@ -8,6 +8,8 @@ const settings = {
   post: { type: "boolean" },
   fix: { type: "boolean" },
   rounds: { type: "number" },
+  merge: { type: "boolean" },
+  mergeWithoutCI: { type: "boolean" },
   perDay: { type: "number" },
 } as const
 
@@ -25,9 +27,11 @@ export const automationMethods = {
         /** The day's starts are used up. */
         spent: { type: "boolean" },
       },
-      required: ["review", "post", "fix", "rounds", "perDay", "spent"],
+      required: ["review", "post", "fix", "rounds", "merge", "mergeWithoutCI", "perDay", "spent"],
       additionalProperties: false,
     },
   },
   saveAutomation: { input: { type: "object", properties: settings, additionalProperties: false }, output: none },
+  /** Keeps the board from merging one pull request by itself, or lets it again. */
+  holdPr: { input: { type: "object", properties: { url: { type: "string" }, held: { type: "boolean" } }, required: ["url", "held"], additionalProperties: false }, output: none },
 } as const

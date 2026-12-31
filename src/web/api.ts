@@ -67,8 +67,8 @@ export type HttpApi = BoardApi & {
   projects(): Promise<ProjectInfo[]>
   setDirectory(directory: string): void
   directory(): string
-  /** Reads only the questions of the current project, for the notifications: the board itself does not load while the page is hidden. */
-  questions(): Promise<{ directory: string; questions: Snapshot["questions"] }>
+  /** Reads only the questions and merges of the current project, for the notifications: the board itself does not load while the page is hidden. */
+  questions(): Promise<{ directory: string; questions: Snapshot["questions"]; merged?: Snapshot["merged"] }>
   /** Forgets every snapshot and the project list, in memory and in storage. */
   clearCache(): void
 }
@@ -308,7 +308,8 @@ export function createHttpApi(
     list: (tab) => loadParts(tabParts(tab)),
     async questions() {
       const where = directory
-      return { directory: where, questions: (await loadParts(["questions"])).questions }
+      const found = await loadParts(["questions", "counts"])
+      return { directory: where, questions: found.questions, merged: found.counts?.merged }
     },
     clearCache() {
       memory.clear()
@@ -355,6 +356,7 @@ export function createHttpApi(
     startAction: (input) => call("startAction", input),
     commentItem: (input) => call("commentItem", input),
     closeItem: (input) => call("closeItem", input),
+    holdPr: (input) => call("holdPr", input),
     resultText: (input) => call("resultText", input),
     postResult: (input) => call("postResult", input),
     onUpdated(listener) {

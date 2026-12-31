@@ -66,8 +66,9 @@ export type Action = {
   finishedAt?: number
   state: ActionState
   reason?: string
-  /** The commit of the pull request the work started from. */
+  /** The commit of the pull request the work started from, and the branch it went into then. */
   head?: string
+  base?: string
   round: number
   result?: Result
   model?: string
@@ -123,7 +124,24 @@ export function buttonsFor(on: "issue" | "pr", work: Work, state: { head?: strin
 }
 
 /** What the board has done and is doing, as the `actions` call answers. */
-export type ActionsView = { actions: Action[]; findings: Record<string, Finding[]>; post: Partial<Record<ActionKind, boolean>>; roles: { kind: ActionKind; roles: string[]; standard?: string }[] }
+export type ActionsView = {
+  actions: Action[]
+  findings: Record<string, Finding[]>
+  post: Partial<Record<ActionKind, boolean>>
+  roles: { kind: ActionKind; roles: string[]; standard?: string }[]
+  /** Whether the board merges pull requests by itself, and those a person holds back from that. */
+  merges?: boolean
+  holds?: string[]
+}
+
+/** What the menu of a pull request offers about the board's own merge, and what its row says while it is held. */
+export const holding = (view: Pick<ActionsView, "merges" | "holds"> | undefined, url: string) => {
+  const held = !!view?.holds?.some((item) => sameURL(item, url))
+  return { held, offer: view?.merges || held ? (held ? RELEASE : HOLD) : undefined }
+}
+export const HOLD = "Hold: do not merge by itself"
+export const RELEASE = "Release the hold"
+export const HELD = "On hold: the board does not merge it"
 
 /** The open issues and pull requests of the repository, as the `hostItems` call answers. */
 export type HostItems = { repo?: string; problem?: string; signIn?: boolean; issues: Item[]; pulls: Item[] }

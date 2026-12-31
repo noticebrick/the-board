@@ -31,7 +31,7 @@ afterEach(() => open.splice(0).forEach((tab) => tab.dispose()))
 /** One browser tab. Tabs that share `storage` are tabs of one browser. */
 function tab(over: { storage?: ReturnType<typeof memory>; focused?: boolean; permission?: "default" | "granted" | "denied"; answer?: "granted" | "denied"; broken?: boolean; initial?: { id: string } } = {}) {
   const shown: (Note & { click: () => void })[] = []
-  const state = { questions: [question()], focused: over.focused ?? false, permission: over.permission ?? ("granted" as const), asked: 0 }
+  const state = { questions: [question()], merged: [] as { id: string; at: number; number: number; title: string; url: string }[], focused: over.focused ?? false, permission: over.permission ?? ("granted" as const), asked: 0 }
   let updated = () => {}
   const env: NotifyEnv = {
     secure: true,
@@ -51,12 +51,12 @@ function tab(over: { storage?: ReturnType<typeof memory>; focused?: boolean; per
   }
   const notifier = createNotifier({
     env,
-    read: async () => ({ directory: "/app", questions: state.questions }),
+    read: async () => ({ directory: "/app", questions: state.questions, merged: state.merged }),
     onUpdated: (listener) => ((updated = listener), () => (updated = () => {})),
     initial: over.initial,
   })
   open.push(notifier)
-  return { notifier, shown, state, env, ask: (next: Question) => ((state.questions = [...state.questions, next]), updated()) }
+  return { notifier, shown, state, env, ask: (next: Question) => ((state.questions = [...state.questions, next]), updated()), changed: () => updated() }
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -148,6 +148,22 @@ describe("telling", () => {
     await wait(SETTLED)
     expect(looking.shown).toHaveLength(0)
     expect(elsewhere.shown).toHaveLength(1)
+  }, 10_000)
+
+  test("a merge by the board, once for two tabs, and none from before notifications were on", async () => {
+    const storage = memory()
+    const tabs = [tab({ storage }), tab({ storage })]
+    const merge = (id: string, at: number) => ({ id, at, number: 7, title: "Change 7", url: "https://host/me/app/pulls/7" })
+    for (const page of tabs) page.state.merged = [merge("old", Date.now() - 60_000)]
+    for (const { notifier } of tabs) await notifier.toggle()
+    await wait(50)
+    const next = merge("new", Date.now())
+    for (const page of tabs) {
+      page.state.merged = [...page.state.merged, next]
+      page.changed()
+    }
+    await wait(SETTLED)
+    expect(tabs.flatMap((page) => page.shown)).toMatchObject([{ title: "The board merged PR #7", body: "Change 7" }])
   }, 10_000)
 
   test("a browser that cannot show one says so", async () => {

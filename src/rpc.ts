@@ -348,6 +348,13 @@ const projectAccount = {
   additionalProperties: false,
 } as const
 
+const merged = {
+  type: "object",
+  properties: { id: { type: "string" }, at: { type: "number" }, number: { type: "number" }, title: { type: "string" }, url: { type: "string" } },
+  required: ["id", "at", "number", "title", "url"],
+  additionalProperties: false,
+} as const
+
 const snapshot = {
   type: "object",
   properties: {
@@ -358,6 +365,7 @@ const snapshot = {
     agents: { type: "array", items: agent },
     account: projectAccount,
     work,
+    merged: { type: "array", items: merged },
     queue: {
       type: "object",
       properties: {
@@ -434,7 +442,7 @@ const usage = {
 
 const counts = {
   type: "object",
-  properties: { prs: { type: "number" }, questions: { type: "number" }, roadmap: { type: "number" }, agents: { type: "number" }, stuck: { type: "number" } },
+  properties: { prs: { type: "number" }, questions: { type: "number" }, roadmap: { type: "number" }, agents: { type: "number" }, stuck: { type: "number" }, merged: { type: "array", items: merged } },
   required: ["prs", "questions", "roadmap", "agents"],
   additionalProperties: false,
 } as const

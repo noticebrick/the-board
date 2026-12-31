@@ -14,6 +14,16 @@ export type ReviewDeps = {
   notify: () => void
 }
 
+/**
+ * What follows a merge, the person's or the board's own. The watcher sees it first, so the agent is told and the row leaves
+ * as for any merge. The sync covers a row nobody watches.
+ */
+export async function merged(entry: Entry, { entries, board }: Pick<ReviewDeps, "entries" | "board">) {
+  const { watchers, syncPr } = board()
+  await watchers.refresh(entry.url).catch(() => undefined)
+  if ((await entries()).some((e) => e.url === entry.url)) await syncPr(entry.url, entry.sessionID ?? "", { optional: true })
+}
+
 export function reviewHandlers({ forge, entries, repository, board, notify }: ReviewDeps) {
   const onBoard = async (url: string) => {
     const clean = parsePr(url).url
@@ -30,13 +40,6 @@ export function reviewHandlers({ forge, entries, repository, board, notify }: Re
     return ref.url
   }
 
-  // The watcher sees the merge first, so the agent is told and the row leaves as for any merge. The sync covers a row nobody watches.
-  const settle = async (entry: Entry) => {
-    const { watchers, syncPr } = board()
-    await watchers.refresh(entry.url).catch(() => undefined)
-    if ((await entries()).some((e) => e.url === entry.url)) await syncPr(entry.url, entry.sessionID ?? "", { optional: true })
-  }
-
   return {
     prReview: async (input: unknown) => readReview(forge, await readable((input as { url: string }).url)),
     prDiff: async (input: unknown) => {
@@ -48,7 +51,7 @@ export function reviewHandlers({ forge, entries, repository, board, notify }: Re
       const entry = await onBoard(url)
       await mergeRequest(forge, entry.url, { sha, method })
       // The merge happened: a board that could not be refreshed now is caught up by the watcher.
-      await settle(entry).catch(() => undefined)
+      await merged(entry, { entries, board }).catch(() => undefined)
       notify()
       return {}
     },

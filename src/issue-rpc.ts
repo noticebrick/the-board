@@ -66,6 +66,7 @@ const action = object(
     problem: str,
     pr: str,
     loop: object({ round: num, of: num }, ["round", "of"]),
+    base: str,
   },
   ["id", "kind", "on", "title", "by", "post", "sessionID", "agent", "startedAt", "state", "round"],
 )
@@ -82,6 +83,8 @@ export const issueMethods = {
         findings: { type: "object", additionalProperties: { type: "array", items: finding } },
         post: { type: "object", properties: { investigate: bool, review: bool, fix: bool, implement: bool }, additionalProperties: false },
         roles: { type: "array", items: role },
+        merges: bool,
+        holds: strings,
       },
       ["actions", "findings", "post", "roles"],
     ),

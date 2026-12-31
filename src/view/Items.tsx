@@ -19,6 +19,8 @@ import {
   type Finding,
   type HostItems,
   findingState,
+  HELD,
+  holding,
 } from "../action-text.js"
 import type { Item, On } from "../forge/issues.js"
 import { errorText as message } from "../refusal.js"
@@ -137,20 +139,27 @@ export function createItems(input: {
     </box>
   )
 
-  /** One line on the newest work on it, with the dot that says how it stands. */
+  /** One line on the newest work on it, with the dot that says how it stands, and one while it is held from merging. */
   const Status = (props: { url: string }) => (
-    <Show when={work(props.url).working[0] ?? work(props.url).latest}>
-      {(action: () => Action) => (
-        <box flexDirection="row" flexShrink={0} maxWidth="100%">
-          <text flexShrink={0} fg={tone(action(), work(props.url).findings)}>
-            {"● "}
-          </text>
-          <text flexShrink={1} wrapMode="word" fg={theme.text.muted}>
-            {statusLine(action(), work(props.url).findings)}
-          </text>
-        </box>
-      )}
-    </Show>
+    <>
+      <Show when={work(props.url).working[0] ?? work(props.url).latest}>
+        {(action: () => Action) => (
+          <box flexDirection="row" flexShrink={0} maxWidth="100%">
+            <text flexShrink={0} fg={tone(action(), work(props.url).findings)}>
+              {"● "}
+            </text>
+            <text flexShrink={1} wrapMode="word" fg={theme.text.muted}>
+              {statusLine(action(), work(props.url).findings)}
+            </text>
+          </box>
+        )}
+      </Show>
+      <Show when={holding(acts(), props.url).held}>
+        <text flexShrink={0} wrapMode="word" fg={theme.text.muted}>
+          {HELD}
+        </text>
+      </Show>
+    </>
   )
 
   const change = async (run: () => Promise<unknown>, done: string, failed: string) => {
@@ -318,16 +327,21 @@ export function createItems(input: {
   const menu = async (target: Target, back: () => void) => {
     shut()
     const name = what(target.on)
+    const merging = target.on === "pr" ? holding(acts(), target.url) : undefined
     const choice = await host.dialogs.select<string>({
       title: `${target.on === "issue" ? "Issue" : "PR"} #${target.number}`,
       options: [
         ...buttons(target).more.map((kind) => ({ title: KINDS[kind].label, value: kind as string })),
         { title: "Comment", value: "comment" },
+        ...(merging?.offer ? [{ title: merging.offer, value: "hold" }] : []),
         ...(target.sessionID ? [{ title: "Go to session", value: "session" }] : []),
         { title: `Close ${name}`, value: "close" },
       ],
     })
-    if (choice === "comment") await comment(target, back)
+    if (choice === "hold") {
+      await change(() => api.holdPr!({ url: target.url, held: !merging!.held }), merging!.held ? "Released" : "On hold", "Could not change the hold")
+      back()
+    } else if (choice === "comment") await comment(target, back)
     else if (choice === "close") await close(target, back)
     else if (choice === "session") input.openSession(target.sessionID!, `${name} #${target.number}`)
     else if (choice && choice in KINDS) start(target, choice as ActionKind, back)

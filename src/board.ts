@@ -2,6 +2,7 @@ import type { AgentInfo } from "./agents"
 import type { RestartState } from "./restart"
 import type { Counts, JobRow, RecentRow } from "./sync"
 import type { ProjectAccount } from "./view/project-accounts"
+import type { Merged } from "./automation-text"
 import type { Question } from "./questions"
 import type { Entry } from "./store"
 import type { Task } from "./tasks"
@@ -33,6 +34,8 @@ export type Snapshot = {
    * TUI), and then the view counts the lists itself. A web board that loads only the open tab's parts needs it.
    */
   counts?: Counts
+  /** The merges the board made by itself in the last day. */
+  merged?: Merged[]
 }
 
 export const emptySnapshot: Snapshot = {

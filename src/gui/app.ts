@@ -3,6 +3,7 @@ import type { ActivityItem } from "../activity.js"
 import type { ProjectAgent, ProjectBoard } from "../projects.js"
 import type { Question } from "../questions.js"
 import { tabParts, type Part } from "../sync.js"
+import type { Merged } from "../automation-text.js"
 import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
@@ -16,7 +17,7 @@ import { createFeed, type Feed } from "./feed.js"
 import { count } from "./format.js"
 import { createGoals } from "./goals.js"
 import { createItems, entryTarget, pullOf, pullTarget, workFor, type Target } from "./items.js"
-import { claim, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
+import { claim, createMergeWatch, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
 import { createOutput } from "./output.js"
 import { createProjects } from "./projects.js"
@@ -73,6 +74,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const told = Store.Value<string[]>("told", [])
   const notify = Store.Value<boolean>("notify", true)
   const watch = createQuestionWatch(System.Now())
+  const merges = createMergeWatch(System.Now())
 
   const tab = (): Tab => (TABS.some((item) => item.id === savedTab.Get()) ? (savedTab.Get() as Tab) : "questions")
   let focused = true
@@ -118,6 +120,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       onChange: () => {
         if (feed.status() === "ready" && feed.has("questions"))
           for (const question of watch.take(server, directory, feed.snapshot().questions)) tell(feed, question)
+        for (const item of merges.take(server, feed.snapshot().counts?.merged ?? [])) tellMerged(feed, item)
         if (shown?.feed === feed) hold()
         changed.Fire()
       },
@@ -253,6 +256,18 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         sound: true,
         onClick: () => reveal(feed, question),
       })
+    })
+  }
+
+  const tellMerged = (feed: Feed, item: Merged) => {
+    if (!notify.Get()) return
+    task.delay(focused ? 1 : 2.5, () => {
+      const claims = claim(told.Get(), `${feed.server}:merged:${item.id}`)
+      if (!claims) return
+      told.Set(claims)
+      const title = `The board merged PR #${item.number}`
+      if (focused) Toast.Show({ title, description: item.title, icon: "branch", duration: 10, actions: [{ label: "Open PR", run: () => openUrl(item.url) }] })
+      Notifications.Notify({ id: `merged:${feed.server}:${item.id}`, title, body: item.title, server: feed.server, sound: true, onClick: () => openUrl(item.url) })
     })
   }
 

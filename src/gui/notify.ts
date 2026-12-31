@@ -1,3 +1,4 @@
+import type { Merged } from "../automation-text.js"
 import type { Question } from "../questions.js"
 
 export type NewQuestion = Pick<Question, "id" | "sessionID" | "agent" | "question">
@@ -24,6 +25,18 @@ export function createQuestionWatch(startedAt: number) {
         if (question.status === "pending" && (known || question.askedAt >= startedAt)) fresh.push(question)
       }
       return fresh.sort((a, b) => a.askedAt - b.askedAt)
+    },
+  }
+}
+
+/** The merges the board made by itself since the app started, each once. */
+export function createMergeWatch(startedAt: number) {
+  const seen = new Set<string>()
+  return {
+    take(server: string, merged: Merged[]): Merged[] {
+      const fresh = merged.filter((item) => item.at >= startedAt && !seen.has(`${server}\0${item.id}`))
+      for (const item of fresh) seen.add(`${server}\0${item.id}`)
+      return fresh
     },
   }
 }

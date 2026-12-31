@@ -1,9 +1,10 @@
-import { blocking, type Action, type Finding } from "./action-text.js"
-import type { PullSettings } from "./automation-text.js"
+import { blocking, HUMAN, type Action, type Finding } from "./action-text.js"
+import type { Merged, PullSettings } from "./automation-text.js"
 import { NoRoom, Moved, type Actions, type StartRequest } from "./actions.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { login, parsePr, type Context } from "./forge.js"
 import type { Item, Repo } from "./forge/issues.js"
+import { mergeRequest, type Header } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import type { Question } from "./questions.js"
 import { MAX_PER_DAY, startsToday } from "./rules.js"
@@ -14,16 +15,29 @@ import type { Entry } from "./store.js"
  * change it (see guard.ts). Everything done once is written down first, so a restart does it no second time.
  */
 
-export type Feature = "review" | "fix"
+export type Feature = "review" | "fix" | "merge"
 
-const DEFAULTS: PullSettings = { review: false, post: false, fix: false, rounds: 3, perDay: 10 }
-const FEATURES: Feature[] = ["review", "fix"]
+const DEFAULTS: PullSettings = { review: false, post: false, fix: false, rounds: 3, merge: false, mergeWithoutCI: false, perDay: 10 }
+const FEATURES: Feature[] = ["review", "fix", "merge"]
 export const MAX_ROUNDS = 10
 
 export const REVIEWS = "Automatic reviews"
 export const LOOP = "Review and fix"
 export const MORE = "Try another round"
 export const LEAVE = "Leave it to me"
+
+/** The reviews that count for a merge: those a person or these settings started, not a rule or a comment. */
+const COUNTED = [HUMAN, REVIEWS, LOOP]
+
+/** Whether a board review of exactly this commit is finished, nothing is under way and no finding from it or before stands. */
+function passed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
+  const about = actions.filter((action) => action.url === url)
+  if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return false
+  const review = about.find((action) => action.kind === "review" && !!action.result && action.head === head && COUNTED.includes(action.by))
+  return !!review && (base === undefined || review.base === base) && !blocking(findings[url] ?? []).length
+}
+
+const isHeld = (holds: string[], url: string) => holds.some((item) => item.toLowerCase() === url.toLowerCase())
 
 /** A loop of fix rounds that is going on by itself: not one that waits for the human or was left to them. */
 const going = (loop: Loop | undefined) => !!loop?.round && !loop.asked && !loop.stopped
@@ -61,6 +75,10 @@ type Memo = {
   starting?: { head: string; at: number; kind: "review" | "fix" }
   tries?: number
   next?: number
+  /** The commit a merge call is under way for. */
+  merging?: string
+  /** A merge the host did not take. */
+  refused?: { head: string; tries: number; next: number }
 }
 
 type Data = {
@@ -71,6 +89,10 @@ type Data = {
   /** By URL. */
   prs: Record<string, Memo>
   starts: number[]
+  /** Pull requests a person holds back from merging, by URL. */
+  holds: string[]
+  /** The last merges the board made by itself. */
+  merged: Merged[]
   repository?: string
   problem?: string
   /** The last pull request left alone, and why. */
@@ -86,7 +108,7 @@ const RETRY_MS = 10 * 60_000
 export class AutomationStore extends JsonStore<Data> {
   private async load(): Promise<Data> {
     const stored = await this.readRaw()
-    return { ...stored, settings: { ...DEFAULTS, ...stored?.settings }, since: stored?.since ?? {}, noted: stored?.noted ?? {}, prs: stored?.prs ?? {}, starts: stored?.starts ?? [] }
+    return { ...stored, settings: { ...DEFAULTS, ...stored?.settings }, since: stored?.since ?? {}, noted: stored?.noted ?? {}, prs: stored?.prs ?? {}, starts: stored?.starts ?? [], holds: stored?.holds ?? [], merged: stored?.merged ?? [] }
   }
 
   read() {
@@ -134,6 +156,8 @@ export type AutomationDeps = {
   standby?: () => boolean
   record: (item: NewItem) => unknown
   changed: () => void
+  /** What follows a merge on the board, as after a person's. */
+  merged: (url: string) => Promise<unknown>
   /** How long a pull request's head has to stand still. */
   settleMs?: number
   pollMs?: number
@@ -221,10 +245,30 @@ export class Automation {
     await this.deps.store.change((data) => {
       for (const feature of FEATURES) if (change[feature] === true && !data.settings[feature]) data.since[feature] = this.now()
       Object.assign(data.settings, change)
+      // Ticked again each time merging is turned on.
+      if (!data.settings.merge) data.settings.mergeWithoutCI = false
       delete data.problem
     })
     this.deps.changed()
     this.kick()
+  }
+
+  /** What the rows of the pull requests show of the merging. */
+  async rows() {
+    const data = await this.deps.store.read()
+    return { merges: data.settings.merge, holds: data.holds }
+  }
+
+  /** The merges of the last day, to be told about. */
+  async recent() {
+    return (await this.deps.store.read()).merged.filter((item) => this.now() - item.at < DAY)
+  }
+
+  async hold(url: string, held: boolean) {
+    const clean = parsePr(url).url
+    await this.deps.store.change((data) => void (data.holds = [...data.holds.filter((item) => item.toLowerCase() !== clean.toLowerCase()), ...(held ? [clean] : [])]))
+    this.deps.changed()
+    if (!held) this.kick()
   }
 
   /** Looks now, or right after the round that is under way. */
@@ -241,9 +285,9 @@ export class Automation {
     const { settings } = await this.deps.store.read()
     if (!FEATURES.some((feature) => settings[feature])) return
     const { actions } = await this.deps.actions().views()
-    if (!this.lead) return
-    await this.cutOff(actions)
     const repo = await this.deps.actions().repository()
+    if (!this.lead) return
+    await this.cutOff(repo, actions)
     const pulls = await repo.list("pr")
     await this.note(repo, pulls)
     if (this.deps.holding()) return
@@ -253,6 +297,7 @@ export class Automation {
       const round = { repo, actions: views.actions, findings: views.findings }
       await this.fix(round, pull)
       await this.review(round, pull)
+      await this.merge(round, pull)
     }
   }
 
@@ -283,9 +328,15 @@ export class Automation {
   }
 
   /** A start that was under way when OpenCode stopped may or may not have happened: it is said, and not made again. */
-  private async cutOff(actions: Action[]) {
+  private async cutOff(repo: Repo, actions: Action[]) {
     const { prs } = await this.deps.store.read()
     for (const [url, memo] of Object.entries(prs)) {
+      if (memo.merging && !inFlight().has(url)) {
+        // The host takes a merge once, so one that did not happen is simply weighed again.
+        const found = await repo.read("pr", parsePr(url).number).catch(() => undefined)
+        if (found?.state === "merged") await this.done({ ...found, url })
+        else if (found) await this.deps.store.change((data) => void delete data.prs[url]!.merging)
+      }
       const starting = memo.starting
       if (!starting || inFlight().has(url)) continue
       const made = actions.find((action) => action.url === url && action.kind === starting.kind && action.head === starting.head && action.startedAt >= starting.at)
@@ -300,9 +351,9 @@ export class Automation {
     }
   }
 
-  private async say(url: string, text: string, tone: "warning" | undefined = "warning") {
-    if (tone) await this.deps.store.change((data) => void (data.passed = text))
-    await this.deps.record({ at: this.now(), agent: null, kind: "pr", url, text: oneLine(text, 200), ...(tone ? { tone } : {}) })
+  private async say(url: string, text: string, warn = true) {
+    if (warn) await this.deps.store.change((data) => void (data.passed = text))
+    await this.deps.record({ at: this.now(), agent: null, kind: "pr", url, text: oneLine(text, 200), ...(warn ? { tone: "warning" as const } : {}) })
     this.deps.changed()
   }
 
@@ -396,6 +447,76 @@ export class Automation {
   }
 
   /**
+   * Merges a pull request that has all it takes. The host is read again for it, right before the merge call, which names the
+   * reviewed commit so that a push in between makes it fail.
+   */
+  private async merge(round: Round, pull: Item) {
+    const data = await this.deps.store.read()
+    const memo = data.prs[pull.url]!
+    const sha = pull.head
+    if (!data.settings.merge || !sha || pull.draft || memo.old.merge?.key === memo.key || isHeld(data.holds, pull.url)) return
+    if (memo.refused?.head === sha && (memo.refused.tries >= TRIES || memo.refused.next > this.now())) return
+    if (this.now() - memo.at < this.settleMs || !passed(pull.url, sha, round) || inFlight().has(pull.url)) return
+    inFlight().add(pull.url)
+    let asked = false
+    try {
+      await mergeRequest(this.deps.forge, pull.url, { sha }, async (header) => {
+        await this.ready(round.repo, pull, header)
+        asked = true
+      })
+      await this.done(pull)
+    } catch (error) {
+      // Not all of it holds yet, or the host did not answer: the next round looks again.
+      if (!asked) return
+      // The host may have taken the merge and only its answer got lost.
+      if ((await round.repo.read("pr", pull.number).catch(() => undefined))?.state === "merged") return await this.done(pull)
+      const tries = await this.deps.store.change((data) => {
+        const memo = data.prs[pull.url]!
+        delete memo.merging
+        const tries = memo.refused?.head === sha ? memo.refused.tries + 1 : 1
+        memo.refused = { head: sha, tries, next: this.now() + RETRY_MS }
+        return tries
+      })
+      if (tries === 1) await this.say(pull.url, `Not merged by itself: PR #${pull.number}. ${message(error)}`)
+    } finally {
+      inFlight().delete(pull.url)
+    }
+  }
+
+  /** Throws unless everything holds now. */
+  private async ready(repo: Repo, pull: Item, header: Header) {
+    const unless = (holds: boolean) => {
+      if (!holds) throw new Error("Not ready.")
+    }
+    unless(header.conflicts === "none" && header.review !== "CHANGES_REQUESTED" && header.checks.every((check) => check.state === "pass"))
+    const item = await repo.read("pr", pull.number)
+    unless(item.state === "open" && !item.draft && item.head === header.head)
+    unless((item.author.toLowerCase() === (await this.me(pull)) ? await repo.pushes() : await repo.canWrite(item)) === true)
+    unless(passed(pull.url, header.head, await this.deps.actions().views(), header.base))
+    unless(this.lead && !this.deps.holding())
+    // What the person set is read last.
+    unless(
+      await this.deps.store.change((data) => {
+        if (!data.settings.merge || isHeld(data.holds, pull.url) || !(header.checks.length || data.settings.mergeWithoutCI)) return false
+        data.prs[pull.url]!.merging = header.head
+        return true
+      }),
+    )
+  }
+
+  private async done(pull: Pick<Item, "url" | "number" | "title">) {
+    const { url, number, title } = pull
+    await this.deps.store.change((data) => {
+      const memo = data.prs[url]
+      if (memo) Object.assign(memo, { merging: undefined, refused: undefined, loop: undefined })
+      data.merged = [...data.merged.filter((item) => item.url !== url), { id: crypto.randomUUID().slice(0, 8), at: this.now(), number, title, url }].slice(-5)
+    })
+    await this.deps.record({ at: this.now(), agent: null, kind: "pr", url, text: oneLine(`Merged PR #${number} by itself: ${title}`, 200) })
+    await this.deps.merged(url).catch(() => undefined)
+    this.deps.changed()
+  }
+
+  /**
    * Review and fix until clean: blocking findings of a review go to a fix, a review looks at what it did, and the human is
    * asked when the rounds are used up or one of them got nowhere.
    */
@@ -412,7 +533,7 @@ export class Automation {
     const clean = async () => {
       if (!memo.loop) return
       await this.deps.store.change((data) => void delete data.prs[pull.url]!.loop)
-      if (memo.loop.round) await this.say(pull.url, `PR #${pull.number} is clean after ${memo.loop.round} fix round${memo.loop.round === 1 ? "" : "s"}.`, undefined)
+      if (memo.loop.round) await this.say(pull.url, `PR #${pull.number} is clean after ${memo.loop.round} fix round${memo.loop.round === 1 ? "" : "s"}.`, false)
     }
     const look = async () => {
       if (pull.draft || !this.settled(memo)) return

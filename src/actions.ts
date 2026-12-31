@@ -240,6 +240,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         startedAt: now(),
         state: "working",
         ...(target.head ? { head: target.head } : {}),
+        ...(on === "pr" && target.base ? { base: target.base } : {}),
         round: before.length + 1,
         ...(request.loop ? { loop: request.loop } : {}),
       }

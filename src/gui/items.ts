@@ -1,4 +1,4 @@
-import { buttonsFor, findingState, goalFromIssue, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { buttonsFor, findingState, goalFromIssue, holding, HELD, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -62,7 +62,12 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
   return kit.listRow(
     { key, ...kit.pressable(target.title, () => act.open(target)), ...(offered ? kit.context(key, (place) => act.menu(target, place)) : {}) },
     ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color: "icon-weak" }),
-    [...lines, latest ? statusRow(ui, latest, work.findings, 11) : null, narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null],
+    [
+      ...lines,
+      latest ? statusRow(ui, latest, work.findings, 11) : null,
+      holding(acts, target.url).held ? kit.small(HELD, { color: "text-muted" }) : null,
+      narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null,
+    ],
     [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })],
   )
 }
@@ -322,12 +327,14 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     const acts = host.data(feed).acts
     if (!acts) return
     const what = target.on === "issue" ? "issue" : "PR"
+    const merging = target.on === "pr" ? holding(acts, target.url) : undefined
     const choice = await host.menus.open(place, {
       minWidth: 200,
       items: [
         ...buttonsOf(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: (kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line") as IconName })),
         ...(target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" as const }] : []),
         { id: "comment", title: "Comment", icon: "comment" },
+        ...(merging?.offer ? [{ id: "hold", title: merging.offer, icon: "stop" as const }] : []),
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
         { kind: "separator" as const },
         { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true },
@@ -337,7 +344,8 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     if (choice === "goal") {
       issue = undefined
       host.goal(feed, goalFromIssue(target.number, target.title, target.url))
-    } else if (choice === "comment") await comment(feed, target, back)
+    } else if (choice === "hold") await change(feed, target, "holdPr", { url: target.url, held: !merging!.held }, merging!.held ? "Released" : "On hold", "Could not change the hold")
+    else if (choice === "comment") await comment(feed, target, back)
     else if (choice === "close") await close(feed, target, back)
     else if (choice in KINDS) start(feed, target, choice as ActionKind, back)
     else also.find((item) => item.id === choice)?.run()

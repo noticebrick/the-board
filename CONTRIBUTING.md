@@ -163,7 +163,7 @@ Every PR goes through the same cycle before it can be merged, whoever wrote it. 
    in a way a reviewer should see, ask Claude to review again (step 5). A CI run that is waiting for someone to approve
    it does not start by itself, so ask a maintainer.
 7. **A human merges.** When the PR is approved by Claude and CI is green, the PR is waiting to be merged. Nobody merges
-   it until a human does.
+   it until a human does, or the board where a human turned on merging by itself.
 
 Resolve merge conflicts with the base branch as soon as they appear (the board shows `resolving_conflicts`): they stop CI
 from running on some hosts and they stop the PR from being merged.
@@ -172,7 +172,7 @@ from running on some hosts and they stop the PR from being merged.
 
 - **A PR needs Claude's approval before it is merged.** No exceptions for small changes, docs or tests. If a human
   decides to merge without it, that is their call to make, and they should say why on the PR.
-- **Only a human merges.** An agent never merges a PR, not its own and not another's, and never turns on auto-merge.
+- **Agents never merge.** An agent never merges a PR, not its own and not another's, and never turns on auto-merge.
   The plugin helps here: it has no merge tool, and it rejects a raw `gh pr merge` in an agent's shell. An agent's last
   step is to leave the PR approved, green and conflict-free, and to wait: the board reports when the human merged or closed it.
 - **An agent does not approve its own PR** and does not dismiss or work around a review.

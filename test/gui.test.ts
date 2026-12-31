@@ -4,7 +4,7 @@ import { emptySnapshot, type Snapshot } from "../src/board.js"
 import { setup } from "../src/gui/app.js"
 import { createFeed, failureOf, type Reply } from "../src/gui/feed.js"
 import { age, outcome, stateTone, taskTone } from "../src/gui/format.js"
-import { claim, createQuestionWatch, howToTell } from "../src/gui/notify.js"
+import { claim, createMergeWatch, createQuestionWatch, howToTell } from "../src/gui/notify.js"
 import { answerOf, togglePick } from "../src/gui/view.js"
 import { formatAnswer } from "../src/view/answer.js"
 import { STATES } from "../src/states.js"
@@ -68,6 +68,14 @@ describe("which questions to tell about", () => {
     const watch = createQuestionWatch(0)
     const list = [question({ id: "b", askedAt: 2 }), question({ id: "a", askedAt: 1 }), question({ id: "c", status: "answered" })]
     expect(watch.take("local", "/app", list).map((q) => q.id)).toEqual(["a", "b"])
+  })
+
+  test("a merge by the board, once, and none from before the app started", () => {
+    const watch = createMergeWatch(5000)
+    const merge = (id: string, at: number) => ({ id, at, number: 7, title: "Change 7", url: "https://host/me/app/pulls/7" })
+    expect(watch.take("local", [merge("a", 4000), merge("b", 6000)]).map((item) => item.id)).toEqual(["b"])
+    expect(watch.take("local", [merge("a", 4000), merge("b", 6000)])).toEqual([])
+    expect(watch.take("remote", [merge("b", 6000)])).toHaveLength(1)
   })
 
   test("how a window tells, and one window claims", () => {

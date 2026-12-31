@@ -83,6 +83,7 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     startAction: (input) => raw.startAction(input, where()) as ReturnType<NonNullable<BoardApi["startAction"]>>,
     commentItem: (input) => raw.commentItem(input, where()),
     closeItem: (input) => raw.closeItem(input, where()),
+    holdPr: (input) => raw.holdPr(input, where()),
     resultText: (input) => raw.resultText(input, where()) as ReturnType<NonNullable<BoardApi["resultText"]>>,
     postResult: (input) => raw.postResult(input, where()),
     onUpdated: (listener) => raw.events.on("updated", listener),

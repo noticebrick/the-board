@@ -80,6 +80,8 @@ export interface BoardApi {
   startAction?(input: { kind: ActionKind; number: number; role?: string; instruction?: string; post?: boolean }): Promise<{ id: string; agent: string; sessionID: string }>
   commentItem?(input: { on: On; number: number; body: string }): Promise<unknown>
   closeItem?(input: { on: On; number: number; comment?: string }): Promise<unknown>
+  /** Keeps the board from merging a pull request by itself, or lets it again. */
+  holdPr?(input: { url: string; held: boolean }): Promise<unknown>
   resultText?(input: { id: string }): Promise<{ text: string }>
   postResult?(input: { id: string; text?: string }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */

@@ -46,11 +46,12 @@ describe("createHttpApi", () => {
     expect(server.calls.map((call) => call.url.split("/").pop())).toEqual(["sync", "list", "list"])
   })
 
-  test("reads only the questions for the notifications, and says of which project", async () => {
-    const server = fakeServer(() => Response.json({ output: { changed: { questions: { hash: "h", data: [{ id: "q1" }] } } } }))
+  test("reads only the questions and merges for the notifications, and says of which project", async () => {
+    const changed = { questions: { hash: "h", data: [{ id: "q1" }] }, counts: { hash: "c", data: { merged: [{ id: "m1" }] } } }
+    const server = fakeServer(() => Response.json({ output: { changed } }))
     const api = createHttpApi(options(server.fetcher))
-    expect(await api.questions()).toEqual({ directory: "/work/app", questions: [{ id: "q1" }] } as any)
-    expect(server.calls[0]!.body).toEqual({ input: { have: {}, want: ["questions"] } })
+    expect(await api.questions()).toEqual({ directory: "/work/app", questions: [{ id: "q1" }], merged: [{ id: "m1" }] } as any)
+    expect(server.calls[0]!.body).toEqual({ input: { have: {}, want: ["questions", "counts"] } })
   })
 
   test("sends each action's input under input", async () => {

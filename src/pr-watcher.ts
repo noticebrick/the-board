@@ -212,7 +212,7 @@ export function describeEvents(pr: Poll["pr"], events: Event[]): string {
         return `## New reply by ${e.item.author} on ${e.item.path ?? "a review thread"}\n\n${quote(e.item.text)}`
       case "decision":
         return e.to === "APPROVED"
-          ? "## Review status: approved\n\nWhen CI is green and there are no conflicts, wait for the human to merge."
+          ? "## Review status: approved\n\nWhen CI is green and there are no conflicts, wait for it to be merged."
           : e.to === "CHANGES_REQUESTED"
             ? "## Review status: changes requested\n\nRead the comments with board_pr_conversations, answer with board_pr_reply, push the fixes, then ask for a review again with board_pr_comment."
             : `## Review status changed: ${e.from} → ${e.to}`

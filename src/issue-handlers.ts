@@ -11,13 +11,15 @@ export type IssueDeps = {
   actions: () => Actions
   forge: Context
   roles: () => Role[]
+  /** What the rows show of the board's own merging. */
+  rows: () => Promise<{ merges: boolean; holds: string[] }>
   notify: () => void
   now?: () => number
 }
 
 type Lists = { repo: string; at: number; issues: Item[]; pulls: Item[] }
 
-export function issueHandlers({ actions, forge, roles, notify, now = Date.now }: IssueDeps) {
+export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.now }: IssueDeps) {
   // The lists are read only when the panel asks, and kept a minute: a host limits how often it is asked.
   let kept: Lists | undefined
   const forget = () => (kept = undefined)
@@ -37,7 +39,7 @@ export function issueHandlers({ actions, forge, roles, notify, now = Date.now }:
     })
 
   return {
-    actions: async () => ({ ...(await actions().views()), roles: rolesFor() }),
+    actions: async () => ({ ...(await actions().views()), ...(await rows()), roles: rolesFor() }),
     hostItems: async (input: unknown) => {
       try {
         return await lists((input as { fresh?: boolean }).fresh === true)

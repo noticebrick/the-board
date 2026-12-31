@@ -201,7 +201,7 @@ export const callsAction = (command: string) => calls(command, "startAction|comm
 /** What the human sets for agents, and starts or tells them, on the board. */
 export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveWish|removeWish|saveSettings|startAgent|messageAgent|stopAgent|labelAgent", "update")
 
-export const MERGE_MESSAGE = "Only a person merges, from the board. Wait for the human: the board tells you when the PR is merged."
+export const MERGE_MESSAGE = "Agents do not merge: the human does from the board, or the board where they turned that on. It tells you when the PR is merged."
 export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests from the board. Use the board_issue_ tools and board_pr_comment."
 export const COMMENT_MESSAGE = "Comments on an agent's changes are the human's, from the board. To tell another agent something, use board_agent_send."
 
@@ -222,7 +222,7 @@ export const personsCall = (command: string) => {
 
 export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
 
-export const callsAutomation = (command: string) => calls(command, "saveAutomation")
+export const callsAutomation = (command: string) => calls(command, "saveAutomation|holdPr")
 
 export const AUTOMATION_MESSAGE = "Only a person changes what the board does with pull requests by itself, on the board's settings page. Ask the human with board_ask."
 

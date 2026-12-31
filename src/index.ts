@@ -7,7 +7,7 @@ import { ToolTracker } from "./busy.js"
 import { RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
-import { reviewHandlers } from "./review-handlers.js"
+import { merged, reviewHandlers } from "./review-handlers.js"
 import { ruleSource } from "./forge/events.js"
 import { RuleEngine } from "./rule-engine.js"
 import { ruleHandlers } from "./rule-handlers.js"
@@ -218,7 +218,9 @@ export default Plugin.define({
       const queueSnapshot = queue.snapshot(projectID)
       const asked = await questions.list()
       const found = (await agentsOf(named, allTasks, entries, queueSnapshot.jobs)).map(recorder.mark)
+      const automatic = (await automation?.recent()) ?? []
       return {
+        ...(automatic.length ? { merged: automatic } : {}),
         states: STATES.map((s) => ({ ...s })),
         entries: entries.map((e) => ({ ...e, agent: (e.sessionID && named[e.sessionID]) || null })),
         tasks: allTasks.map((t) => ({ ...t, agent: t.archived ? null : (t.sessionID && named[t.sessionID]) || null })),
@@ -303,10 +305,15 @@ export default Plugin.define({
         return {}
       },
       ...reviewHandlers({ forge, entries: () => store.list(), repository: () => actions!.repository(), board: () => ({ watchers: prWatchers, syncPr }), notify: () => notify() }),
-      ...issueHandlers({ actions: () => actions!, forge, roles: () => roles.list(), notify: () => notify() }),
+      ...issueHandlers({ actions: () => actions!, forge, roles: () => roles.list(), rows: () => automation!.rows(), notify: () => notify() }),
       automation: async () => automation!.view(),
       saveAutomation: async (input) => {
         await automation!.save(input as Partial<PullSettings>)
+        return {}
+      },
+      holdPr: async (input) => {
+        const { url, held } = input as { url: string; held: boolean }
+        await automation!.hold(url, held)
         return {}
       },
       goals: async () => ({ goals: await goals.views() }),
@@ -947,6 +954,10 @@ export default Plugin.define({
         standby: () => queue.standby,
         record: (item) => activityLog.record(item),
         changed: notify,
+        merged: async (url) => {
+          const entry = (await store.list()).find((item) => item.url.toLowerCase() === url.toLowerCase())
+          if (entry) await merged(entry, { entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }) })
+        },
         settleMs: options.autoSettleMs,
         pollMs: options.autoPollMs,
       },
