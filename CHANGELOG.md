@@ -4,6 +4,8 @@
 
 First public release.
 
+- The rules every agent gets from the board are less than a quarter as long, sorted by subject, and leave to the tools what
+  their descriptions say. The longest tool descriptions are shorter too.
 - Codebase audit. **Audit** on the Issues tab, or a rule on a schedule, has a Reviewer read the whole repository and hand
   in findings, with an optional spending limit. Each finding can become an issue, be fixed by a Worker or be dismissed, and
   a later audit knows what was reported. Agents report what they fixed with `board_findings`, a Reviewer, the audit's agent

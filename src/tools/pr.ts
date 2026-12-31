@@ -25,10 +25,8 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     name: "board_pr_create",
     options: { codemode: false },
     description: [
-      "Open a pull request (a merge request on GitLab) on the host of the git remote (GitHub, GitLab, Gitea or Forgejo), as this project's account for that host, and put it on this project's board. Use this instead of `gh pr create` and `glab mr create`.",
-      "Push the branch first. Every PR belongs to a task: create the task with board_task_update first and pass its id.",
-      "The board reads the PR's title and state from the host itself and keeps them in sync by itself: you do not report them.",
-      "Give `note` a short description for the board (one or two sentences: what the PR does, or what you are waiting on); it stays empty otherwise.",
+      "Open a pull request (a merge request on GitLab) for a pushed branch, on GitHub, GitLab, Gitea or Forgejo, and put it on the board. Create its task first and pass the id.",
+      "The board keeps the title and state in sync with the host by itself.",
       reviewRequest()
         ? `The review cycle starts by itself: when the PR has no merge conflicts, this tool comments "${reviewRequest()}". The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.`
         : "The PR is watched from then on: everything that happens to it (comments, reviews, review status, CI, conflicts, merged, closed) arrives as a new message, so you start no watcher.",
