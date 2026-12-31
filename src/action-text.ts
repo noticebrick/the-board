@@ -210,7 +210,7 @@ export const holding = (view: Pick<ActionsView, "merges" | "holds" | "waiting" |
 export const skipLabel = (check: string) => `Do not wait for ${check}`
 export const skipQuestion = (number: number, check: string) => ({
   title: `Merge #${number} without ${check}?`,
-  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`,
+  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without. A check that only the base branch has had is not waited for on later pull requests either.`,
 })
 export const HOLD = "Hold: do not merge by itself"
 export const RELEASE = "Release the hold"

@@ -1007,7 +1007,7 @@ describe("CI a merge waits for", () => {
     await merged(w)
   })
 
-  test("holds every check that pull requests had, and none that only the base branch gets", async () => {
+  test("holds every check that pull requests had and that the base branch gets", async () => {
     const { w, sha } = await candidate()
     w.forge.pull(5, "Earlier", { head: "earlier" })
     Object.assign(w.forge.pulls.find((row) => row.number === 5)!, { state: "closed", merged: true })
@@ -1017,11 +1017,60 @@ describe("CI a merge waits for", () => {
     w.forge.checks.set("earlier", [ok(1, "ci"), ok(2, "lint")])
     w.forge.checks.set("first", [ok(1, "e2e")])
     await judged(w)
-    await waits(w, "Merge waits for the checks e2e, lint to report")
+    await waits(w, "Merge waits for the checks deploy, e2e, lint to report")
     await quiet()
     expect(merges(w)).toEqual([])
     w.forge.checks.set(sha, [ok(1, "ci"), ok(2, "lint"), ok(3, "e2e")])
+    await waits(w, "Merge waits for the check deploy to report")
+    await quiet()
+    expect(merges(w)).toEqual([])
+    await w.rpc("skipCheck", { url: w.url("pulls/7"), check: "deploy" })
     await merged(w)
+  })
+
+  // With path filters the earlier pull requests may all have left a check out that this one gets, only late.
+  test("waits for a check of the base branch that no earlier pull request's paths started", async () => {
+    const { w, sha } = await candidate()
+    w.forge.history.set("main", ["base1"])
+    w.forge.history.set("#7", ["first"])
+    w.forge.checks.set("base1", [ok(1, "ci"), ok(2, "e2e")])
+    w.forge.checks.set("first", [ok(1, "ci")])
+    await judged(w)
+    await waits(w, "Merge waits for the check e2e to report")
+    await quiet()
+    expect(merges(w)).toEqual([])
+    w.forge.checks.set(sha, [ok(1, "ci"), ok(2, "e2e", "failure")])
+    await waits(w, "Merge waits: the check e2e failed")
+  })
+
+  /** Pull request 7 merged without `deploy`, which only the base branch had, and 8 opened after it. */
+  async function twice() {
+    const { w } = await candidate()
+    w.forge.history.set("main", ["base1"])
+    w.forge.checks.set("base1", [ok(1, "deploy")])
+    await judged(w)
+    await waits(w, "Merge waits for the check deploy to report")
+    await w.rpc("skipCheck", { url: w.url("pulls/7"), check: "deploy" })
+    await merged(w)
+    const next = async (reported: string[]) => {
+      w.forge.checks.set(w.request(8, fresh("bot")), reported.map((name, i) => ok(i + 1, name)))
+      const action = await w.rpc("startAction", { kind: "review", number: 8 })
+      await handIn(w, action.sessionID)
+      await until(async () => merges(w).length === 2, "the second merge")
+    }
+    return { w, next }
+  }
+
+  test("does not wait again on later pull requests for a base branch check a person did without", async () => {
+    const { w, next } = await twice()
+    await next(["ci"])
+    expect((await stored(w)).unwaited).toEqual({ [`${w.url("pulls/")}@main`]: ["deploy"] })
+  })
+
+  test("waits for it again once a pull request has reported it", async () => {
+    const { w, next } = await twice()
+    await next(["ci", "deploy"])
+    expect(Object.values((await stored(w)).unwaited).flat()).toEqual([])
   })
 
   test("is what the base branch had, where no pull request has had a check", async () => {

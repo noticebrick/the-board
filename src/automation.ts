@@ -94,8 +94,11 @@ type Memo = {
   refused?: { head: string; tries: number; next: number }
   /** The heads before this one. */
   heads?: string[]
-  /** The checks of the commit, since when none has appeared or changed, those that earlier commits had, and which of them are missing. */
-  ci?: { head: string; results: string; at: number; known?: string[]; missing?: string[] }
+  /**
+   * The checks of the commit, since when none has appeared or changed, those expected of it, those among them that only the
+   * base branch had, and which of them are missing.
+   */
+  ci?: { head: string; base?: string; results: string; at: number; known?: string[]; baseOnly?: string[]; missing?: string[] }
   /** The checks a person said the merge of this commit does not wait for. */
   skip?: { head: string; names: string[] }
   /** What the merge of this commit waits for, shown on its row. */
@@ -112,6 +115,8 @@ type Data = {
   starts: number[]
   /** Pull requests a person holds back from merging, by URL. */
   holds: string[]
+  /** The checks of a base branch that no pull request had and a person did without, by `unwaitedKey`. */
+  unwaited: Record<string, string[]>
   /** The last merges the board made by itself. */
   merged: Merged[]
   repository?: string
@@ -133,12 +138,14 @@ const hostTrouble = (error: unknown) => error instanceof ForgeError || error ins
 /** A merge that is not due yet, in the words its row shows. */
 class Waiting extends Error {}
 
+const unwaitedKey = (url: string, base: string) => `${url.replace(/\d+\/?$/, "")}@${base}`
+
 const checks = (names: string[]) => `${names.length === 1 ? "the check" : "the checks"} ${few(names)}`
 
 export class AutomationStore extends JsonStore<Data> {
   private async load(): Promise<Data> {
     const stored = await this.readRaw()
-    return { ...stored, settings: { ...DEFAULTS, ...stored?.settings }, since: stored?.since ?? {}, noted: stored?.noted ?? {}, prs: stored?.prs ?? {}, starts: stored?.starts ?? [], holds: stored?.holds ?? [], merged: stored?.merged ?? [] }
+    return { ...stored, settings: { ...DEFAULTS, ...stored?.settings }, since: stored?.since ?? {}, noted: stored?.noted ?? {}, prs: stored?.prs ?? {}, starts: stored?.starts ?? [], holds: stored?.holds ?? [], unwaited: stored?.unwaited ?? {}, merged: stored?.merged ?? [] }
   }
 
   read() {
@@ -327,13 +334,20 @@ export class Automation {
     if (!held) this.kick()
   }
 
-  /** A person says that a check which has not reported is not coming for the commit the pull request is at. */
+  /**
+   * A person says that a check which has not reported is not coming for the commit the pull request is at. One that no pull
+   * request had is not waited for on later ones either, or a deployment would hold each of them.
+   */
   async skip(url: string, check: string) {
     const clean = parsePr(url).url
     await this.deps.store.change((data) => {
       const memo = Object.entries(data.prs).find(([item]) => sameURL(item, clean))?.[1]
       if (!memo?.ci?.missing?.includes(check) || !memo.key.startsWith(memo.ci.head)) throw new Error(`The merge of this pull request does not wait for the check ${check}.`)
       memo.skip = { head: memo.ci.head, names: [...(memo.skip?.head === memo.ci.head ? memo.skip.names : []), check] }
+      if (memo.ci.base && memo.ci.baseOnly?.includes(check)) {
+        const key = unwaitedKey(clean, memo.ci.base)
+        data.unwaited[key] = [...new Set([...(data.unwaited[key] ?? []), check])]
+      }
     })
     this.deps.changed()
     this.kick()
@@ -637,18 +651,26 @@ export class Automation {
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
     const before = memo.ci?.head === header.head ? memo.ci : undefined
-    const known = required.length ? before?.known : (before?.known ?? (await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)))
+    const found = required.length || before?.known ? undefined : await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)
+    const known = before?.known ?? found?.names
+    const baseOnly = before?.known ? (before.baseOnly ?? []) : (found?.baseOnly ?? [])
     const results = header.checks.map((check) => `${check.state} ${check.name}`).sort().join("\n")
     const at = before?.results === results ? before.at : this.now()
     const reported = (matches: (name: string) => boolean) => header.checks.some((check) => matches(check.name))
     const skipped = memo.skip?.head === header.head ? memo.skip.names : []
+    // Once a pull request has reported a check, it is one of theirs and is waited for again.
+    const key = unwaitedKey(pull.url, header.base)
+    const unwaited = data.unwaited[key] ?? []
+    const back = unwaited.filter((name) => reported((check) => check === name))
+    if (back.length) await this.deps.store.change((data) => void (data.unwaited[key] = (data.unwaited[key] ?? []).filter((name) => !back.includes(name))))
+    const without = [...skipped, ...baseOnly.filter((name) => unwaited.includes(name))]
     // What the branch requires cannot be done without.
     const missing = required.length
       ? required.filter((item) => !reported(item.matches)).map((item) => item.name)
-      : known!.filter((name) => !skipped.includes(name) && !reported((check) => check === name))
+      : known!.filter((name) => !without.includes(name) && !reported((check) => check === name))
     const skippable = required.length ? [] : missing
     if (before?.results !== results || (before.missing ?? []).join("\n") !== skippable.join("\n"))
-      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, results, at, ...(known ? { known } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
+      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, base: header.base, results, at, ...(known ? { known, baseOnly } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
     if (missing.length) return `Merge waits for ${checks(missing)} to report`
     const running = header.checks.filter((check) => check.state !== "pass")
     if (running.length) return `Merge waits for ${checks(running.map((check) => check.name))}`
