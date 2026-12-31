@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { READING_RULES } from "../src/roles.ts"
+import { READING_RULES, readingRules } from "../src/roles.ts"
 import { commit, git } from "./repository.ts"
 import { closeWorlds, world } from "./world.ts"
 
@@ -138,6 +138,19 @@ describe.skipIf(process.platform === "win32")("a session on the reading rules", 
     await expect((async () => first({ id: "first", sessionID: id, tool: "read", input: { path: join(outside(), "netrc") }, info: {} }))()).rejects.toThrow("only reads")
   })
 
+  test("stays held to the folder it was started for when it is moved", async () => {
+    const first = tree({ "a.ts": "code", "AGENTS.md": "PROJECTRULE-first" })
+    const second = tree({ "b.ts": "code", "AGENTS.md": "PROJECTRULE-second" })
+    const { w, id, read } = await session({}, { folder: first, permissions: readingRules(first) })
+    w.sessions.get(id).location.directory = second
+    await refused({ moved: read("b.ts"), there: read(join(second, "b.ts")) })
+    await allowed({ held: read(join(first, "a.ts")) })
+    const event = { sessionID: id, system: [] as { type: string; text: string }[], messages: [] }
+    for (const hook of w.hooks.get("context")!) await hook(event)
+    expect(event.system[0]!.text).toContain("PROJECTRULE-first")
+    expect(event.system[0]!.text).not.toContain("PROJECTRULE-second")
+  })
+
   test("is the only one held to this", async () => {
     const out = outside()
     const { call, read } = await session({ "a.ts": "code" }, { permissions: null })
@@ -253,7 +266,7 @@ describe("what the board starts to read only", () => {
     const w = await world()
     rmSync(join(w.root, ".git"), { recursive: true, force: true })
     const { sessionID } = await w.rpc("startAction", { kind: "audit" })
-    expect(w.sessions.get(sessionID).permissions).toEqual(READING_RULES)
+    expect(w.sessions.get(sessionID).permissions).toEqual(readingRules(w.root))
     const prompt = await w.told(sessionID, "Audit the codebase")
     expect(prompt).toContain("runs no commands")
     await w.call("board_result", sessionID, { summary: "Sound.", checked: "All.", findings: [] })

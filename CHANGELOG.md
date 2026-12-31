@@ -45,10 +45,11 @@ First public release.
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
   the board.
-- A session that only reads opens nothing outside its own folder, whether by a path, a link or a search that walks through
-  one, and no credential files; in a home folder it opens no hidden files or application data. It has no web, skill, MCP
-  or other board tools. Its instructions are the board's, its role's, your standing wishes and its folder's `AGENTS.md`
-  or `CLAUDE.md`, in place of your own instruction files, agent prompt and references.
+- A session that only reads is held to the folder it was started for, also when it is moved. It opens nothing outside
+  that folder, whether by a path, a link or a search that walks through one, and no credential files; in a home folder
+  it opens no hidden files or application data. It has no web, skill, MCP or other board tools. Its instructions are
+  the board's, its role's, your standing wishes and its folder's `AGENTS.md` or `CLAUDE.md`, in place of your own
+  instruction files, agent prompt and references.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.

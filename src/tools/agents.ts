@@ -7,7 +7,7 @@ import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
 import { dropOutsideLinks } from "../reading.js"
 import { markedName } from "../role-marks.js"
-import { deniesShell, findRole, permissionsFor, ALONE_RULES, READING_RULES, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
+import { deniesShell, findRole, permissionsFor, ALONE_RULES, readingRules, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
@@ -72,7 +72,7 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
     const missing = made !== undefined && (await isDirty(directory))
     const folder = made ? await folderIn(made, directory) : directory
     if (made && reading) dropOutsideLinks(made.directory)
-    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: READING_RULES } : alone ? { more: ALONE_RULES } : {}), asked: directory })
+    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: readingRules(folder) } : alone ? { more: ALONE_RULES } : {}), asked: directory })
     const name = await names.assign(sessionID, async () => true)
     await ctx.session.update({ sessionID, title: markedName(name, role?.name) }).catch(() => undefined)
     const copy = input.copy ?? made

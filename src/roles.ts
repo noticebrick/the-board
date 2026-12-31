@@ -99,6 +99,11 @@ export const READING_RULES: PermissionRule[] = [
   NO_SHELL,
 ]
 
+/** Names no tool: it keeps the folder a reading session was started for with the session, over a restart and a move. */
+const HELD = "board_folder"
+export const readingRules = (folder: string): PermissionRule[] => [...READING_RULES, { action: HELD, resource: folder, effect: "allow" }]
+export const heldTo = (rules: PermissionRule[] | undefined) => rules?.find((rule) => rule.action === HELD)?.resource
+
 /** Whether a session's own rules, which a session made by it inherits, keep it from the shell. */
 export const deniesShell = (rules: PermissionRule[] | undefined) => rules?.findLast((rule) => rule.action === "shell" && rule.resource === "*")?.effect === "deny"
 

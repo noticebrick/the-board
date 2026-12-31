@@ -120,15 +120,18 @@ function instructions(path: string, directory: string, folder: Folder) {
     }
 }
 
-/** Why a call of a reading session is refused, or undefined when it may run. `directory` is the session's folder. */
-export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = homedir()): Promise<string | undefined> {
+/**
+ * Why a call of a reading session is refused, or undefined when it may run. `directory` is where the session is, which
+ * its relative paths are taken from, and `held` the folder it was started for.
+ */
+export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = homedir(), held = directory): Promise<string | undefined> {
   if (!TOOLS.includes(tool)) return `This session only reads: it has ${TOOLS.join(", ")}.`
   const { path, pattern, include, hidden, wish } = (input ?? {}) as Record<string, unknown>
   if (tool === "board_ask") return wish === undefined ? undefined : "A session that only reads proposes no standing wish: ask without `wish`."
   if (!FILE_TOOLS.includes(tool)) return
   const refused = (why: string) => `This session only reads inside its own folder, and no credentials: ${why}.`
-  const root = directory && real(directory)
-  if (!root) return refused("its folder cannot be resolved")
+  const root = held && real(held)
+  if (!directory || !root) return refused("its folder cannot be resolved")
   const folder = { path: root, home: inside(root, real(home) ?? home) }
   if (path !== undefined && typeof path !== "string") return refused("`path` is not a path")
   if (tool === "read" && !path) return refused("`path` is missing")
