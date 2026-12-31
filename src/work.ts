@@ -1,4 +1,4 @@
-import { KINDS, type Action } from "./action-text.js"
+import { KINDS, sameURL, type Action } from "./action-text.js"
 import type { ActivityItem } from "./activity.js"
 import { isActive, type AgentInfo } from "./agents.js"
 import type { Goal } from "./goals.js"
@@ -111,7 +111,7 @@ export function taskWork(input: WorkInput): TaskWork[] {
       const name = entry.pr ? `#${entry.pr}` : "the PR"
       const at = entry.updatedAt
       // Another agent the board started on it, say to review it.
-      const others = (input.actions ?? []).filter((a) => a.sessionID !== session && a.url?.toLowerCase() === entry.url.toLowerCase())
+      const others = (input.actions ?? []).filter((a) => a.sessionID !== session && sameURL(a.url, entry.url))
       for (const other of others) waits.push({ text: `Waiting for ${other.agent}, who is ${KINDS[other.kind].doing} ${name}`, since: other.startedAt })
       if (entry.state === "waiting_review" && others.length) continue
       if (entry.state === "waiting_ci") waits.push({ text: `Waiting for CI on ${name}`, since: at })

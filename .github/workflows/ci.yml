@@ -18,3 +18,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun test
+
+  # The type check, and the committed bundles against a fresh build of them.
+  build:
+    # Linux only: the committed bundles are built there.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Another version of Bun can write other bytes. Change it together with the bundles.
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build:gui
+      - run: bun run build:web --js
+      - run: git diff --exit-code --stat -- gui web

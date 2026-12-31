@@ -58,7 +58,7 @@ export interface BoardApi {
   pinAccount(input: { id: string; host?: string }): Promise<unknown>
   /** Whether an installed gh or glab is signed in to the host, so its login can be imported. */
   importable(input: { kind: AccountRow["kind"]; host: string }): Promise<{ available: boolean }>
-  importAccount(input: { kind: AccountRow["kind"]; host: string }): Promise<{ id: string; login: string }>
+  importAccount(input: { kind: AccountRow["kind"]; host: string; http?: boolean }): Promise<{ id: string; login: string }>
   /** For each project, the account it signs in to its git host with, shown at the right of its row in the project switcher. Never a token. */
   projectAccounts(input: { projects: { id: string; directory: string }[] }): Promise<{ rows: ProjectAccountRow[] }>
   /** What agents and tasks used; `data` is left out when `have` is the current version. Left out by a source without usage. */
@@ -84,6 +84,8 @@ export interface BoardApi {
   closeItem?(input: { on: On; number: number; comment?: string }): Promise<unknown>
   /** Keeps the board from merging a pull request by itself, or lets it again. */
   holdPr?(input: { url: string; held: boolean }): Promise<unknown>
+  /** Lets the board's merge of this commit do without a check that has not reported. */
+  skipCheck?(input: { url: string; check: string }): Promise<unknown>
   resultText?(input: { id: string }): Promise<{ text: string }>
   postResult?(input: { id: string; text?: string }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */

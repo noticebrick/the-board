@@ -137,3 +137,12 @@ test("a footer action of a select dialog becomes one of OpenCode's footer action
   void plain
   host!.dispose()
 })
+
+test("a project is named by its folder, with either kind of slash", async () => {
+  const { context } = fakeContext()
+  const projects = ["C:\\Users\\me\\Documents\\app", "/work/site/"].map((canonical, at) => ({ id: `p${at}`, canonical, time: { active: 2 - at } }))
+  context.data.project = { sync: async () => {}, list: () => projects }
+  const host = createTuiHost(context, () => "ses_here")
+  expect((await host.projects!.list()).map((project) => project.name)).toEqual(["app", "site"])
+  host.dispose()
+})

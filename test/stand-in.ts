@@ -141,7 +141,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
         host.pull(number, body.title, { body: body.body, branch: body.head, author: account, created: new Date().toISOString() })
         return json(pullRow(pulls.at(-1)!), 201)
       }
-      if (rest === "pulls") return paged(pulls.filter((row) => row.state === "open").map(pullRow))
+      if (rest === "pulls") return paged(pulls.filter((row) => row.state === (url.searchParams.get("state") === "closed" ? "closed" : "open")).map(pullRow))
       if ((found = rest.match(/^pulls\/(\d+)(\.diff)?$/))) {
         const row = pulls.find((item) => item.number === Number(found![1]))
         if (!row) return missing()

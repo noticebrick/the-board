@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { formatAnswer } from "./answer.js"
 import { Activity } from "./Activity.js"
+import { sameURL } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
@@ -1079,7 +1080,7 @@ export function Board(props: { host: BoardHost }) {
   const [hoverItem, setHoverItem] = createSignal<string | undefined>()
   const stop = (event: { stopPropagation(): void }) => event.stopPropagation()
   const openAgentPr = (url: string, sessionID: string) => {
-    const entry = snapEntries().find((e) => e.url === url)
+    const entry = snapEntries().find((e) => sameURL(e.url, url))
     if (entry) return void pick(entry)
     openSession(sessionID, "This PR")
   }
@@ -1111,7 +1112,7 @@ export function Board(props: { host: BoardHost }) {
     }
     if (item.kind === "question" && pending().some((q) => q.id === item.question)) return void answerQuestion(item.question!)
     if (item.kind === "pr") {
-      const entry = snapEntries().find((e) => e.url === item.url)
+      const entry = snapEntries().find((e) => sameURL(e.url, item.url))
       return entry ? void pick(entry) : host.navigation.openUrl(item.url!)
     }
     const task = item.kind === "task" ? snapTasks().find((t) => t.id === item.task) : undefined

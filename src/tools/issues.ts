@@ -1,7 +1,7 @@
-import { KINDS, PRIORITIES, VERDICTS } from "../action-text.js"
+import { KINDS, PRIORITIES, sameURL, VERDICTS } from "../action-text.js"
 import { oneLine } from "../activity.js"
 import type { Actions, HandIn } from "../actions.js"
-import { issueRepo } from "../forge/issues.js"
+import { issueRepo, LISTED } from "../forge/issues.js"
 import { authored } from "../made-with.js"
 import { login } from "../forge.js"
 import { family } from "../forge/instance.js"
@@ -25,14 +25,16 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
     execute: async (input, context) => {
       const wanted = (input as { label?: string }).label?.trim().toLowerCase()
       const repo = await repository(context.sessionID)
-      const [issues, views] = await Promise.all([repo.list("issue"), actions.views()])
+      let cut = false
+      const [issues, views] = await Promise.all([repo.list("issue", () => (cut = true)), actions.views()])
       const rows = issues
         .filter((issue) => !wanted || issue.labels.some((label) => label.toLowerCase() === wanted))
         .map((issue) => {
-          const busy = views.actions.find((action) => action.url === issue.url && action.state === "working")
+          const busy = views.actions.find((action) => sameURL(action.url, issue.url) && action.state === "working")
           return `#${issue.number} ${oneLine(issue.title, 200)}${issue.labels.length ? ` [${oneLine(issue.labels.join(", "), 100)}]` : ""} by ${issue.author}, ${day(issue.createdAt)}${busy ? ` (${busy.agent} is ${KINDS[busy.kind].doing} it)` : ""}`
         })
-      return text(rows.length ? [`Issues: ${rows.length} open on ${repo.name}`, NOTICE, ...rows].join("\n") : `Issues: no open ones${wanted ? " with that label" : ""} on ${repo.name}.`)
+      const more = cut ? [`Only the first ${LISTED} open issues of the repository were read.`] : []
+      return text(rows.length ? [`Issues: ${rows.length} open on ${repo.name}`, ...more, NOTICE, ...rows].join("\n") : [`Issues: no open ones${wanted ? " with that label" : ""} on ${repo.name}.`, ...more].join("\n"))
     },
   })
 

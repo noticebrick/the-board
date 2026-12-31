@@ -1,4 +1,5 @@
 import { activityLoader } from "../activity-client.js"
+import { folderHeader } from "../folder-header.js"
 import { refusalIn } from "../refusal.js"
 import { emptySnapshot, type Snapshot } from "../board.js"
 import { mergeParts, tabParts, type Part, type Parts } from "../sync.js"
@@ -89,7 +90,7 @@ export function createHttpApi(
   // Read at each request, so a switch of project applies to every later call.
   const headers = (): Record<string, string> => ({
     ...(authorization ? { authorization } : {}),
-    "x-opencode-directory": directory,
+    "x-opencode-directory": folderHeader(directory),
   })
   // Cookie sessions need the browser to send the cookie; it does that for the page's own origin.
   const credentials = authorization ? ("omit" as const) : ("same-origin" as const)
@@ -357,6 +358,7 @@ export function createHttpApi(
     commentItem: (input) => call("commentItem", input),
     closeItem: (input) => call("closeItem", input),
     holdPr: (input) => call("holdPr", input),
+    skipCheck: (input) => call("skipCheck", input),
     resultText: (input) => call("resultText", input),
     postResult: (input) => call("postResult", input),
     createIssues: (input) => call("createIssues", input),

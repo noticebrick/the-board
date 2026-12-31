@@ -47,7 +47,7 @@ import { splitSnapshot } from "./sync.js"
 import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks, type Task } from "./tasks.js"
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
-import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import { addAccount, commentOnPr, detectHost, gitOrigin } from "./forge.js"
 import { mayWrite } from "./forge/events.js"
 import { createOutsiders } from "./trust.js"
 import type { Kind } from "./forge/http.js"
@@ -74,6 +74,8 @@ import { WISH_EVERYWHERE, WISH_HERE, wishText } from "./wishes.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 import { ActionStore, createActions, type Actions } from "./actions.js"
+import { sameURL } from "./action-text.js"
+import type { Heard } from "./outside.js"
 import { Automation, AutomationStore } from "./automation.js"
 import type { PullSettings } from "./automation-text.js"
 import { issueHandlers } from "./issue-handlers.js"
@@ -260,6 +262,7 @@ export default Plugin.define({
     let actions: Actions | undefined
     let automation: Automation | undefined
     const automationStore = new AutomationStore(ctx.storage, `automation/${ruleScope}`)
+    const actionStore = new ActionStore(ctx.storage, `actions/${ruleScope}`)
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
     // The human's standing wishes, and which of them are "this project's" here.
     const wishes = wishStore()
@@ -316,6 +319,11 @@ export default Plugin.define({
       holdPr: async (input) => {
         const { url, held } = input as { url: string; held: boolean }
         await automation!.hold(url, held)
+        return {}
+      },
+      skipCheck: async (input) => {
+        const { url, check } = input as { url: string; check: string }
+        await automation!.skip(url, check)
         return {}
       },
       goals: async () => ({ goals: await goals.views() }),
@@ -499,13 +507,12 @@ export default Plugin.define({
         return { available: !!(await accounts.importable(host.trim().toLowerCase(), kind)) }
       },
       importAccount: async (input) => {
-        const { kind, host } = input as { kind: Kind; host: string }
+        const { kind, host, http } = input as { kind: Kind; host: string; http?: boolean }
         if (family(kind) === "gitea") throw new Error("Importing a login is for GitHub and GitLab: paste a token.")
         const clean = host.trim().toLowerCase()
         const token = await accounts.importable(clean, kind)
         if (!token) throw new Error(`There is no gh or glab login for ${clean} to import.`)
-        const login = await verifyToken(kind, clean, token)
-        return { id: accounts.add({ kind, host: clean, login, token }), login }
+        return addAccount(accounts, { kind, host: clean, token, http })
       },
       dismiss: async (input) => {
         const closed = await questions.close((input as { id: string }).id, { status: "dismissed" })
@@ -712,6 +719,8 @@ export default Plugin.define({
         delivery: "steer" as const,
         resume: true,
       }
+      // Before it arrives: a review counts only what is noted here.
+      if (about?.own) await actionStore.sending(sessionID, news.text)
       // Synthetic, so that the chat does not show it as words of the human. An older OpenCode only takes prompts.
       // The chat opens the text only of what it takes for a background command; of anything else it shows the description alone,
       // which is enough for an answer that fits in it.
@@ -728,10 +737,16 @@ export default Plugin.define({
     const userActive = new AbortController()
     void (async () => {
       try {
-        const types = ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+        const types = ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.shell.started", "session.skill.activated", "session.instructions.updated"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
-          const { sessionID, inboxID, item } = (event as { data: { sessionID: string; inboxID: string; item?: { type?: string; payload?: { metadata?: { source?: unknown; human?: unknown } } } } }).data
-          if (event.type === "session.inbox.enqueued") {
+          const { sessionID, inboxID, item, delta } = (event as { data: { sessionID: string; inboxID: string; delta?: Record<string, unknown>; item?: { type?: string; payload?: { text?: string; metadata?: { source?: unknown; human?: unknown } } } } }).data
+          // What reaches a reviewer is weighed as it arrives: a compaction would take it from the context before the result is in.
+          const heard = (message: Heard) => void actions?.heard(sessionID, message).catch(() => undefined)
+          if (event.type === "session.shell.started") heard({ type: "shell" })
+          else if (event.type === "session.skill.activated") heard({ type: "skill" })
+          else if (event.type === "session.instructions.updated") heard({ type: "system", metadata: { instructionSources: Object.keys(delta ?? {}) } })
+          else if (event.type === "session.inbox.enqueued") {
+            if (item?.type === "user" || item?.type === "synthetic") heard({ type: item.type, ...item.payload })
             const own = item?.payload?.metadata?.source === "the-board"
             if (item?.type === "user" && !own) queue.activity()
             // The board's own messages are synthetic, or marked as the board's; `human` marks the human's words it held for a restart.
@@ -945,7 +960,7 @@ export default Plugin.define({
 
     const services: Services = { ctx, forge, outsider, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing: async (sessionID) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review") }
     actions = createActions({
-      store: new ActionStore(ctx.storage, `actions/${ruleScope}`),
+      store: actionStore,
       services,
       directory: startsIn,
       waits: waitsForOthers,
@@ -973,7 +988,7 @@ export default Plugin.define({
         record: (item) => activityLog.record(item),
         changed: notify,
         merged: async (url) => {
-          const entry = (await store.list()).find((item) => item.url.toLowerCase() === url.toLowerCase())
+          const entry = (await store.list()).find((item) => sameURL(item.url, url))
           if (entry) await merged(entry, { entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }) })
         },
         settleMs: options.autoSettleMs,

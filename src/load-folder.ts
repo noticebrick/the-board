@@ -1,3 +1,5 @@
+import { folderHeader } from "./folder-header.js"
+
 /**
  * Asks the server for the board of a folder, which loads the plugin there. The first request for a folder can be answered before
  * its plugins are loaded, so it is asked until the board answers. Resolves to "ok", or to the last answer.
@@ -11,7 +13,7 @@ export async function loadFolder(server: { url: string; password?: string }, dir
         headers: {
           ...(server.password ? { authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}` } : {}),
           "content-type": "application/json",
-          "x-opencode-directory": /^[\x20-\x7e]*$/.test(directory) ? directory : encodeURIComponent(directory),
+          "x-opencode-directory": folderHeader(directory),
         },
         body: JSON.stringify({ input: {} }),
         signal: AbortSignal.timeout(30_000),

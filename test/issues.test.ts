@@ -8,6 +8,7 @@ import { describeEvents } from "../src/pr-watcher.ts"
 import { AccountStore } from "../src/forge/accounts.ts"
 import type { Kind } from "../src/forge/http.ts"
 import { issueRepo } from "../src/forge/issues.ts"
+import { issueHandlers } from "../src/issue-handlers.ts"
 import { personsCall, rawIssueCommand, refusalFor } from "../src/guard.ts"
 import { authored, signed, unsigned, writing } from "../src/made-with.ts"
 import { commit, git, repository } from "./repository.ts"
@@ -484,6 +485,34 @@ describe("review", () => {
     expect(await w.call("board_result", started.sessionID, { summary: "Fine.", checked: "Read it.", findings: [] })).toContain("Handed in")
   })
 
+  test("is told when files of the change are left out", async () => {
+    const w = await world()
+    w.request(7)
+    w.forge.branches.delete("topic-7")
+    Object.assign(w.forge.pulls[0]!, { changed_files: 301 })
+    const started = await w.rpc("startAction", { kind: "review", number: 7 })
+    const prompt = await w.told(started.sessionID, "Review pull request #7")
+    expect(prompt).toContain("300 of the changed files are left out")
+    expect(prompt).toContain('`verdict` is "unread"')
+    expect(prompt).toContain("301 changed files, of which these 1:")
+  })
+
+  test("with a checkout is compared with the base where the host has it now", async () => {
+    const w = await world()
+    w.request(7, { author: "bot" })
+    // The base has moved since this folder last fetched it.
+    git(w.root, "checkout", "-q", "-b", "newer")
+    git(w.root, "commit", "-qm", "newer", "--allow-empty")
+    const tip = git(w.root, "rev-parse", "HEAD").trim()
+    git(w.root, "checkout", "-q", "-")
+    git(w.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    w.forge.branches.set("main", tip)
+    const started = await w.rpc("startAction", { kind: "review", number: 7 })
+    const prompt = await w.told(started.sessionID, "Review pull request #7")
+    expect(prompt).toContain(`git diff ${tip.slice(0, 12)}...HEAD`)
+    expect(prompt).not.toContain("origin/main")
+  })
+
   test("that stops without handing in posts nothing", async () => {
     const w = await world()
     w.request(7)
@@ -660,4 +689,69 @@ describe("a goal started from an issue", () => {
     expect((await w.rpc("list")).entries).toContainEqual(expect.objectContaining({ url: first.url, task: "goal-fix" }))
     expect(await w.task("goal-fix")).toMatchObject({ status: "in_review" })
   })
+})
+
+/** A page of `rows`, of the size the request asks for. */
+const page = (rows: unknown[], request: string) => {
+  const query = new URL(request.split(" ")[1]!).searchParams
+  const size = Number(query.get("per_page") ?? query.get("limit"))
+  const at = Number(query.get("page"))
+  return rows.slice((at - 1) * size, at * size)
+}
+const numbered = <T>(count: number, row: (at: number) => T) => Array.from({ length: count }, (_, at) => row(at + 1))
+
+describe("long lists", () => {
+  const comment = (at: number) => ({ id: at, body: `Comment ${at}`, user: { login: "max" } })
+
+  test("a thread is read to its end", async () => {
+    const hub = await host("github", "github.com", (request) => (request.includes("/issues/3/comments?") ? page(numbered(460, comment), request) : undefined))
+    expect((await hub.repo.said("issue", 3)).map((item) => item.body).slice(-1)).toEqual(["Comment 460"])
+    const lab = await host("gitlab", "gitlab.com", (request) => (request.includes("/merge_requests/4/notes?") ? page(numbered(460, comment), request) : undefined))
+    expect(await lab.repo.said("pr", 4)).toHaveLength(460)
+  })
+
+  test("comments a host gives all at once are taken once", async () => {
+    for (const count of [50, 130]) {
+      const tea = await host("forgejo", "codeberg.org", (request) => (request.includes("/issues/3/comments?") ? numbered(count, comment) : undefined))
+      expect(await tea.repo.said("issue", 3)).toHaveLength(count)
+    }
+  })
+
+  test("issues are counted without the pull requests, and a cut list says so", async () => {
+    const row = (at: number) => ({ id: at, number: at, title: "T", user: { login: "eve" }, created_at: made, html_url: `u${at}` })
+    let rows = numbered(600, (at) => (at % 2 ? { ...row(at), pull_request: {} } : row(at)))
+    const hub = await host("github", "github.com", (request) => (request.includes("/issues?") ? page(rows, request) : request.includes("/pulls?") ? page(rows, request) : undefined))
+    let cut = 0
+    expect(await hub.repo.list("issue", () => cut++)).toHaveLength(300)
+    expect(cut).toBe(0)
+    rows = numbered(1000, row)
+    expect(await hub.repo.list("pr", () => cut++)).toHaveLength(1000)
+    expect(cut).toBe(0)
+    rows = numbered(1001, row)
+    expect(await hub.repo.list("pr", () => cut++)).toHaveLength(1000)
+    expect(await hub.repo.list("issue", () => cut++)).toHaveLength(1000)
+    expect(cut).toBe(2)
+  })
+})
+
+test("closing again after a close that failed posts the comment once", async () => {
+  const said: string[] = []
+  let refuses: "close" | "comment" | undefined = "close"
+  const repo = {
+    comment: async (_: string, __: number, body: string) => {
+      if (refuses === "comment") throw new Error("locked")
+      return said.push(body), "link"
+    },
+    close: async () => {
+      if (refuses === "close") throw new Error("no access")
+    },
+  }
+  const { closeItem } = issueHandlers({ actions: () => ({ repository: async () => repo }), forge: { accounts: { onChange: () => {} } }, roles: () => [], rows: async () => ({}), notify: () => {} } as never)
+  const close = () => closeItem({ on: "issue", number: 3, comment: "Not ours" })
+  await expect(close()).rejects.toThrow("no access")
+  refuses = undefined
+  await close()
+  expect(said).toEqual(["Not ours"])
+  refuses = "comment"
+  await expect(close()).rejects.toThrow("#3 is closed, but the comment was not posted: locked")
 })

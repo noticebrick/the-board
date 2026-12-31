@@ -15,6 +15,7 @@ import { createHttpApi } from "../../../../../src/web/api.ts"
 import { createNotifier, questionFromHash } from "../../../../../src/web/notify.ts"
 import { browserNotifyEnv } from "./board-notify.ts"
 import { sessionUrl } from "../../../../../src/web/session-url.ts"
+import { pageAddress } from "../../../../../src/web/page-address.ts"
 import { askForPassword, signInQuietly } from "./board-signin.ts"
 
 const status = document.getElementById("result")!
@@ -96,35 +97,35 @@ try {
     externalOutputMode: "passthrough",
   })
   // The page server holds the OpenCode password behind a session cookie and adds the Authorization header itself,
-  // so the page calls its own origin without a password. ?server= is only for a page opened against an OpenCode
-  // server directly, and ?sample=1 shows sample data with no server at all.
+  // so the page calls its own origin without a password. On the development page ?server= names an OpenCode server
+  // to call directly, and ?sample=1 shows sample data with no server at all (see src/web/page-address.ts).
   // Served by the board plugin on OpenCode's own port, the page lives under a prefix (data-board-base="/board/") and
   // calls OpenCode's API directly with OpenCode's own sign-in. Served by browser/serve.ts it lives at the root and
   // uses that server's login form and proxy.
   const base = document.body.dataset.boardBase
-  const query = new URLSearchParams(location.search)
+  const address = pageAddress(base, location.search)
   // On OpenCode's own port the page is public and signs in over the API: with the session cookie when the browser
   // has one, else with one password form (see browser/board-signin.ts).
   let pagePassword: string | undefined
-  if (base && !query.get("sample")) {
+  if (base) {
     const quiet = await signInQuietly()
     const signedIn = quiet ?? (await askForPassword())
     pagePassword = signedIn.password
     // The form took the keyboard.
     if (!quiet) terminal.focus()
   }
-  const direct = query.get("server")
-  const live = query.get("sample") ? null : (direct ?? location.origin)
+  const direct = address.server
+  const live = address.sample ? null : (direct ?? location.origin)
   // OpenTUI learns about size changes from SIGWINCH on the real stdout only, so hand it each new size.
   terminal.onResize(({ cols, rows }) => renderer.resize(cols, rows))
   const stub = createStubApi()
   const remembered = live ? localStorage.getItem("the-board.directory") : null
   // With nothing remembered and no ?directory=, open the most recently active project (see below).
-  let initialDirectory = remembered ?? query.get("directory") ?? "/"
+  let initialDirectory = remembered ?? address.directory ?? "/"
   const api = live
     ? createHttpApi({
         baseUrl: live,
-        password: direct ? (query.get("password") ?? "") : pagePassword,
+        password: direct ? address.password : pagePassword,
         directory: initialDirectory,
         // The last board of each project is kept here, so a reload or a switch paints at once and refreshes behind it.
         storage: localStorage,
@@ -133,7 +134,7 @@ try {
       })
     : stub.api
   const httpApi = live ? (api as ReturnType<typeof createHttpApi>) : undefined
-  if (httpApi && !remembered && !query.get("directory")) {
+  if (httpApi && !remembered && !address.directory) {
     const projects = await httpApi.projects().catch(() => [])
     if (projects[0]) {
       initialDirectory = projects[0].directory
@@ -176,11 +177,11 @@ try {
     theme: scheme.theme,
     touch: touchScreen,
     visible: visibility.visible,
-    directory: live ? initialDirectory : query.get("sample") ? "/home/someone/work/clients/acme-corporation/internal/billing-service" : undefined,
+    directory: live ? initialDirectory : address.sample ? "/home/someone/work/clients/acme-corporation/internal/billing-service" : undefined,
     // The sample page lists a few projects with long paths, so the switcher can be looked at without a server.
     projects: httpApi
       ? () => httpApi.projects()
-      : query.get("sample")
+      : address.sample
         ? async () => [
             { directory: "/root/projects/the-board", name: "the-board" },
             { directory: "/root/projects/opentui-wasm/upstream/packages/wasm-smoke", name: "wasm-smoke" },

@@ -195,7 +195,7 @@ export function createAccounts(input: { host: BoardHost; resetKeys: () => void }
     if (way === "import") {
       toast("Checking", "info")
       try {
-        const added = await api.importAccount({ kind, host: hostName })
+        const added = await api.importAccount({ kind, host: hostName, ...(http ? { http } : {}) })
         toast(`Signed in as ${added.login}`, "success")
       } catch (error) {
         toast(message(error), "error")

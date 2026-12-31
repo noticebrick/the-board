@@ -240,7 +240,7 @@ export function createTuiHost(context: Context, sessionID: () => string): BoardH
         const seen = new Map<string, ProjectChoice>()
         for (const project of context.data.project.list().toSorted((a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0))) {
           if (!project.canonical || seen.has(project.canonical)) continue
-          seen.set(project.canonical, { id: project.id, directory: project.canonical, name: project.canonical.split("/").filter(Boolean).at(-1) ?? "/" })
+          seen.set(project.canonical, { id: project.id, directory: project.canonical, name: project.canonical.split(/[\\/]/).filter(Boolean).at(-1) ?? "/" })
         }
         return [...seen.values()]
       },

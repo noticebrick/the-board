@@ -31,6 +31,15 @@ First public release.
 - A review says whether it approves, asks for changes or could not read the change. Only a review that you or the pull
   request settings started settles earlier findings, and a fix that pushed nothing settles none. An agent that reviews takes
   no message from another agent. A label or `/board` comment starts nothing when the issue or pull request changed after it.
+- A review whose session got anything the board did not send, from you or through OpenCode's API, does not count: it
+  settles no finding and merges nothing, and its pull request's row says so. Reviewers start no subagents.
+- Files that a configuration of OpenCode names with `instructions` or `{file:...}` count as loaded, as do a submodule or
+  linked folder that leads to a named path, and `.drone.yml`, `.travis.yml` and `.buildkite/` as CI.
+- A merge expects the checks that pull requests had, not those that only run on the base branch. **Do not wait for** a
+  check, in the row's menu, lets the merge of one commit go without it. The wait for further checks starts again when a
+  result changes.
+- A Reviewer with a checkout compares with the base branch as the host has it. A Reviewer of more than 300 files is told
+  that some are left out.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
@@ -53,6 +62,18 @@ First public release.
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
   turns off.
+- The web board on OpenCode's port takes no server, password or sample data from its address, so a link to it always
+  shows your own server.
+- On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
+  of a pull request shows its work, findings and wait.
+- In a project without git, an audit reads the folder itself and a fix of a finding is refused: there is no copy to fix in.
+- Long threads are read to their end, so the board finds what it posted and another board's review. Lists hold up to 1000
+  open issues and 1000 open pull requests and say when there are more.
+- The web board loads a project whose path holds Chinese, Japanese or other characters outside Latin-1.
+- The terminal panel lists a Windows project by its folder's name.
+- Closing an issue or pull request posts the comment after the close, so trying again after a failed close posts it once.
+- Importing a gh or glab login for a plain-http host signs in over plain http.
+- CI runs the type check and fails when the committed bundles differ from a fresh build.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.

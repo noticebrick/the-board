@@ -8,7 +8,7 @@ import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import type { Role } from "../roles.js"
-import type { Action } from "../action-text.js"
+import { sameURL, type Action } from "../action-text.js"
 import type { Entry } from "../store.js"
 import { createChanges } from "./changes.js"
 import { createCompose, type Choice } from "./compose.js"
@@ -427,7 +427,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     answered,
     closed: back,
     view: (feed, url) => {
-      const entry = feed.snapshot().entries.find((candidate) => candidate.url === url)
+      const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, url))
       return entry ? review(feed, entry) : openUrl(url)
     },
   })
@@ -610,7 +610,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   /** The pull request of a row or of the repository, which the review window shows either way. */
   const openPull = (feed: Feed, target: Target) => {
-    const entry = feed.snapshot().entries.find((candidate) => candidate.url.toLowerCase() === target.url.toLowerCase())
+    const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, target.url))
     if (entry) return review(feed, entry)
     review(feed, { url: target.url, pr: target.number, task: "", title: target.title, state: "working", note: "", sessionID: null, updatedAt: 0 }, true)
   }
@@ -666,7 +666,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       return actionsFor(feed).tab("questions")
     }
     if (item.kind === "pr" && item.url) {
-      const entry = entries.find((candidate) => candidate.url === item.url)
+      const entry = entries.find((candidate) => sameURL(candidate.url, item.url))
       return entry ? review(feed, entry) : openUrl(item.url)
     }
     const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined

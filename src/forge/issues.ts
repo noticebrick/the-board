@@ -44,7 +44,8 @@ export type Repo = {
   remote: string
   /** "owner/name on GitHub (github.com)". */
   name: string
-  list(on: On): Promise<Item[]>
+  /** The open ones. `cut` is called when there are more than LISTED. */
+  list(on: On, cut?: () => void): Promise<Item[]>
   read(on: On, number: number): Promise<Detail>
   /** The head commit of a pull request now. */
   head(number: number): Promise<string>
@@ -74,18 +75,33 @@ export type Repo = {
   review(number: number, head: string, body: string, lines: (LineComment & { marker: string })[]): Promise<string>
 }
 
-const PAGE = 50
-const PAGES = 4
+/** How many open issues, and open pull requests, a list holds at most. */
+export const LISTED = 1000
+/** More pages than any thread a host keeps has. */
+const PAGES = 200
 
-async function all(api: ForgeApi, path: string, size: "per_page" | "limit"): Promise<Raw[]> {
+/**
+ * The rows of a list, page after page to its end. `keep` says which rows count. With `cut` the list ends at LISTED of them,
+ * and `cut` is called when there are more.
+ */
+async function all(api: ForgeApi, path: string, size: "per_page" | "limit", { keep = () => true, cut }: { keep?: (row: Raw) => boolean; cut?: () => void } = {}): Promise<Raw[]> {
+  // Gitea and Forgejo give 50 at most.
+  const asked = size === "limit" ? 50 : 100
   const found: Raw[] = []
+  const seen = new Set<unknown>()
   for (let page = 1; page <= PAGES; page++) {
-    const rows = await api.rest("GET", `${path}${path.includes("?") ? "&" : "?"}${size}=${PAGE}&page=${page}`)
+    const rows = await api.rest("GET", `${path}${path.includes("?") ? "&" : "?"}${size}=${asked}&page=${page}`)
     if (!Array.isArray(rows)) throw new Error("The host did not answer with a list.")
-    found.push(...rows)
-    if (rows.length < PAGE) break
+    // Gitea answers with all the comments of an issue at once, and again when asked for the next page.
+    const fresh = (rows as Raw[]).filter((row) => row.id === undefined || !seen.has(row.id))
+    for (const row of fresh) seen.add(row.id)
+    found.push(...fresh.filter(keep))
+    if (cut && found.length > LISTED) break
+    if (rows.length !== asked || !fresh.length) return found
   }
-  return found
+  if (!cut) throw new Error("The list on the host is too long to read to its end.")
+  cut()
+  return found.slice(0, LISTED)
 }
 
 const names = (labels: unknown[] | undefined) => (labels ?? []).map((label) => (typeof label === "string" ? label : String((label as Raw).name ?? "")))
@@ -120,9 +136,9 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
     async pushes() {
       return (await api.rest("GET", repo)).permissions?.push
     },
-    async list(on) {
-      const rows = await all(api, on === "issue" ? `${repo}/issues?state=open${gitea ? "&type=issues" : ""}` : `${repo}/pulls?state=open`, size)
-      return rows.filter((row) => on === "pr" || !row.pull_request).map((row) => item(row, on))
+    async list(on, cut = () => {}) {
+      const rows = await all(api, on === "issue" ? `${repo}/issues?state=open${gitea ? "&type=issues" : ""}` : `${repo}/pulls?state=open`, size, { keep: (row) => on === "pr" || !row.pull_request, cut })
+      return rows.map((row) => item(row, on))
     },
     async read(on, number) {
       const row = await api.rest("GET", `${repo}/${on === "issue" ? "issues" : "pulls"}/${number}`)
@@ -207,8 +223,8 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
       // 30 is Developer, the first level that may push.
       return Math.max(permissions.project_access?.access_level ?? 0, permissions.group_access?.access_level ?? 0) >= 30
     },
-    async list(on) {
-      return (await all(api, `${project}/${on === "issue" ? "issues" : "merge_requests"}?state=opened`, "per_page")).map((row) => item(row, on))
+    async list(on, cut = () => {}) {
+      return (await all(api, `${project}/${on === "issue" ? "issues" : "merge_requests"}?state=opened`, "per_page", { cut })).map((row) => item(row, on))
     },
     async read(on, number) {
       const row = await api.rest("GET", at(on, number))

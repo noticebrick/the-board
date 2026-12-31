@@ -1,3 +1,4 @@
+import { sameURL } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
 import { isActive, lastSeen, type AgentInfo } from "../agents.js"
 import { markedName } from "../role-marks.js"
@@ -660,7 +661,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         }),
         ...agent.prs.map((item) => {
           const key = `agent:${agent.sessionID}:pr:${item.url}`
-          const entry = snapshot.entries.find((candidate) => candidate.url === item.url)
+          const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url))
           const group = stateOf(item.state)
           return listRow(
             { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.review(entry) : act.session(agent.sessionID, agent.name))) },

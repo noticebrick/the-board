@@ -1,3 +1,4 @@
+import { sameURL } from "./action-text.js"
 import { parsePr, type Context } from "./forge.js"
 import { mergeRequest, readDiff, readReview, type MergeMethod } from "./forge/review.js"
 import type { PrWatchers } from "./pr-watchers.js"
@@ -21,20 +22,20 @@ export type ReviewDeps = {
 export async function merged(entry: Entry, { entries, board }: Pick<ReviewDeps, "entries" | "board">) {
   const { watchers, syncPr } = board()
   await watchers.refresh(entry.url).catch(() => undefined)
-  if ((await entries()).some((e) => e.url === entry.url)) await syncPr(entry.url, entry.sessionID ?? "", { optional: true })
+  if ((await entries()).some((e) => sameURL(e.url, entry.url))) await syncPr(entry.url, entry.sessionID ?? "", { optional: true })
 }
 
 export function reviewHandlers({ forge, entries, repository, board, notify }: ReviewDeps) {
   const onBoard = async (url: string) => {
     const clean = parsePr(url).url
-    const entry = (await entries()).find((e) => e.url === clean)
+    const entry = (await entries()).find((e) => sameURL(e.url, clean))
     if (!entry) throw new Error("That PR is not on this project's board.")
     return entry
   }
 
   const readable = async (url: string) => {
     const ref = parsePr(url)
-    if ((await entries()).some((e) => e.url === ref.url)) return ref.url
+    if ((await entries()).some((e) => sameURL(e.url, ref.url))) return ref.url
     const own = await repository()
     if (ref.host.toLowerCase() !== own.host.toLowerCase() || `${ref.owner}/${ref.repo}`.toLowerCase() !== own.path.toLowerCase()) throw new Error("That PR is not on this project's board.")
     return ref.url

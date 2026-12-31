@@ -228,7 +228,7 @@ export const personsCall = (command: string) => {
 
 export const callsRules = (command: string) => calls(command, "saveRule|setRule|removeRule|runRule")
 
-export const callsAutomation = (command: string) => calls(command, "saveAutomation|holdPr")
+export const callsAutomation = (command: string) => calls(command, "saveAutomation|holdPr|skipCheck")
 
 export const AUTOMATION_MESSAGE = "Only a person changes what the board does with pull requests by itself, on the board's settings page. Ask the human with board_ask."
 

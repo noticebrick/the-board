@@ -49,6 +49,9 @@ export async function world(options: object = {}) {
   }
   const sessions = new Map<string, any>()
   const prompts: { sessionID: string; text: string }[] = []
+  /** By session, what OpenCode has recorded as its context. */
+  const recorded = new Map<string, any[]>()
+  const record = (sessionID: string, message: object) => void recorded.set(sessionID, [...(recorded.get(sessionID) ?? []), message])
   const listeners: { types: string[]; push: (event: unknown) => void }[] = []
   let ids = 0
   const interrupted: string[] = []
@@ -98,9 +101,9 @@ export async function world(options: object = {}) {
       },
       remove: async () => {},
       update: async () => {},
-      prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),
-      synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),
-      context: async () => [],
+      prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => void (prompts.push({ sessionID, text }), record(sessionID, { type: "user", text })),
+      synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void (prompts.push({ sessionID, text }), record(sessionID, { type: "synthetic", text })),
+      context: async ({ sessionID }: { sessionID: string }) => structuredClone(recorded.get(sessionID) ?? []),
       generate: async () => ({ text: "" }),
       interrupt: async ({ sessionID }: { sessionID: string }) => void interrupted.push(sessionID),
       wait: async () => {},
@@ -140,6 +143,16 @@ export async function world(options: object = {}) {
     sessions.get(sessionID).cost = cost
     for (const listener of listeners) if (listener.types.includes("session.usage.updated")) listener.push({ id: `${projectID}-evt-${++ids}`, type: "session.usage.updated", data: { sessionID } })
   }
+  const announce = (type: string, data: object) => {
+    for (const listener of listeners) if (listener.types.includes(type)) listener.push({ id: `${projectID}-evt-${++ids}`, type, data })
+  }
+  /** What something else than the board puts into a session. A compaction takes it from the context; a restart, the event. */
+  const inject = async (sessionID: string, message: { type: string; text?: string; metadata?: object }, { kept = true, announced = true } = {}) => {
+    const { type, text, metadata } = message
+    if (kept) record(sessionID, message)
+    if (announced) announce("session.inbox.enqueued", { sessionID, inboxID: `inbox${++ids}`, item: { type, payload: { text, metadata } } })
+    await sleep(30)
+  }
   const task = async (id: string) => ((await storage.get(`tasks/${projectID}`)) as any[]).find((item) => item.id === id)
 
   /** A pull request with a commit of its own, which the stand-in serves as its head. */
@@ -161,5 +174,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { hooks, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { hooks, announce, inject, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }

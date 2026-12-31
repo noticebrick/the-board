@@ -23,6 +23,9 @@ import {
   type HostItems,
   findingState,
   holding,
+  sameURL,
+  skipLabel,
+  skipQuestion,
 } from "../action-text.js"
 import type { Item, On } from "../forge/issues.js"
 import { errorText as message } from "../refusal.js"
@@ -245,7 +248,7 @@ export function createItems(input: {
   /** The dialog that starts work: the role, an instruction, and whether the result is posted or what an audit may spend. Without a target it is an audit, or with a finding its fix. */
   const start = (target: Target | undefined, kind: ActionKind, back: () => void, finding?: Finding) => {
     const known = acts()?.roles.find((item) => item.kind === kind)
-    const owner = kind === "fix" && target ? input.entries().find((entry) => entry.url === target.url)?.agent : undefined
+    const owner = kind === "fix" && target ? input.entries().find((entry) => sameURL(entry.url, target.url))?.agent : undefined
     const roles = owner ? [] : (known?.roles ?? [])
     const [role, setRole] = createSignal(known?.standard ?? "")
     const [instruction, setInstruction] = createSignal("")
@@ -350,6 +353,19 @@ export function createItems(input: {
     back()
   }
 
+  const skip = async (target: Target, check: string, back: () => void) => {
+    const asked = skipQuestion(target.number, check)
+    const choice = await host.dialogs.select<string>({
+      title: asked.title,
+      options: [
+        { title: "Cancel", value: "cancel" },
+        { title: "Do not wait", value: "skip", description: asked.body },
+      ],
+    })
+    if (choice === "skip") await change(() => api.skipCheck!({ url: target.url, check }), `Not waiting for ${check}`, "Could not change what the merge waits for")
+    back()
+  }
+
   /** What is not a button. */
   const menu = async (target: Target, back: () => void) => {
     shut()
@@ -361,6 +377,7 @@ export function createItems(input: {
         ...buttons(target).more.map((kind) => ({ title: KINDS[kind].label, value: kind as string })),
         { title: "Comment", value: "comment" },
         ...(merging?.offer ? [{ title: merging.offer, value: "hold" }] : []),
+        ...(merging?.skips ?? []).map((check) => ({ title: skipLabel(check), value: `skip:${check}` })),
         ...(target.sessionID ? [{ title: "Go to session", value: "session" }] : []),
         { title: `Close ${name}`, value: "close" },
       ],
@@ -368,7 +385,8 @@ export function createItems(input: {
     if (choice === "hold") {
       await change(() => api.holdPr!({ url: target.url, held: !merging!.held }), merging!.held ? "Released" : "On hold", "Could not change the hold")
       back()
-    } else if (choice === "comment") await comment(target, back)
+    } else if (choice?.startsWith("skip:")) await skip(target, choice.slice(5), back)
+    else if (choice === "comment") await comment(target, back)
     else if (choice === "close") await close(target, back)
     else if (choice === "session") input.openSession(target.sessionID!, `${name} #${target.number}`)
     else if (choice && choice in KINDS) start(target, choice as ActionKind, back)
@@ -595,7 +613,7 @@ export function createItems(input: {
   }
 
   /** The pull request of the board or of the repository at this address. */
-  const entryOf = (url: string, title: string): ReviewEntry => input.entries().find((entry) => entry.url === url) ?? { url, pr: numberIn(url) ?? null, task: "", title, sessionID: null }
+  const entryOf = (url: string, title: string): ReviewEntry => input.entries().find((entry) => sameURL(entry.url, url)) ?? { url, pr: numberIn(url) ?? null, task: "", title, sessionID: null }
   const openUrl = (url: string, title: string) => input.openPull(entryOf(url, title))
   const open = (target: Target) => (target.on === "issue" ? openIssue(target) : openUrl(target.url, target.title))
 
@@ -758,7 +776,7 @@ export function createItems(input: {
               </box>
             }
           >
-            <Group title={`Open issues (${issues().length})`}>
+            <Group title={`Open issues (${issues().length}${items()!.cut?.issues ? "+" : ""})`}>
               <For each={issues()}>
                 {(item, at) => <Row target={issueTarget(item)} id={`issue-row-${at()}`} first={at() === 0} selected={index() === at()} hover={() => setSelected(item.number)} />}
               </For>
@@ -774,7 +792,7 @@ export function createItems(input: {
     const list = () => otherPulls(items(), input.entries())
     return (
       <Show when={list().length}>
-        <Group title={`Open on the repository (${list().length})`}>
+        <Group title={`Open on the repository (${list().length}${items()?.cut?.pulls ? "+" : ""})`}>
           <For each={list()}>
             {(item, at) => <Row target={otherTarget(item)} id={`pr-row-${props.from + at()}`} first={at() === 0} selected={props.selected === item.url} hover={() => props.select(item.url)} />}
           </For>
@@ -791,11 +809,11 @@ export function createItems(input: {
       url: props.entry.url,
       title: props.entry.title,
       state: props.entry.state,
-      head: items()?.pulls.find((item) => item.url.toLowerCase() === props.entry.url.toLowerCase())?.head,
+      head: items()?.pulls.find((item) => sameURL(item.url, props.entry.url))?.head,
       sessionID: props.entry.sessionID,
     })
     // Only for the repository's pull requests: the board cannot start work on another's.
-    const main = () => (acts() && items()?.pulls.some((item) => item.url.toLowerCase() === props.entry.url.toLowerCase()) ? buttons(target()).main : undefined)
+    const main = () => (acts() && items()?.pulls.some((item) => sameURL(item.url, props.entry.url)) ? buttons(target()).main : undefined)
     return (
       <Show when={main() || work(props.entry.url).latest}>
         <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
@@ -809,24 +827,24 @@ export function createItems(input: {
   /** What the review window of a pull request shows and offers besides the merge. */
   const review = {
     load: (entry: ReviewEntry) => void Promise.all([read(pullTarget(entry)), load(true)]),
-    outside: (entry: ReviewEntry) => !input.entries().some((item) => item.url === entry.url),
+    outside: (entry: ReviewEntry) => !input.entries().some((item) => sameURL(item.url, entry.url)),
     standing: (url: string) => ({ actions: work(url).actions.length, reviewed: work(url).actions.some((action) => action.kind === "review" && !!action.result), flagged: work(url).open.length > 0 }),
     Work: (props: { entry: ReviewEntry; back: () => void; leave: () => void }) => <Work target={pullTarget(props.entry)} back={props.back} leave={props.leave} />,
     Conversation: (props: { entry: ReviewEntry }) => <Conversation target={pullTarget(props.entry)} />,
     /** The action that fits, when the board can act on the pull request. */
     main: (entry: ReviewEntry, broken: boolean) => {
-      if (!acts() || !items()?.pulls.some((item) => item.url.toLowerCase() === entry.url.toLowerCase())) return undefined
+      if (!acts() || !items()?.pulls.some((item) => sameURL(item.url, entry.url))) return undefined
       const target = pullTarget(entry)
       return rowButtons("pr", work(entry.url), target.head, broken ? "fixing_ci" : target.state).main
     },
-    offered: (entry: ReviewEntry) => !!acts() && !!items()?.pulls.some((item) => item.url.toLowerCase() === entry.url.toLowerCase()),
+    offered: (entry: ReviewEntry) => !!acts() && !!items()?.pulls.some((item) => sameURL(item.url, entry.url)),
     start: (entry: ReviewEntry, kind: ActionKind, back: () => void) => start(pullTarget(entry), kind, back),
     menu: (entry: ReviewEntry, back: () => void) => void menu(pullTarget(entry), back),
     reset: () => setKeys(undefined),
   }
   function pullTarget(entry: ReviewEntry): Target {
-    const item = items()?.pulls.find((found) => found.url.toLowerCase() === entry.url.toLowerCase())
-    const row = input.entries().find((found) => found.url === entry.url)
+    const item = items()?.pulls.find((found) => sameURL(found.url, entry.url))
+    const row = input.entries().find((found) => sameURL(found.url, entry.url))
     return { on: "pr", number: entry.pr ?? numberIn(entry.url) ?? 0, url: entry.url, title: entry.title, head: item?.head, state: row?.state, sessionID: entry.sessionID, item }
   }
 

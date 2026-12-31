@@ -135,7 +135,7 @@ export type Recent = {
   agent?: string | null
 }
 
-export type Wake = ((sessionID: string, text: string, about?: { human: boolean }) => Promise<void>) & {
+export type Wake = ((sessionID: string, text: string, about?: { human: boolean; own?: boolean }) => Promise<void>) & {
   /** Since when the human waits for a reply in the session: routine news is left for after that turn. */
   waitingSince?: (sessionID: string) => Promise<number | undefined>
 }
@@ -148,6 +148,8 @@ export type News = {
   since?: number
   /** The human's own words. */
   human?: boolean
+  /** Holds nothing of another's: a review that is sent only such messages still counts. */
+  own?: boolean
 }
 
 export type JobTag = { kind: string; url: string; watch?: string }
@@ -1052,7 +1054,7 @@ export class CommandQueue {
 
   private notify(job: Persisted, text: string, news: News) {
     if (this.undelivered.some((u) => u.id === job.id)) return
-    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text: forSubagent(text, job.subagent), at: Date.now(), ...news })
+    this.undelivered.push({ id: job.id, projectID: job.projectID, sessionID: job.sessionID, text: forSubagent(text, job.subagent), at: Date.now(), own: true, ...news })
     this.save()
     this.scheduleFlush()
   }
@@ -1149,7 +1151,7 @@ export class CommandQueue {
     const ids = `(${due.map((i) => i.id).join(", ")})`
     const sent = new Set(due)
     try {
-      await wake(to, due.map((item) => item.text).join("\n\n---\n\n"), { human: due.some((item) => item.human) })
+      await wake(to, due.map((item) => item.text).join("\n\n---\n\n"), { human: due.some((item) => item.human), own: due.every((item) => item.own) })
       this.note(`sent:${key}`, `sent ${due.length} message(s) to session ${to.slice(4, 12)} ${ids}`)
       // Recorded as delivered first, so the same answer is not queued again in between.
       for (const item of due) await Promise.resolve(item.done?.()).catch(() => {})

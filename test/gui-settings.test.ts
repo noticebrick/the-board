@@ -61,6 +61,18 @@ describe("board settings", () => {
     expect(called("addAccount")).toEqual([{ kind: "gitea", host: "10.0.0.5:3000/Git", token: "abc", http: true }])
   })
 
+  test("imports the login of glab over plain http when that was chosen", async () => {
+    const { host, draw, called } = await open()
+    const dialog = host.ctx.GetService("Dialog")
+    const answers = ["gitlab", "import"]
+    dialog.SelectAsync = async () => answers.shift()
+    dialog.PromptAsync = async () => "http://git.lan"
+    host.reply.confirm = true
+    byKey(draw(), "add-account")!.props.onPress()
+    await host.pass(100)
+    expect(called("importAccount")).toEqual([{ kind: "gitlab", host: "git.lan", http: true }])
+  })
+
   test("replaces the token of a plain http account over http, and changes its SSH address", async () => {
     const { host, draw, called } = await open({ accounts: [account({ kind: "forgejo", host: "git.lan:3000", http: true, sshHost: "ssh.lan:2222" })] })
     expect(words(draw())).toContain("git.lan:3000 \u00b7 Plain http \u00b7 SSH ssh.lan:2222")

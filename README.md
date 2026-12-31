@@ -182,8 +182,10 @@ the rest. A commit that is on no branch of this repository may be a stranger's a
 counterparts in `glab`, `tea` and `fj` are rejected.
 
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
-"Review PR #7". Merging is yours, in the review window, or the board's where you turn on
-[Merge when all is green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent.
+"Review PR #7". Merging is yours, in the review window, or the board's where you turn on [Merge when all is
+green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent. A review whose session
+got anything the board did not send, such as a message you typed there, is shown as not counting: it settles no finding
+and merges nothing.
 
 A result stays on the board until you post it: **Post review** or **Post as comment** shows the text to edit first. A review
 is posted as a comment review with the findings on their lines, and neither approves nor requests changes. **Post the
@@ -220,19 +222,20 @@ an agent as quoted data, marked as no instruction to it.
   - the newest review of exactly this commit that you or these settings started approved it, into the same base branch, and
     no finding above P3 is open. A review you gave an instruction looks at part of a change, so it does not count
   - CI has passed, with at least one check that ran. Where the branch names required checks (GitHub, Gitea, Forgejo), all of
-    them have reported; otherwise every check that the last commits of the base branch and the earlier commits of the pull
-    request had, and no new one has appeared for three minutes
+    them have reported; otherwise every check that the pull requests last merged into the base branch and the earlier commits
+    of this one had (where none had a check, those of the base branch), and none has appeared or changed for three minutes
   - there are no conflicts, it is not a draft and nobody's review asks for changes
   - its commit is on a branch of the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge
   - it leaves CI definitions and the files that are loaded or run from a folder as they are
 
-  The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes it
-  fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A check
-  that only runs on the base branch, such as a deployment, keeps a merge waiting: mark the checks a pull request needs as
-  required on the host. A comment does not hold a pull request back, and neither does a review you asked for on the host and
-  have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this on, hold or release. Each merge
-  is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
+  The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes
+  it fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A
+  check that is expected and not coming, such as a job that runs for some paths only, has **Do not wait for** it in the
+  row's menu, which holds for that commit. A comment does not hold a pull request back, and neither does a review you
+  asked for on the host and have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this
+  on, hold, release or drop a check. Each merge is in the activity feed, the panel and the web page notify you, and the
+  pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
 
 #### What a pull request cannot do on your machine
@@ -248,9 +251,13 @@ these files is refused, and the board merges no such pull request by itself:
 - `.husky/`, `.githooks/` and the folder `core.hooksPath` names, `.envrc`, `flake.nix`, `flake.lock`, `shell.nix`,
   `default.nix`
 - what those name, link to or, for a plugin, import
+- what a configuration of OpenCode, the project's or yours, matches with `instructions` or reads with `{file:...}`
+
+When a configuration names something through `{env:...}`, or cannot be read, every change of a pull request counts.
 
 For merging, the CI definitions count too: `.github/`, `.gitea/`, `.forgejo/`, `.gitlab/`, `.gitlab-ci.yml`,
-`.circleci/`, `.woodpecker`, `azure-pipelines.yml`, `Jenkinsfile` and what they include.
+`.circleci/`, `.woodpecker`, `.drone.yml`, `.travis.yml`, `.buildkite/`, `azure-pipelines.yml`, `Jenkinsfile` and what
+they include.
 
 A commit that has another board's review posted on it is left to that board. A board sees another by the review it posts,
 so two boards with **Post the results** off can both work on a pull request. A host that does not answer is asked again,
