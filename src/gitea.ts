@@ -2,6 +2,7 @@ import { ForgeError, type ForgeApi, type Kind } from "./forge/http.js"
 import type { Header, LoadedFile, MergeMethod } from "./forge/review.js"
 import { renderConversations, renderView, resolveAfterReply, type NewPr, type PrInfo, type PrRef } from "./github.js"
 import { clip, type Check, type CheckState, type Item, type Poll } from "./pr-watcher.js"
+import { unmarked, type Mark } from "./trust.js"
 
 /** Gitea and Forgejo. One REST API under `/api/v1`; where the two differ, the code asks and falls back. */
 
@@ -176,27 +177,25 @@ export async function whoAmI(api: ForgeApi): Promise<string> {
   return String(user.login)
 }
 
-export async function conversations(ref: PrRef, all: boolean, api: ForgeApi) {
+export async function conversations(ref: PrRef, all: boolean, api: ForgeApi, mark: Mark = unmarked) {
   const [reviews, comments] = await Promise.all([readReviews(api, ref), issueComments(api, ref)])
   const author = (row: Raw) => ({ login: who(row.user) })
   const entry = (row: Raw) => ({ author: author(row), body: row.body ?? "", createdAt: row.created_at })
-  return renderConversations(
-    {
-      reviewThreads: {
-        nodes: threadsOf(await reviewComments(api, ref, reviews)).map((thread) => ({
-          id: String(thread[0].id),
-          isResolved: thread.some((c) => c.resolver),
-          isOutdated: false,
-          path: thread[0].path,
-          line: thread[0].position || thread[0].original_position || null,
-          comments: { nodes: thread.map(entry) },
-        })),
-      },
-      comments: { nodes: comments.map(entry) },
-      reviews: { nodes: reviews.map((r) => ({ ...entry(r), createdAt: r.submitted_at, state: reviewState(r) })) },
+  const pull = {
+    reviewThreads: {
+      nodes: threadsOf(await reviewComments(api, ref, reviews)).map((thread) => ({
+        id: String(thread[0].id),
+        isResolved: thread.some((c) => c.resolver),
+        isOutdated: false,
+        path: thread[0].path,
+        line: thread[0].position || thread[0].original_position || null,
+        comments: { nodes: thread.map(entry) },
+      })),
     },
-    all,
-  )
+    comments: { nodes: comments.map(entry) },
+    reviews: { nodes: reviews.map((r) => ({ ...entry(r), createdAt: r.submitted_at, state: reviewState(r) })) },
+  }
+  return mark((name) => renderConversations(pull, all, name))
 }
 
 /** A call one of the two, or an older version, does not have. */
@@ -235,37 +234,35 @@ export async function commentOnPr(ref: PrRef, body: string, api: ForgeApi) {
   return made?.id ? `${ref.url}#issuecomment-${made.id}` : ref.url
 }
 
-export async function viewPr(ref: PrRef, files: boolean, api: ForgeApi) {
+export async function viewPr(ref: PrRef, files: boolean, api: ForgeApi, mark: Mark = unmarked) {
   const pr = await readPull(api, ref, { settleMs: 0 })
   const [reviews, changed] = await Promise.all([readReviews(api, ref), files ? list(api, `${prPath(ref)}/files`, 100) : Promise.resolve([] as Raw[])])
   const nodes = (items: unknown[]) => ({ nodes: items })
-  return renderView(
-    {
-      number: pr.number,
-      title: pr.title,
-      url: ref.url,
-      state: stateOf(pr),
-      isDraft: Boolean(pr.draft),
-      author: pr.user,
-      headRefName: branchOf(pr.head),
-      baseRefName: branchOf(pr.base),
-      labels: nodes(pr.labels ?? []),
-      assignees: nodes(pr.assignees ?? []),
-      reviewRequests: nodes([...(pr.requested_reviewers ?? []), ...(pr.requested_reviewers_teams ?? [])].map((r: Raw) => ({ requestedReviewer: r }))),
-      latestReviews: nodes([...verdicts(reviews)].map(([login, r]) => ({ author: { login }, state: reviewState(r) }))),
-      milestone: pr.milestone,
-      changedFiles: pr.changed_files,
-      additions: pr.additions,
-      deletions: pr.deletions,
-      createdAt: pr.created_at,
-      updatedAt: pr.updated_at,
-      mergedAt: pr.merged_at,
-      closedAt: pr.closed_at,
-      body: pr.body,
-      files: nodes(changed.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions }))),
-    },
-    files,
-  )
+  const data = {
+    number: pr.number,
+    title: pr.title,
+    url: ref.url,
+    state: stateOf(pr),
+    isDraft: Boolean(pr.draft),
+    author: pr.user,
+    headRefName: branchOf(pr.head),
+    baseRefName: branchOf(pr.base),
+    labels: nodes(pr.labels ?? []),
+    assignees: nodes(pr.assignees ?? []),
+    reviewRequests: nodes([...(pr.requested_reviewers ?? []), ...(pr.requested_reviewers_teams ?? [])].map((r: Raw) => ({ requestedReviewer: r }))),
+    latestReviews: nodes([...verdicts(reviews)].map(([login, r]) => ({ author: { login }, state: reviewState(r) }))),
+    milestone: pr.milestone,
+    changedFiles: pr.changed_files,
+    additions: pr.additions,
+    deletions: pr.deletions,
+    createdAt: pr.created_at,
+    updatedAt: pr.updated_at,
+    mergedAt: pr.merged_at,
+    closedAt: pr.closed_at,
+    body: pr.body,
+    files: nodes(changed.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions }))),
+  }
+  return mark((name) => renderView(data, files, name))
 }
 
 /** The title prefixes both hosts read as a draft by default. */

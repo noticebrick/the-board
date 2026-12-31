@@ -9,6 +9,7 @@ import * as gitea from "./gitea.js"
 import * as github from "./github.js"
 import * as gitlab from "./gitlab.js"
 import type { PrInfo, PrRef } from "./github.js"
+import type { Mark } from "./trust.js"
 import { pollPr as pollGithub, type Poll } from "./pr-watcher.js"
 
 export type { PrInfo, PrRef }
@@ -114,10 +115,10 @@ export async function addAccount(accounts: AccountStore, input: { kind: Kind; ho
   return { id: accounts.add({ kind, host, login, token, http, sshHost }), login }
 }
 
-export const conversations = (context: Context, url: string, all: boolean) => {
+export const conversations = (context: Context, url: string, all: boolean, mark?: Mark) => {
   const ref = parsePr(url)
-  if (onGitea(ref)) return gitea.conversations(ref, all, apiOf(context, ref))
-  return onGitlab(ref) ? gitlab.conversationsMr(ref, all, apiOf(context, ref)) : github.conversations(ref, all, apiOf(context, ref))
+  if (onGitea(ref)) return gitea.conversations(ref, all, apiOf(context, ref), mark)
+  return onGitlab(ref) ? gitlab.conversationsMr(ref, all, apiOf(context, ref), mark) : github.conversations(ref, all, apiOf(context, ref), mark)
 }
 
 export const replyToThread = (context: Context, url: string, thread: string, body: string, resolve: boolean): Promise<{ link: string; resolved: boolean; note?: string }> => {
@@ -134,10 +135,10 @@ export const commentOnPr = async (context: Context, url: string, text: string, p
   return onGitlab(ref) ? gitlab.commentOnMr(ref, body, apiOf(context, ref)) : github.commentOnPr(ref, body, apiOf(context, ref))
 }
 
-export const viewPr = (context: Context, url: string, files: boolean) => {
+export const viewPr = (context: Context, url: string, files: boolean, mark?: Mark) => {
   const ref = parsePr(url)
-  if (onGitea(ref)) return gitea.viewPr(ref, files, apiOf(context, ref))
-  return onGitlab(ref) ? gitlab.viewMr(ref, files, apiOf(context, ref)) : github.viewPr(ref, files, apiOf(context, ref))
+  if (onGitea(ref)) return gitea.viewPr(ref, files, apiOf(context, ref), mark)
+  return onGitlab(ref) ? gitlab.viewMr(ref, files, apiOf(context, ref), mark) : github.viewPr(ref, files, apiOf(context, ref), mark)
 }
 
 export const editPr = async (context: Context, url: string, change: { title?: string; body?: string }) => {

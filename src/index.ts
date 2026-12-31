@@ -828,6 +828,7 @@ export default Plugin.define({
     // Every PR on the board is watched until it is merged or closed (see pr-watchers.ts). What happens to it is delivered
     // through the queue, which merges everything for one session into one prompt.
     const snapshots = new SnapshotStore(ctx.storage, `pr-snapshots/${projectID}`)
+    const outsider = createOutsiders({ mayWrite: (ref, login) => mayWrite(forge, ref, login), request: reviewRequest })
     const prWatchers = new PrWatchers({
       forge,
       entries: () => store.list(),
@@ -835,7 +836,7 @@ export default Plugin.define({
       deliver: (item) => queue.deliver({ ...item, projectID }),
       sync: (url, sessionID, opts) => syncPr(url, sessionID, { ...opts, optional: true }),
       notify,
-      outsider: createOutsiders({ mayWrite: (ref, login) => mayWrite(forge, ref, login), request: reviewRequest }),
+      outsider,
     })
     // Jobs of the old design, restored from the queue's state file: the PR watcher has taken over, so they just stop.
     queue.stopTagged(projectID, (tag) => tag.kind === "pr-watch")
@@ -931,7 +932,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing: async (sessionID) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review") }
+    const services: Services = { ctx, forge, outsider, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing: async (sessionID) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review") }
     actions = createActions({
       store: new ActionStore(ctx.storage, `actions/${ruleScope}`),
       services,

@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path"
-import { commentOnPr, closePr, conversations, createPr, describe, editPr, replyToThread, viewPr } from "../forge.js"
+import { commentOnPr, closePr, conversations, createPr, describe, editPr, login, parsePr, replyToThread, viewPr } from "../forge.js"
 import { noCommand } from "../made-with.js"
+import { marking } from "../trust.js"
 import { STATES, STATE_IDS, type StateID } from "../states.js"
 import { normalizeTaskId } from "../tasks.js"
 import { text, urlProperty, type Editor, type Services } from "./context.js"
@@ -10,7 +11,11 @@ import type { PrWatchers } from "../pr-watchers.js"
 
 const stateHelp = STATES.map((s) => `- ${s.id}: ${s.description}`).join("\n")
 
-export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, reviewRequest, forge }: Services, sync: SyncPr, watchers: PrWatchers) {
+export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner, options, reviewRequest, forge, outsider }: Services, sync: SyncPr, watchers: PrWatchers) {
+  const marks = (url: string) => {
+    const ref = parsePr(url)
+    return marking(outsider, ref, () => login(forge, ref))
+  }
   // A subagent's PR belongs to its main agent, which is there when the review arrives.
   const syncPr: SyncPr = async (url, sessionID, opts) => sync(url, (await owner(sessionID)).sessionID, opts)
   // The host already has the change: a board that cannot read it back must not look like a failure, or the agent does it twice.
@@ -97,7 +102,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     },
     execute: async (input) => {
       const args = input as { url: string; files?: boolean }
-      return text(await viewPr(forge, args.url, args.files === true))
+      return text(await viewPr(forge, args.url, args.files === true, marks(args.url)))
     },
   })
 
@@ -234,7 +239,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
     },
     execute: async (input, context) => {
       const args = input as { url: string; all?: boolean }
-      const listing = await conversations(forge, args.url, args.all === true)
+      const listing = await conversations(forge, args.url, args.all === true, marks(args.url))
       const { info, state, tracked } = await syncPr(args.url, context.sessionID, { optional: true })
       return text([describe(info, state), "", listing].join("\n") + untracked(tracked))
     },

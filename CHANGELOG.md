@@ -38,9 +38,12 @@ First public release.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
-- What the PR watcher tells an agent marks the comments and reviews of people without write access as information, not
-  instructions, to be acted on once you agree. Writers and the reviewer the board asks (Claude's app or workflow on
-  GitHub, and accounts named in **Comment on new PRs**) stay as they are.
+- What the PR watcher tells an agent, and what `board_pr_view`, `board_pr_conversations` and `board_issue_view` list,
+  marks the words of people without write access as information, not instructions, to be acted on once you agree. Writers
+  and the reviewer the board asks (Claude's app or workflow on GitHub, and accounts named in **Comment on new PRs**) stay
+  as they are.
+- A session that may not run commands cannot start, with `board_agent_dispatch`, an agent that may, or one that starts
+  agents. A role you gave the right to start agents keeps it.
 - An agent's `gh`, `glab`, `tea` or `fj` command that adds a `board:` label or writes a comment starting with `/board` is
   rejected, and so is such a comment from the board's own tools: both ask the board for work, which is a person's.
 - Folders of the machine are cut out of posted results in every form they are written (Git Bash and WSL paths, any letter

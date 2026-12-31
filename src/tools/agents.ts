@@ -261,9 +261,13 @@ export function registerDispatchTool(editor: Editor, services: Services) {
       const review = args.review?.trim() ? await reviewOf(args.review, role, args.directory) : undefined
       const session = await sessionInfo(context.sessionID)
       // One without a role, or with one that leads, has no limits, so an agent that has them itself cannot start it.
-      const limited = (!!mine && mine.access !== "lead") || deniesShell(session?.permissions)
+      const held = deniesShell(session?.permissions)
+      const limited = (!!mine && mine.access !== "lead") || held
       if (role?.access === "lead" && limited) throw new Error(`You have limits that ${role.name} does not have, so you cannot start one.`)
       if (!role && limited) throw new Error(`Pass \`role\`. Roles: ${known().map(({ name }) => name).join(", ")}.`)
+      // Kept from commands, it gets none run by starting an agent either. A role that starts agents was made by a person for that.
+      if (role && held && !mine?.starts && (role.access !== "plan" || role.starts))
+        throw new Error(`This session may not run commands, so it cannot start a ${role.name}, which may run them or start an agent that does. Say in your last reply what someone else has to do.`)
       const directory = review?.directory ?? (args.directory?.trim() || session?.directory || ctx.location.directory)
       if (!isAbsolute(directory)) throw new Error(`The directory must be absolute, got "${directory}".`)
       requireFolder(directory)
