@@ -974,7 +974,8 @@ function buttonsFor(on, work, state = {}) {
 }
 var holding = (view, url) => {
   const held = !!view?.holds?.some((item) => sameURL(item, url));
-  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined };
+  const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1];
+  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined, note: held ? HELD : waiting };
 };
 var HOLD = "Hold: do not merge by itself";
 var RELEASE = "Release the hold";
@@ -1595,7 +1596,7 @@ function itemRow(kit, acts, target, key, lines, act, offered = true) {
   return kit.listRow({ key, ...kit.pressable(target.title, () => act.open(target)), ...offered ? kit.context(key, (place) => act.menu(target, place)) : {} }, ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color: "icon-weak" }), [
     ...lines,
     latest ? statusRow(ui, latest, work.findings, 11) : null,
-    holding(acts, target.url).held ? kit.small(HELD, { color: "text-muted" }) : null,
+    holding(acts, target.url).note ? kit.small(holding(acts, target.url).note, { color: "text-muted" }) : null,
     narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null
   ], [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })]);
 }
@@ -2842,10 +2843,10 @@ function createPullSettings(ctx, ui, input) {
   const ASK = {
     merge: {
       title: "Let the board merge pull requests?",
-      body: "The board merges by itself when its review of the latest commit found nothing above P3, CI is green, there are no conflicts, nobody asked for changes and the author may write to the repository. This applies to pull requests opened or changed from now on. A pull request can be held back from its menu.",
+      body: "The board merges by itself when its review of the latest commit approved it with nothing above P3 open, CI has passed, there are no conflicts, nobody asked for changes and the author may write to the repository. Changes to CI definitions and to files that OpenCode loads are left to you. This applies to pull requests opened or changed from now on. A pull request can be held back from its menu.",
       confirmLabel: "Turn on merging"
     },
-    mergeWithoutCI: { title: "Merge pull requests that have no CI?", body: "A commit that reports no check at all is then merged on the board's review alone.", confirmLabel: "Merge without CI" }
+    mergeWithoutCI: { title: "Merge pull requests that have no CI?", body: "A commit on which no check ran is then merged on the board's review alone.", confirmLabel: "Merge without CI" }
   };
   const flip = async (feed, key, on) => {
     if (on && (key === "merge" || key === "mergeWithoutCI") && !await Dialog.ConfirmAsync(ASK[key]))
@@ -2876,10 +2877,10 @@ function createPullSettings(ctx, ui, input) {
     const on = starts || merge;
     return ui.settingsList({ key: "pulls", title: "Pull requests" }, [
       toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, on && problem, on && passed)),
-      toggle(feed, "fix", "Review and fix until clean", "Findings of a review go to the pull request's agent or a fixer, then it is reviewed again. P3 findings do not hold it up."),
+      toggle(feed, "fix", "Review and fix until clean", "Findings on the board's own pull requests go to their agent or a fixer, then they are reviewed again. P3 findings do not hold them up."),
       fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
-      toggle(feed, "merge", "Merge when all is green", dots("Merges a pull request whose latest commit passed a board review, with green CI and nothing against it", merge && !starts && "Only what you have reviewed, while nothing is reviewed by itself")),
-      merge ? toggle(feed, "mergeWithoutCI", "Also without CI", "Merges a commit that reports no check at all") : null,
+      toggle(feed, "merge", "Merge when all is green", dots("Merges a pull request that a board review of its latest commit approved, with passing CI and nothing against it", merge && !starts && "Only what you have reviewed, while nothing is reviewed by itself")),
+      merge ? toggle(feed, "mergeWithoutCI", "Also without CI", "Merges a commit on which no check ran") : null,
       starts ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
       starts ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null
     ]);
