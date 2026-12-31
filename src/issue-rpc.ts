@@ -82,6 +82,7 @@ const action = object(
     head: str,
     ours: bool,
     foreign: bool,
+    outside: bool,
     round: num,
     budget: num,
     limited: bool,

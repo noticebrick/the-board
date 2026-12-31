@@ -183,7 +183,8 @@ counterparts in `glab`, `tea` and `fj` are rejected.
 
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
 "Review PR #7". Merging is yours, in the review window, or the board's where you turn on
-[Merge when all is green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent.
+[Merge when all is green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent. A review whose session got anything the board did not
+send, such as a message you typed there, is shown as not counting: it settles no finding and merges nothing.
 
 A result stays on the board until you post it: **Post review** or **Post as comment** shows the text to edit first. A review
 is posted as a comment review with the findings on their lines, and neither approves nor requests changes. **Post the

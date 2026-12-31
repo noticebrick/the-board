@@ -31,6 +31,8 @@ First public release.
 - A review says whether it approves, asks for changes or could not read the change. Only a review that you or the pull
   request settings started settles earlier findings, and a fix that pushed nothing settles none. An agent that reviews takes
   no message from another agent. A label or `/board` comment starts nothing when the issue or pull request changed after it.
+- A review whose session got anything the board did not send, from you or through OpenCode's API, does not count: it
+  settles no finding and merges nothing, and its pull request's row says so. Reviewers start no subagents.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of

@@ -26,8 +26,12 @@ export const MAX_ROUNDS = 10
 export const MORE = "Try another round"
 export const LEAVE = "Leave it to me"
 
-/** A review that looks at the whole change and counts: not a rule's, and not one narrowed by an instruction. */
-const whole = (action: Action) => action.kind === "review" && counted(action) && !action.instruction
+/** A review that looks at the whole change: not a rule's, and not one narrowed by an instruction. */
+const asked = (action: Action) => action.kind === "review" && counted(action) && !action.instruction
+/** One that counts: nobody but the board wrote to the reviewer. */
+const whole = (action: Action) => asked(action) && !action.outside
+
+const OUTSIDE = "the review got a message the board did not send, so it does not count"
 
 /**
  * What a merge still lacks of reviews, "" while it is simply not due, or undefined when the newest review that counts for one
@@ -36,8 +40,10 @@ const whole = (action: Action) => action.kind === "review" && counted(action) &&
 function unreviewed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
   const about = actions.filter((action) => action.url === url)
   if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return ""
-  const review = about.find((action) => !!action.result && action.head === head && whole(action))
-  if (!review || (base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
+  const reviews = about.filter((action) => !!action.result && action.head === head && asked(action))
+  const review = reviews.find(whole)
+  if (!review) return reviews.length ? OUTSIDE : ""
+  if ((base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
   if (review.result!.verdict === "approve") return undefined
   return review.result!.verdict === "unread" ? "the review could not read all of the change" : "the review did not approve it"
 }
@@ -697,9 +703,9 @@ export class Automation {
       const rejected = round.result.rejected?.length ?? 0
       // Nothing claimed, or nothing pushed and nothing for a review to judge: another review would say the same.
       if (!(round.result.fixed.length + rejected) || (pull.head === round.head && !rejected)) return this.ask(pull, loop, standing, "fixed nothing")
-      const after = about.find((action) => whole(action) && action.head === pull.head && action.startedAt >= round.finishedAt!)
+      const after = about.find((action) => asked(action) && action.head === pull.head && action.startedAt >= round.finishedAt!)
       if (!after) return look()
-      if (!after.result || after.result.verdict === "unread") return this.ask(pull, loop, standing, "was not reviewed")
+      if (!after.result || after.result.verdict === "unread" || after.outside) return this.ask(pull, loop, standing, "was not reviewed")
       if (!standing.length) return clean()
       if (loop.targets.every((id) => standing.some((finding) => finding.id === id))) return this.ask(pull, loop, standing, "fixed nothing")
       await this.deps.store.change((data) => void delete data.prs[pull.url]!.loop!.action)
