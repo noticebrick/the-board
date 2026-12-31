@@ -4,7 +4,7 @@ import { digest, fromOutside, type Heard } from "./outside.js"
 import { AUDIT, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
-import { git, gitOutput } from "./copies.js"
+import { git, gitOutput, headOf } from "./copies.js"
 import { diskConfigs, loadedChanges } from "./loaded.js"
 import type { Stop } from "./dispatches.js"
 import { login, parsePr, prInfo } from "./forge.js"
@@ -311,6 +311,8 @@ export function createActions({ store, services, directory, waits, record, holdi
     const same = book.actions.find((item) => item.on === "project" && item.kind === kind && item.finding === id && item.state === "working")
     if (same) throw new Later(`${same.agent} is already ${meta.doing} ${id ?? "the codebase"}.`)
     if (budget !== undefined && !(Number.isFinite(budget) && budget > 0)) throw new Error("The spending limit is a number of dollars above 0.")
+    // Without git there is no copy, and a fix would change the project's own files with no branch to review or undo.
+    if (finding && !(await headOf(directory()))) throw new Error("The project is not in git, so the board has no copy to fix in. Put it under git and commit, then press Fix again.")
     await room(by)
 
     const started = await startAgent(roleFor(kind, request.role), directory(), by)

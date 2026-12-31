@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { rmSync } from "node:fs"
+import { join } from "node:path"
 import { auditLine, auditOf, sameFinding } from "../src/action-text.ts"
 import { personsCall } from "../src/guard.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
@@ -146,6 +148,18 @@ describe("a codebase audit", () => {
     }
     expect(audit.working).toMatchObject({ kind: "audit", by: "Weekly audit", instruction: "Mind the parser.", budget: 4 })
     expect((await w.rpc("rules")).rules[0]).toMatchObject({ audit: true, budget: 4, roleName: "" })
+  }, 30_000)
+
+  test("reads a folder without git itself, and starts no fix there", async () => {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    const sessionID = await audited(w)
+    const started = w.sessions.size
+    await expect(w.rpc("startAction", { kind: "fix", finding: "F1" })).rejects.toThrow("The project is not in git")
+    expect(w.sessions.size).toBe(started)
+    const prompt = await w.told(sessionID, "Audit the codebase")
+    expect(prompt).toContain("not in git")
+    expect(prompt).not.toContain("your copy")
   }, 30_000)
 
   test("is a person's to start and to judge", () => {
