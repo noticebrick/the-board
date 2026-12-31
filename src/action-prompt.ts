@@ -1,4 +1,4 @@
-import { at, findingText, HUMAN, KINDS, openFindings, type Action, type Finding } from "./action-text.js"
+import { at, findingState, findingText, HUMAN, KINDS, openFindings, type Action, type Finding } from "./action-text.js"
 import { oneLine } from "./activity.js"
 import { MAX_BODY, named, NOTICE, plainRef, quoted } from "./rules.js"
 
@@ -128,7 +128,7 @@ const intro = (title: string, { by, head }: Audited, task: string[], instruction
   ].join("\n\n")
 
 const known = (finding: Finding) => {
-  const state = finding.state === "dismissed" ? `dismissed: ${oneLine(finding.dismissed ?? "", 200)}` : finding.issue ? `${finding.state}, issue #${finding.issue.number}` : finding.state
+  const state = finding.state === "dismissed" ? `dismissed: ${oneLine(finding.dismissed ?? "", 200)}` : finding.issue ? `${findingState(finding) || "open"}, issue #${finding.issue.number}` : findingState(finding) || "open"
   return `- ${finding.id} ${finding.priority} ${oneLine(finding.title, 200)}${at(finding)}: ${state}`
 }
 
@@ -144,7 +144,7 @@ export function auditPrompt(action: Audited, earlier: Finding[]) {
       "Report real problems that the code shows: bugs, security holes, data loss, broken error handling, races, leaks and broken builds. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and line, what happens and a suggested fix, and set `security` for a security hole.",
       "For a large repository, list its areas first and go through them one at a time, the riskiest first. In board_result, `summary` is a short verdict on the codebase, and `checked` names the areas you covered and then what you did not cover.",
       ...(earlier.length
-        ? [`Earlier audits reported these. Leave them out of \`findings\`, the dismissed ones too. List in \`fixed\` the ids of open ones that the code no longer has:\n${earlier.slice(-300).map(known).join("\n")}`]
+        ? [`Earlier audits reported these. Leave them out of \`findings\`, the dismissed ones too, but report again one said to be fixed that is still there. List in \`fixed\` the ids of open or not checked yet ones that the code no longer has:\n${earlier.slice(-300).map(known).join("\n")}`]
         : []),
       HAND_IN,
     ],

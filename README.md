@@ -285,11 +285,17 @@ For each finding:
 - **Create issue** opens an issue for it, once, and links it. Pick several to create theirs together. For a security finding
   in a public repository the board asks you first.
 - **Fix** starts a Worker on it, whose pull request closes the finding's issue.
+- **Mark as fixed** closes it on your word, and **Reopen** takes that back.
 - **Dismiss** takes a reason.
 
+Any agent reads the open findings and reports the ones it fixed with `board_findings`, each with the commit or a sentence
+on how. Such a finding shows as **Fixed, not checked yet**, with who said so. A Reviewer or an audit's agent other than
+the one that reported it confirms it, and then it shows as **Fixed**. A later audit confirms it too, and reopens one it
+still finds.
+
 A later audit is told what was reported, and reports what is new: a finding stays one finding, also a dismissed one. A rule
-on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues and dismissing
-are the human's.
+on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues, dismissing
+and reopening are the human's.
 
 ### Standing wishes
 
@@ -559,6 +565,7 @@ starts with one line that says what was done. A permission rule that allows or d
 | `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
 | `board_issue_list`, `board_issue_view`, `board_issue_comment`, `board_issue_create`         | List, read, comment on and open issues.                              |
 | `board_result`                                                    | Hand in a review, an investigation or a fix the board asked for.     |
+| `board_findings`                                                  | List the open findings of the codebase audit, and report or confirm fixed ones. |
 | `board_change_read`                                                 | For a review of another repository's commit: a file of it, or its diff, as text. |
 | `board_ask`                                                       | Ask the human a question with options, or propose a [standing wish](#standing-wishes); the answer arrives as a message. |
 | `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |

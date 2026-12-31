@@ -6,7 +6,8 @@ First public release.
 
 - Codebase audit. **Audit** on the Issues tab, or a rule on a schedule, has a Reviewer read the whole repository and hand
   in findings, with an optional spending limit. Each finding can become an issue, be fixed by a Worker or be dismissed, and
-  a later audit knows what was reported.
+  a later audit knows what was reported. Agents report what they fixed with `board_findings`, a Reviewer, the audit's agent
+  or a later audit checks it, and you can mark a finding as fixed or reopen it.
 - Start by label or comment. A project that turns on **Labels and comments** in Settings gets agents on its issues and pull
   requests when someone with write access, or someone the rule names, adds `board:implement`, `board:investigate`,
   `board:review` or `board:fix`, or comments `/board implement|investigate|review|fix` with an instruction. Off until you

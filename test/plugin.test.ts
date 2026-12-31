@@ -206,12 +206,12 @@ describe("the board's tools", () => {
     const alma = w.session("alma")
     const board = await w.boot()
     const names = [...board.tools.keys()]
-    expect(names).toHaveLength(31)
+    expect(names).toHaveLength(32)
     for (const name of names) {
       expect(name).toStartWith("board_")
       const old = name.slice("board_".length)
       // Some never had another name.
-      if (name !== "board_ask" && name !== "board_result" && name !== "board_change_read" && !name.startsWith("board_issue_")) await expect(board.before(`call-${old}`, alma, old, {})).rejects.toThrow(`${old} is now ${name}: call that.`)
+      if (name !== "board_ask" && name !== "board_result" && name !== "board_change_read" && name !== "board_findings" && !name.startsWith("board_issue_")) await expect(board.before(`call-${old}`, alma, old, {})).rejects.toThrow(`${old} is now ${name}: call that.`)
     }
     // A tool of that name that OpenCode does have is another plugin's.
     await board.before("call-theirs", alma, "task_list", {}, { name: "task_list" })

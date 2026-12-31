@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
-import { auditLine, auditOf, sameFinding } from "../src/action-text.ts"
+import { auditLine, auditOf, findingNotes, findingState, sameFinding } from "../src/action-text.ts"
 import { personsCall } from "../src/guard.ts"
+import { READING_RULES } from "../src/roles.ts"
 import { closeWorlds, sleep, world } from "./world.ts"
 
 afterAll(closeWorlds)
@@ -165,4 +166,131 @@ describe("a codebase audit", () => {
   test("is a person's to start and to judge", () => {
     for (const method of ["startAction", "createIssues", "dismissFinding"]) expect(personsCall(`curl -X POST http://localhost:4096/rpc/the-board/${method}`)).toContain("Only a person")
   })
+})
+
+/** A session the main agent started with a role. */
+async function withRole(w: World, role: string) {
+  const before = new Set(w.sessions.keys())
+  await w.call("board_agent_dispatch", w.session(`starter-${before.size}`), { task: "Check the fixes of the audit.", role })
+  return [...w.sessions.keys()].filter((id) => !before.has(id) && !id.includes("starter-"))[0]!
+}
+
+describe("a finding an agent says it fixed", () => {
+  test("is read by any agent, and shows as fixed and not checked, with who said so and how", async () => {
+    const w = await world()
+    await audited(w, [hole, leak, race])
+    await w.rpc("dismissFinding", { id: "F3", reason: "One writer." })
+    const alma = w.session("alma")
+    const list: string = await w.call("board_findings", alma)
+    expect(list.split("\n")[0]).toBe("Findings: 2 open")
+    for (const part of ["F1", "P0", hole.title, "src/db.ts:12", hole.body, `Suggested fix: ${hole.fix}`, "F2", leak.body]) expect(list).toContain(part)
+    expect(list).not.toContain(race.title)
+
+    await expect(w.call("board_findings", alma, { fixed: [{ id: "F1", how: " " }] })).rejects.toThrow("the commit or a sentence")
+    const answer: string = await w.call("board_findings", alma, { fixed: [{ id: "F1", how: `abc1234 binds the values in ${w.root}/src/db.ts` }, { id: "F3", how: "Gone." }, { id: "F9", how: "Gone." }] })
+    expect(answer.split("\n")[0]).toBe("Reported fixed, not checked yet: F1")
+    expect(answer).toContain("F3 is dismissed")
+    expect(answer).toContain("There is no finding F9")
+    const audit = await view(w)
+    expect(audit.open.map((finding) => finding.id)).toEqual(["F2"])
+    expect(audit.claimed.map((finding) => finding.id)).toEqual(["F1"])
+    expect(audit.closed.map((finding) => finding.id)).toEqual(["F3"])
+    const [claimed] = audit.claimed
+    expect(findingState(claimed!)).toBe("fixed, not checked yet")
+    // No folder of this machine is kept, as in a result.
+    expect(findingNotes(claimed!)).toEqual([expect.stringMatching(/^Reported by \S+: abc1234 binds the values in src\/db\.ts$/)])
+    expect(auditLine(audit)).toBe("1 open: 1 P2 · 1 fixed, not checked yet")
+    expect(await w.call("board_findings", alma)).toContain("Fixed, not checked yet:\n- F1")
+    await expect(w.rpc("startAction", { kind: "fix", finding: "F1" })).rejects.toThrow("F1 is fixed")
+    await w.call("board_findings", alma, { fixed: [{ id: "F2", how: "Closed in finally." }] })
+    expect(auditLine(await view(w))).toBe("2 fixed, not checked yet")
+  }, 30_000)
+
+  test("is confirmed by a Reviewer or the audit's agent, never by the one that reported it", async () => {
+    const w = await world()
+    const auditor = await audited(w, [hole, leak, race])
+    const alma = w.session("alma")
+    await w.call("board_findings", alma, { fixed: [{ id: "F1", how: "abc1234" }, { id: "F2", how: "abc1234" }] })
+    await expect(w.call("board_findings", alma, { confirm: ["F1"] })).rejects.toThrow("Only a Reviewer or an audit agent")
+    await expect(w.call("board_findings", w.session("bruno"), { confirm: ["F1"] })).rejects.toThrow("Only a Reviewer or an audit agent")
+
+    const reviewer = await withRole(w, "Reviewer")
+    await w.call("board_findings", reviewer, { fixed: [{ id: "F3", how: "abc1234" }] })
+    const answer: string = await w.call("board_findings", reviewer, { confirm: ["F1", "F3"] })
+    expect(answer.split("\n")[0]).toBe("Confirmed fixed: F1")
+    expect(answer).toContain("You reported F3 yourself")
+    // The audit's agent has handed in, and still confirms.
+    expect(await w.call("board_findings", auditor, { confirm: ["F2"] })).toStartWith("Confirmed fixed: F2")
+    const audit = await view(w)
+    expect(audit.claimed.map((finding) => finding.id)).toEqual(["F3"])
+    expect(audit.closed.map((finding) => [finding.id, findingState(finding)])).toEqual([["F1", "fixed"], ["F2", "fixed"]])
+    expect(findingNotes(audit.closed[0]!)).toEqual([expect.stringContaining("abc1234"), expect.stringMatching(/^Checked by \S+$/)])
+    expect(auditLine(audit)).toBe("3 fixed, 1 not checked yet")
+    // Nothing an agent can call dismisses one or takes it back.
+    expect(Object.keys((w.tool("board_findings").input as { properties: object }).properties)).toEqual(["fixed", "confirm"])
+    expect(await w.call("board_findings", alma, { fixed: [{ id: "F1", how: "Again." }] })).toContain("F1 is already fixed")
+  }, 30_000)
+
+  test("is checked by a later audit, which reopens what it finds again", async () => {
+    const w = await world()
+    await audited(w)
+    await w.call("board_findings", w.session("alma"), { fixed: [{ id: "F1", how: "abc1234" }, { id: "F2", how: "def5678" }] })
+    const { sessionID } = await w.rpc("startAction", { kind: "audit" })
+    const prompt = await w.told(sessionID, "Audit the codebase")
+    expect(prompt).toContain("F1 P0 SQL is built from the query string (`src/db.ts:12`): fixed, not checked yet")
+    expect(prompt).toContain("open or not checked yet")
+    await w.call("board_result", sessionID, { summary: "One is back.", checked: "All.", findings: [leak], fixed: ["F1"] })
+    const audit = await view(w)
+    expect(audit.claimed).toEqual([])
+    expect(audit.all.map((finding) => [finding.id, finding.state])).toEqual([["F1", "fixed"], ["F2", "open"]])
+    expect(findingNotes(audit.all[0]!)).toEqual([expect.stringContaining("abc1234"), expect.stringMatching(/^Checked by \S+$/)])
+    expect(findingNotes(audit.all[1]!)).toEqual([])
+    expect(audit.all[1]!.report).toBeUndefined()
+  }, 30_000)
+
+  test("is the human's to mark as fixed and to reopen", async () => {
+    const w = await world()
+    await audited(w, [hole, leak, race])
+    await w.call("board_findings", w.session("alma"), { fixed: [{ id: "F2", how: "abc1234" }] })
+    await w.rpc("dismissFinding", { id: "F1", fixed: true })
+    await w.rpc("dismissFinding", { id: "F2", fixed: true })
+    let audit = await view(w)
+    expect(audit.closed.map((finding) => [finding.id, findingState(finding)])).toEqual([["F1", "fixed"], ["F2", "fixed"]])
+    expect(findingNotes(audit.closed[0]!)).toEqual(["Marked as fixed by you"])
+    await expect(w.rpc("dismissFinding", { id: "F1", fixed: true })).rejects.toThrow("F1 is fixed")
+    await w.rpc("dismissFinding", { id: "F1", reopen: true })
+    await w.rpc("dismissFinding", { id: "F2", reopen: true })
+    audit = await view(w)
+    expect(audit.open).toHaveLength(3)
+    expect(audit.all.flatMap(findingNotes)).toEqual([])
+    await expect(w.rpc("dismissFinding", { id: "F1", reopen: true })).rejects.toThrow("F1 is open")
+    // A claim can be taken back the same way.
+    await w.call("board_findings", w.session("alma"), { fixed: [{ id: "F1", how: "abc1234" }] })
+    await w.rpc("dismissFinding", { id: "F1", reopen: true })
+    expect((await view(w)).claimed).toEqual([])
+  }, 30_000)
+
+  test("leaves the findings of pull request reviews alone", async () => {
+    const w = await world()
+    w.request(7)
+    await audited(w, [hole])
+    const { sessionID } = await w.rpc("startAction", { kind: "review", number: 7 })
+    await w.call("board_result", sessionID, { summary: "One problem.", checked: "All.", findings: [leak], verdict: "changes" })
+    await w.call("board_findings", w.session("alma"), { fixed: [{ id: "F1", how: "abc1234" }] })
+    const reviewer = await withRole(w, "Reviewer")
+    await w.call("board_findings", reviewer, { confirm: ["F1"] })
+    const { findings } = await w.rpc("actions")
+    expect(findings[w.url("pulls/7")]).toMatchObject([{ id: "F1", state: "open" }])
+    expect(findings.audit).toMatchObject([{ id: "F1", state: "fixed" }])
+  }, 30_000)
+
+  test("is out of reach of a session that only reads", async () => {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    const sessionID = await audited(w)
+    const refusals: string[] = []
+    for (const before of w.hooks.get("execute.before")!) await (async () => before({ id: "c1", sessionID, tool: "board_findings", input: {} }))().catch((error: Error) => refusals.push(error.message))
+    expect(refusals).toContainEqual(expect.stringContaining("only reads"))
+    expect(READING_RULES.filter((rule) => rule.effect === "allow").map((rule) => rule.action)).not.toContain("board_findings")
+  }, 30_000)
 })

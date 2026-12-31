@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { AUDIT_ONLY, auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { digest, fromOutside, type Heard } from "./outside.js"
-import { AUDIT, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { at, AUDIT, auditOf, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, reopenFinding, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput, headOf } from "./copies.js"
@@ -583,14 +583,21 @@ export function createActions({ store, services, directory, waits, record, holdi
       return { created }
     })
 
-  const dismiss = async (id: string, reason: string | undefined, reopen = false) => {
+  /** What a person decides about a finding: dismissed, fixed, or open again. */
+  const dismiss = async (id: string, reason: string | undefined, reopen = false, fixed = false) => {
     const why = reason?.trim().slice(0, 500)
-    if (!reopen && !why) throw new Error("Say why it is dismissed.")
+    if (!reopen && !fixed && !why) throw new Error("Say why it is dismissed.")
     await setFinding(id, (finding) => {
-      if (finding.state !== (reopen ? "dismissed" : "open")) throw new Error(`${id} is ${finding.state}.`)
-      finding.state = reopen ? "open" : "dismissed"
-      if (reopen) delete finding.dismissed
-      else finding.dismissed = why
+      const fits = reopen ? finding.state === "dismissed" || finding.state === "fixed" : finding.state === "open" || (fixed && !!finding.claimed)
+      if (!fits) throw new Error(`${id} is ${finding.state}.`)
+      if (reopen) {
+        reopenFinding(finding)
+        delete finding.dismissed
+      } else if (fixed) {
+        finding.state = "fixed"
+        finding.checkedBy = HUMAN
+        delete finding.claimed
+      } else Object.assign(finding, { state: "dismissed" as const, dismissed: why })
     })
     notify()
   }
@@ -611,13 +618,85 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
   }
 
+  /** What an agent writes, as the board keeps and may post it: no account's token, no ping and no folder of this machine. */
+  const cleaner = async (sessionID: string) => {
+    const folders = [(await agentRoles.get(sessionID))?.copy?.directory ?? "", directory(), (await sessionInfo(sessionID))?.directory ?? "", homedir()]
+    return (value: unknown, max = MAX_TEXT) => withoutFolders(defused(forge.accounts.redact(String(value ?? ""))), folders, homedir()).trim().slice(0, max)
+  }
+
+  /** The findings of audits in full, as far as OpenCode passes an answer on whole, and what is not checked yet. */
+  const listed = (findings: Finding[]) => {
+    const { open, claimed } = auditOf([], { [AUDIT]: findings })
+    let bytes = 0
+    const texts = open.map((finding) => {
+      const full = quoted(findingText(finding))
+      bytes += Buffer.byteLength(full)
+      return bytes > READ_BYTES ? quoted(findingText({ ...finding, body: "Call again once those above are reported.", fix: undefined })) : full
+    })
+    return [
+      `Findings: ${open.length || "none"} open`,
+      ...texts,
+      ...(claimed.length ? [`Fixed, not checked yet:\n${claimed.map((finding) => `- ${finding.id} ${finding.priority} ${finding.title}${at(finding)} (${finding.report?.by}: ${finding.report?.how})`).join("\n")}`] : []),
+    ].join("\n\n")
+  }
+
+  /**
+   * What any agent says about the findings of audits. That it fixed one is a claim, which a Reviewer or an audit's agent
+   * checks: neither that one's own, and nobody dismisses or takes one back this way. Without either, the findings as they are.
+   */
+  const report = async (sessionID: string, given: { fixed?: { id?: string; how?: string }[]; confirm?: string[] }) => {
+    const clean = await cleaner(sessionID)
+    const claims = (given.fixed ?? []).map((item) => {
+      const how = oneLine(clean(item.how, 500), 500)
+      if (!item.id || !how) throw new Error("A fixed finding needs its id and the commit or a sentence on how.")
+      return { id: item.id, how }
+    })
+    const checks = given.confirm ?? []
+    if (!claims.length && !checks.length) return listed((await store.read()).findings[AUDIT] ?? [])
+    if (checks.length && (await agentRoles.get(sessionID))?.access !== "check" && !(await store.read()).actions.some((action) => action.sessionID === sessionID && action.kind === "audit"))
+      throw new Error("Only a Reviewer or an audit agent confirms a finding. Report what you fixed in `fixed`.")
+    const agent = (await names.all())[sessionID] ?? (await names.assign(sessionID, async () => true))
+    const { reported, confirmed, left } = await store.change((book) => {
+      const all = book.findings[AUDIT] ?? []
+      const reported: string[] = []
+      const confirmed: string[] = []
+      const left: string[] = []
+      const refused = (id: string, finding: Finding | undefined) => left.push(finding ? `${id} is ${finding.state === "fixed" ? "already fixed" : finding.state}` : `There is no finding ${id}`)
+      for (const { id, how } of claims) {
+        const finding = all.find((item) => item.id === id)
+        if (finding?.state !== "open") refused(id, finding)
+        else {
+          Object.assign(finding, { state: "fixed" as const, claimed: now(), report: { by: agent, session: sessionID, how } })
+          reported.push(id)
+        }
+      }
+      for (const id of checks) {
+        const finding = all.find((item) => item.id === id)
+        if (finding?.state !== "open" && !(finding?.state === "fixed" && finding.claimed)) refused(id, finding)
+        else if (finding.report?.session === sessionID) left.push(`You reported ${id} yourself, so someone else checks it`)
+        else {
+          finding.state = "fixed"
+          finding.checkedBy = agent
+          delete finding.claimed
+          confirmed.push(id)
+        }
+      }
+      return { reported, confirmed, left }
+    })
+    const done = [...(reported.length ? [`Reported fixed, not checked yet: ${reported.join(", ")}`] : []), ...(confirmed.length ? [`Confirmed fixed: ${confirmed.join(", ")}`] : [])]
+    if (done.length) {
+      await record({ at: now(), agent, kind: "agent", text: `Audit findings. ${done.join(". ")}`.slice(0, 200), session: sessionID })
+      notify()
+    }
+    return [...(done.length ? done : ["Nothing changed"]), ...(left.length ? [`Left as they are: ${left.join(". ")}.`] : [])].join("\n")
+  }
+
   const handIn = async (sessionID: string, given: HandIn) => {
     const book = await store.read()
     const mine = book.actions.filter((item) => item.sessionID === sessionID && !opens(item))
     const action = mine.findLast((item) => !item.result)
     if (!action) throw new Error(mine.length ? "Your result is already handed in." : "The board did not ask you for a result: say it in your reply.")
-    const folders = [(await agentRoles.get(sessionID))?.copy?.directory ?? "", directory(), (await sessionInfo(sessionID))?.directory ?? "", homedir()]
-    const clean = (value: unknown, max = MAX_TEXT) => withoutFolders(defused(forge.accounts.redact(String(value ?? ""))), folders, homedir()).trim().slice(0, max)
+    const clean = await cleaner(sessionID)
     const summary = clean(given.summary)
     const checked = clean(given.checked)
     if (!summary) throw new Error("`summary` is empty.")
@@ -657,6 +736,11 @@ export function createActions({ store, services, directory, waits, record, holdi
         if (action.kind === "review" && (!settles || finding.commit === action.head)) return false
         if (fixing && action.head && at === action.head) return false
         Object.assign(finding, { state: "fixed" as const, ...(fixing ? { claimed: now() } : {}), ...(at ? { fixedIn: at } : {}) })
+        // An audit that no longer finds it has checked it, unless its own agent is the one that said so.
+        if (audit && finding.report?.session !== sessionID) {
+          delete finding.claimed
+          finding.checkedBy = stored.agent
+        }
         return true
       })
       const rejected = fixing
@@ -681,10 +765,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         const known = audit ? all.find((item) => sameFinding(item, finding)) : undefined
         if (known) {
           // What an earlier audit reported stays that finding, also a dismissed one. One that was fixed is back.
-          if (known.state === "fixed") {
-            known.state = "open"
-            delete known.fixedIn
-          }
+          if (known.state === "fixed") reopenFinding(known)
           if (finding.line) known.line = finding.line
           continue
         }
@@ -760,6 +841,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     barred,
     start,
     handIn,
+    report,
     post,
     preview,
     repository,

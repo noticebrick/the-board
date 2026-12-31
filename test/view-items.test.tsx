@@ -24,12 +24,12 @@ const reviewed: Action = {
   result: { summary: "Crashes without a street.", checked: "Read the diff.", findings: ["F1"], fixed: [] },
 }
 
-async function open({ width = 100, older = false, actions = [] as Action[] } = {}) {
+async function open({ width = 100, older = false, actions = [] as Action[], audited = [] as object[] } = {}) {
   const calls: [string, unknown][] = []
   const said = (name: string) => calls.filter(([called]) => called === name).map(([, input]) => input)
   const record = (name: string, answer: unknown) => async (input?: unknown) => (calls.push([name, input]), answer)
   const lists: HostItems = { repo: "me/app on Gitea (host)", issues: [issue], pulls: [outside, { ...outside, number: 7, url: mine.url, title: mine.title, author: "me" }] }
-  const view: ActionsView = { actions, findings: { [mine.url]: actions.length ? [{ id: "F1", priority: "P1", title: "No street", body: "It throws.", state: "open", round: 1 }] : [] }, post: {}, roles }
+  const view: ActionsView = { actions, findings: { audit: audited as never, [mine.url]: actions.length ? [{ id: "F1", priority: "P1", title: "No street", body: "It throws.", state: "open", round: 1 }] : [] }, post: {}, roles }
   const review = { url: "", number: 9, title: outside.title, state: "OPEN", draft: false, head: "abc1234", branch: "typo", base: "main", review: "NONE", conflicts: "none", checks: [], blocked: null, methods: [{ id: "merge", label: "Merge" }], files: [], fileCount: 0, additions: 0, deletions: 0, omitted: 0 }
   const api: any = {
     list: async () => ({ ...emptySnapshot, states: STATES.map(({ id, label, urgency }) => ({ id, label, urgency })), entries: [mine] }),
@@ -47,6 +47,7 @@ async function open({ width = 100, older = false, actions = [] as Action[] } = {
           closeItem: record("closeItem", {}),
           resultText: record("resultText", { text: "## Review of #7" }),
           postResult: record("postResult", { url: "link" }),
+          dismissFinding: record("dismissFinding", {}),
         }),
   }
   let web: ReturnType<typeof createWebHost> | undefined
@@ -149,4 +150,26 @@ test("a server without issues has the board as it was", async () => {
   expect(frame).not.toContain("Issues")
   expect(frame).not.toContain("Open on the repository")
   screen.dispose()
+})
+
+describe.each([
+  ["wide", 100],
+  ["narrow", 40],
+] as const)("the codebase audit, %s", (_name, width) => {
+  const audit: Action = {
+    id: "au1", kind: "audit", on: "project", title: "Codebase audit", by: "human", post: false, sessionID: "s4", agent: "Deniz", startedAt: made, finishedAt: made, state: "done", round: 1,
+    result: { summary: "One problem.", checked: "src.", findings: ["F1"], fixed: [] },
+  }
+  const claimed = { id: "F1", priority: "P1", title: "No street", body: "It throws.", state: "fixed", claimed: made, report: { by: "Alma", session: "s5", how: "abc1234" }, audit: "au1", round: 1 }
+
+  test("shows what is only said to be fixed, and marks it as fixed or reopens it", async () => {
+    const screen = await open({ width, actions: [audit], audited: [claimed] })
+    expect(await screen.press("2")).toContain("1 fixed, not checked yet")
+    const window = (await screen.click("Codebase audit")).replace(/\s+/g, " ")
+    for (const part of ["F1 · P1 · fixed, not checked yet", "Reported by Alma: abc1234", "Mark as fixed ]", "Reopen ]"]) expect(window).toContain(part)
+    await screen.click("Mark as fixed ]")
+    await screen.click("Reopen ]")
+    expect(screen.said("dismissFinding")).toEqual([{ id: "F1", fixed: true }, { id: "F1", reopen: true }])
+    screen.dispose()
+  })
 })

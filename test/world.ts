@@ -174,5 +174,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { hooks, announce, inject, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { tool: (name: string) => tools.get(name), hooks, announce, inject, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }

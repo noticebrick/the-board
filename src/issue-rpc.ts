@@ -51,6 +51,8 @@ const finding = object(
     security: bool,
     dismissed: str,
     audit: str,
+    report: object({ by: str, session: str, how: str }, ["by", "session", "how"]),
+    checkedBy: str,
     issue: object({ number: num, url: str }, ["number", "url"]),
     creating: num,
     reason: str,
@@ -138,7 +140,7 @@ export const issueMethods = {
     input: object({ ids: strings, publicOK: bool }, ["ids"]),
     output: object({ created: { type: "array", items: object({ id: str, number: num, url: str }, ["id", "number", "url"]) }, ask: strings, problem: str }, ["created"]),
   },
-  dismissFinding: { input: object({ id: str, reason: str, reopen: bool }, ["id"]), output: empty },
+  dismissFinding: { input: object({ id: str, reason: str, reopen: bool, fixed: bool }, ["id"]), output: empty },
   resultText: { input: object({ id: str }, ["id"]), output: object({ text: str }, ["text"]) },
   postResult: { input: object({ id: str, text: str }, ["id"]), output: object({ url: str }, ["url"]) },
 } as const

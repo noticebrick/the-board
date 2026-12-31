@@ -1,4 +1,4 @@
-import { auditLine, auditOf, numberIn, publicQuestion, type Action, type Audit, type Finding } from "../action-text.js"
+import { auditLine, auditOf, findingNotes, findingState, numberIn, publicQuestion, type Action, type Audit, type Finding } from "../action-text.js"
 import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { fileParts } from "./files.js"
@@ -96,6 +96,9 @@ export function createAudit(ctx: WindowContext, ui: UiLibrary, host: Host) {
     if (typed?.trim()) await change(feed, { id: finding.id, reason: typed.trim() }, `Dismissed ${finding.id}`, `Could not dismiss ${finding.id}`)
   }
 
+  const markFixed = (feed: Feed, id: string) => change(feed, { id, fixed: true }, `Marked ${id} as fixed`, `Could not mark ${id} as fixed`)
+  const reopen = (feed: Feed, id: string) => change(feed, { id, reopen: true }, `Reopened ${id}`, `Could not reopen ${id}`)
+
   type Where = { feed: Feed; audit: Audit; back(): void; leave(): void }
 
   const on = (view: View, run: () => void) => view.Handler(() => run())
@@ -135,6 +138,7 @@ export function createAudit(ctx: WindowContext, ui: UiLibrary, host: Host) {
   const finding = (view: View, where: Where, item: Finding) => {
     const { feed, audit, back, leave } = where
     const open = item.state === "open"
+    const idle = audit.fix(item.id)?.state !== "working"
     const unfolded = toggled.has(`finding:${item.id}`)
     const fix = audit.fix(item.id)
     const head = `${item.id} · ${item.priority}`
@@ -144,11 +148,12 @@ export function createAudit(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ui.row({ w: "full", gap: 8, align: "center" }, [
           open && !item.issue ? ui.checkbox({ key: `pick:${item.id}`, text: head, checked: picked.has(item.id), onChange: on(view, () => toggle(picked, item.id)) }) : muted(head, { wrap: false }),
           item.security ? ui.badge({ text: "security", variant: "subtle" }) : null,
-          open ? null : muted(item.state),
+          open ? null : muted(findingState(item)),
         ]),
         ui.text(fitted(item.title, 34), { size: 13, lineHeight: 18, weight: "medium", color: open ? "text-strong" : "text-muted", wrap: true, selectable: true }),
         place ? muted(fitted(place, 34), { selectable: true }) : null,
         item.dismissed ? muted(fitted(`Dismissed: ${item.dismissed}`, 34)) : null,
+        ...findingNotes(item).map((note) => muted(fitted(note, 34), { selectable: true })),
         ...(unfolded ? [ui.markdown({ source: item.body, size: "normal" }), item.fix ? ui.markdown({ source: `Suggested fix: ${item.fix}`, size: "normal" }) : null] : []),
         fix ? statusRow(ui, fix, audit.all, 11) : null,
         ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
@@ -158,9 +163,10 @@ export function createAudit(ctx: WindowContext, ui: UiLibrary, host: Host) {
             : open
               ? link(view, `create:${item.id}`, "Create issue", () => void createIssues(feed, [item.id], back), "neutral")
               : null,
-          open && fix?.state !== "working" ? link(view, `fix:${item.id}`, "Fix", () => host.start(feed, item, back), "neutral") : null,
-          open && fix?.state !== "working" ? link(view, `dismiss:${item.id}`, "Dismiss", () => void dismiss(feed, item, back)) : null,
-          item.state === "dismissed" ? link(view, `reopen:${item.id}`, "Reopen", () => void change(feed, { id: item.id, reopen: true }, `Reopened ${item.id}`, `Could not reopen ${item.id}`)) : null,
+          open && idle ? link(view, `fix:${item.id}`, "Fix", () => host.start(feed, item, back), "neutral") : null,
+          (open && idle) || item.claimed ? link(view, `fixed:${item.id}`, "Mark as fixed", () => void markFixed(feed, item.id)) : null,
+          open && idle ? link(view, `dismiss:${item.id}`, "Dismiss", () => void dismiss(feed, item, back)) : null,
+          item.state === "dismissed" || item.state === "fixed" ? link(view, `reopen:${item.id}`, "Reopen", () => void reopen(feed, item.id)) : null,
           ...(fix ? ways(view, where, fix) : []),
         ]),
       ]),
@@ -204,6 +210,8 @@ export function createAudit(ctx: WindowContext, ui: UiLibrary, host: Host) {
           ...runs.map((action) => run(view, where, action)),
           audit.open.length ? heading(count(audit.open.length, "open finding")) : audit.handedIn ? muted("No open findings.") : null,
           ...audit.open.map((item) => finding(view, where, item)),
+          audit.claimed.length ? heading(`${audit.claimed.length} fixed, not checked yet`) : null,
+          ...audit.claimed.map((item) => finding(view, where, item)),
           audit.closed.length ? ui.row({ w: "full" }, [link(view, "closed-findings", `${older ? "Hide" : "Show"} ${audit.closed.length} fixed or dismissed`, () => toggle(toggled, "closed"))]) : null,
           ...(older ? audit.closed.map((item) => finding(view, where, item)) : []),
         ]),

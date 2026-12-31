@@ -120,6 +120,21 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
 
   const line = { type: "string" }
   editor.add({
+    name: "board_findings",
+    options: { codemode: false },
+    description: "Findings of the codebase audit. With no input it lists the open ones. Report the ones you fixed in `fixed`.",
+    input: {
+      type: "object",
+      properties: {
+        fixed: { type: "array", items: { type: "object", properties: { id: line, how: { type: "string", description: "The commit, or a sentence on how." } }, required: ["id", "how"], additionalProperties: false } },
+        confirm: { type: "array", items: line, description: "For a Reviewer or audit agent: ids you checked are fixed." },
+      },
+      additionalProperties: false,
+    },
+    execute: async (input, context) => text(await actions.report((await owner(context.sessionID)).sessionID, input as Parameters<Actions["report"]>[1])),
+  })
+
+  editor.add({
     name: "board_result",
     options: { codemode: false },
     description:

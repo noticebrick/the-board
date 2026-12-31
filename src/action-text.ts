@@ -60,6 +60,10 @@ export type Finding = {
   dismissed?: string
   /** The audit that found it first. */
   audit?: string
+  /** Of an audit's finding: the agent that said it fixed it, and the commit or how. `claimed` stays until it is checked. */
+  report?: { by: string; session: string; how: string }
+  /** Who checked that it is fixed: an agent's name, or HUMAN. */
+  checkedBy?: string
   /** The issue made from it. */
   issue?: { number: number; url: string }
   /** When an issue was being made, so that one cut off is looked for before another is made. */
@@ -151,7 +155,25 @@ export const openFindings = (findings: Finding[]) => findings.filter(stands).toS
 /** What keeps a pull request from being clean: a P3 does not, and a fix nobody has reviewed still does. */
 export const blocking = (findings: Finding[]) => openFindings(findings.filter((finding) => finding.priority !== "P3").map((finding) => (finding.claimed ? { ...finding, state: "open" as const } : finding)))
 
-export const findingState = (finding: Finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state]
+export const findingState = (finding: Finding) => (unchecked(finding) ? "fixed, not checked yet" : { open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" }[finding.state])
+
+/** An audit's finding that is only said to be fixed. One of a pull request waits for its next review and reads as fixed. */
+const unchecked = (finding: Finding) => !!finding.audit && finding.state === "fixed" && !!finding.claimed
+
+/** Who said a finding of an audit is fixed, and who checked it. */
+export const findingNotes = ({ report, checkedBy }: Finding) => [
+  ...(report ? [`Reported by ${report.by}: ${report.how}`] : []),
+  ...(checkedBy ? [checkedBy === HUMAN ? "Marked as fixed by you" : `Checked by ${checkedBy}`] : []),
+]
+
+/** Takes back that a finding of an audit is fixed. */
+export function reopenFinding(finding: Finding) {
+  finding.state = "open"
+  delete finding.fixedIn
+  delete finding.claimed
+  delete finding.report
+  delete finding.checkedBy
+}
 
 const identity = (url: string) => url.replace(/^https?:\/\//i, "").replace("/-/", "/").replace(/\/+$/, "").toLowerCase()
 
@@ -269,7 +291,8 @@ export function auditOf(actions: Action[], findings: Record<string, Finding[]>) 
     handedIn: runs.find((action) => action.result),
     working: runs.find((action) => action.state === "working"),
     open: openFindings(found),
-    closed: found.filter((finding) => !stands(finding)),
+    claimed: found.filter(unchecked),
+    closed: found.filter((finding) => !stands(finding) && !unchecked(finding)),
     all: found,
     /** The newest fix of a finding. */
     fix: (id: string) => actions.find((action) => action.finding === id),
@@ -282,7 +305,11 @@ export type Audit = ReturnType<typeof auditOf>
 export function auditLine(audit: Audit): string {
   if (!audit.latest) return "An agent reads the whole repository and reports what is wrong."
   if (audit.latest.state !== "done") return standing(audit.latest, audit.all)
-  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority] as const).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings"
+  const open = audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority] as const).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : ""
+  const waiting = audit.claimed.length
+  const fixed = waiting + audit.closed.filter((finding) => finding.state === "fixed").length
+  const done = !fixed ? "" : !waiting ? `${fixed} fixed` : waiting === fixed ? `${fixed} fixed, not checked yet` : `${fixed} fixed, ${waiting} not checked yet`
+  return [open, done].filter(Boolean).join(" · ") || "No open findings"
 }
 
 /** What is asked before an issue of a security finding is made where everyone can read it. */
