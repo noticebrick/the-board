@@ -576,6 +576,16 @@ describe("a subagent that a provider error stopped", () => {
     expect(await r.fail("sub")).toBe(false)
   })
 
+  test("is dropped with its own subagent's when the human stops the main agent", async () => {
+    const r = await family()
+    r.add("deep", { agent: "alma", root: "alma", parent: "sub", subagent: "Read the docs" })
+    await r.fail("deep")
+    await r.control.interrupted("alma", "user")
+    await r.pass(HOUR)
+    expect(r.woken()).toEqual([])
+    expect(r.control.view("p")).toEqual({})
+  })
+
   test("is dropped when the human stops or archives its main agent", async () => {
     const r = await family()
     await r.fail("sub")

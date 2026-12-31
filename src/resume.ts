@@ -426,10 +426,10 @@ export class ResumeControl {
         return
       }
       this.drop(sessionID)
-      for (const child of this.children(sessionID)) {
-        this.drop(child.sessionID)
-        if (resumable(child)) await this.tell(child, "The human stopped you.", false)
-      }
+      // Also the subagents of its subagents.
+      const under = Object.values(this.state.entries).filter((other) => other.parent === sessionID || other.root === sessionID)
+      for (const child of under) this.drop(child.sessionID)
+      for (const child of under) if (resumable(child)) await this.tell(child, "The human stopped you.", false)
     })
   }
 
