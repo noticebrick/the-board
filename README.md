@@ -167,6 +167,9 @@ Each row has the button that fits it now, and the rest are in its menu:
 | Both         | Comment     | Your text is posted as you typed it.                                                                   |
 | Both         | Close       | Closes it on the host, after a confirmation.                                                           |
 
+The agent that has a pull request is the one that opened it with `board_pr_create`, or one that tracks a pull request the
+board's account wrote. It gets the fix and the reviews.
+
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
 "Review PR #7". Merging stays where it was: yours, in the review window.
 

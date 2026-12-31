@@ -10,6 +10,8 @@ export type Entry = {
   note: string
   sessionID: string | null
   updatedAt: number
+  /** The owner opened it with board_pr_create. */
+  opened?: boolean
   /** The name of the agent whose session owns it. Filled in when the board is read, never stored. */
   agent?: string | null
 }
@@ -48,11 +50,11 @@ export class BoardStore extends JsonStore<Board> {
     })
   }
 
-  update(input: { url: string; task: string; title: string; state: StateID; note?: string }, sessionID: string | null) {
+  update(input: { url: string; task: string; title: string; state: StateID; note?: string; opened?: boolean }, sessionID: string | null) {
     return this.exclusive(() => this.apply(input, sessionID))
   }
 
-  private async apply(input: { url: string; task: string; title: string; state: StateID; note?: string }, sessionID: string | null) {
+  private async apply(input: { url: string; task: string; title: string; state: StateID; note?: string; opened?: boolean }, sessionID: string | null) {
     await this.refresh()
     if (!STATE_IDS.includes(input.state)) throw new Error(`unknown state ${input.state}`)
     const title = input.title.trim()
@@ -70,6 +72,7 @@ export class BoardStore extends JsonStore<Board> {
     entry.state = input.state
     if (input.note !== undefined) entry.note = input.note.trim()
     if (!entry.sessionID) entry.sessionID = sessionID
+    if (input.opened && entry.sessionID === sessionID) entry.opened = true
     if (changed) entry.updatedAt = Date.now()
     await this.save()
     return { entry, created, changed }

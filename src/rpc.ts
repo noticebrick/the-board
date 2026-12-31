@@ -30,6 +30,7 @@ const entry = {
     note: { type: "string" },
     sessionID: { type: ["string", "null"] },
     updatedAt: { type: "number" },
+    opened: { type: "boolean" },
     agent: { type: ["string", "null"] },
   },
   required: ["url", "pr", "task", "title", "state", "note", "sessionID", "updatedAt"],

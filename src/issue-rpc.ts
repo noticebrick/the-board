@@ -58,6 +58,7 @@ const action = object(
     state: { enum: ["working", "done", "stopped"] },
     reason: str,
     head: str,
+    ours: bool,
     round: num,
     result: object({ summary: str, checked: str, findings: strings, fixed: strings }, ["summary", "checked", "findings", "fixed"]),
     model: str,

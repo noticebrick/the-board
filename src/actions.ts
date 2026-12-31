@@ -5,13 +5,14 @@ import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git } from "./copies.js"
 import type { Stop } from "./dispatches.js"
-import { prInfo } from "./forge.js"
+import { login, parsePr, prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
 import { readFiles } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import { signed } from "./made-with.js"
 import { findRole, type Role } from "./roles.js"
 import { Serial } from "./serial.js"
+import type { Entry } from "./store.js"
 import { atWork, launch, startsOf } from "./tools/agents.js"
 import type { Services } from "./tools/context.js"
 
@@ -111,6 +112,14 @@ export function createActions({ store, services, directory, waits, record, holdi
 
   const entryOf = async (url: string) => (await services.store.list()).find((entry) => entry.url === url)
 
+  const byBoard = (url: string, author: string) => login(forge, parsePr(url)).then((name) => name.toLowerCase() === author.toLowerCase(), () => false)
+
+  /**
+   * The agent that has a pull request: the one that opened it, or the one tracking one the board's account wrote. Any agent can
+   * put a stranger's pull request on the board by looking at it, which gives it no part in its fixes and reviews.
+   */
+  const ownerIn = (entry: Entry | undefined, ours: boolean) => (entry && (ours || entry.opened) ? (entry.sessionID ?? undefined) : undefined)
+
   const asking = async (sessionID: string) => (await services.questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending")
 
   const move = async (action: Action, status: "working" | "completed" | "blocked", note?: string) => {
@@ -183,13 +192,15 @@ export function createActions({ store, services, directory, waits, record, holdi
       }
       const post = kind === "implement" ? false : (request.post ?? book.post[kind] ?? false)
       const instruction = request.instruction?.trim() || undefined
+      const ours = on === "pr" && (await byBoard(target.url, target.author))
       const entry = kind === "fix" ? await entryOf(target.url) : undefined
       let owner: { sessionID: string; agent: string } | undefined
-      if (entry?.sessionID) {
-        const session = await sessionInfo(entry.sessionID)
-        const copy = (await agentRoles.get(entry.sessionID))?.copy
+      const theirs = ownerIn(entry, ours)
+      if (theirs) {
+        const session = await sessionInfo(theirs)
+        const copy = (await agentRoles.get(theirs))?.copy
         if (session && !session.time?.archived && !session.parentID && (!copy || (await has(copy.directory, "HEAD"))))
-          owner = { sessionID: entry.sessionID, agent: await names.assign(entry.sessionID, async () => true) }
+          owner = { sessionID: theirs, agent: await names.assign(theirs, async () => true) }
       }
       // Only a commit on a branch of this repository was put there by someone who may write to it. When the host does not say so,
       // the commit is a stranger's.
@@ -228,6 +239,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         startedAt: now(),
         state: "working",
         ...(target.head ? { head: target.head } : {}),
+        ...(ours ? { ours } : {}),
         round: before.length + 1,
       }
       await tasks.upsert(
@@ -366,7 +378,7 @@ export function createActions({ store, services, directory, waits, record, holdi
 
     // The agent that has the pull request gets the review once, from here: its watcher skips what the board's account writes.
     if (action.kind === "review" && action.url) {
-      const owner = (await entryOf(action.url))?.sessionID
+      const owner = ownerIn(await entryOf(action.url), !!action.ours)
       if (owner && owner !== sessionID) {
         queue.deliver({ id: `result:${action.id}`, projectID, sessionID: owner, text: `# ${action.agent} reviewed PR #${action.number}\n\n${action.url}\n\n${message(done.action, done.findings)}` })
       }

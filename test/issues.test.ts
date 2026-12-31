@@ -276,12 +276,12 @@ async function world() {
   const task = async (id: string) => ((await storage.get(`tasks/${projectID}`)) as any[]).find((item) => item.id === id)
 
   /** A pull request with a commit of its own, which the stand-in serves as its head. */
-  const request = (number: number) => {
+  const request = (number: number, author?: string) => {
     git(root, "checkout", "-q", "-b", `topic-${number}`)
     const sha = commit(root, `file${number}.ts`, "one\ntwo\nthree")
     const patch = git(root, "diff", "HEAD~1")
     git(root, "checkout", "-q", "-")
-    forge.pull(number, `Change ${number}`, { head: sha, branch: `topic-${number}`, patch: `${patch}\n` })
+    forge.pull(number, `Change ${number}`, { head: sha, branch: `topic-${number}`, patch: `${patch}\n`, author })
     return sha
   }
 
@@ -367,7 +367,7 @@ describe("review", () => {
 
   test("is handed in once, posted once on the changed lines, and reaches the agent of the PR once", async () => {
     const w = await world()
-    const sha = w.request(7)
+    const sha = w.request(7, "bot")
     const owner = w.session("owner")
     await w.call("board_task_update", owner, { id: "work", title: "Work", status: "working" })
     await w.call("board_pr_status", owner, { url: w.url("pulls/7"), task: "work" })
@@ -465,9 +465,35 @@ describe("review", () => {
     expect(w.forge.reviews(7)).toHaveLength(0)
   }, 10_000)
 
-  test("remembers whether to post, and a fix goes to the agent that has the PR", async () => {
+  test("an agent that only tracks another's pull request gets neither its fix nor its review", async () => {
     const w = await world()
     w.request(7)
+    ;(w.forge.pulls[0]!.head as { repo?: unknown }).repo = { full_name: "eve/app" }
+    const looker = w.session("looker")
+    await w.call("board_task_update", looker, { id: "look", title: "Look", status: "working" })
+    await w.call("board_pr_status", looker, { url: w.url("pulls/7"), task: "look" })
+    await expect(w.rpc("startAction", { kind: "fix", number: 7, instruction: "Tidy it." })).rejects.toThrow("not on a branch of this repository")
+    const review = await w.rpc("startAction", { kind: "review", number: 7 })
+    await w.call("board_result", review.sessionID, result())
+    await sleep(100)
+    expect(w.prompts.filter((item) => item.sessionID === looker)).toEqual([])
+  })
+
+  test("the agent that opened a pull request has it, whoever the host then names as its author", async () => {
+    const w = await world()
+    git(w.root, "branch", "mine")
+    const maker = w.session("maker")
+    await w.call("board_task_update", maker, { id: "work", title: "Work", status: "working" })
+    await w.call("board_pr_create", maker, { title: "Mine", body: "It.", task: "work", head: "mine", note: "Mine" })
+    const made = w.forge.pulls[0]!
+    made.user = { login: "renamed" }
+    const fix = await w.rpc("startAction", { kind: "fix", number: made.number, instruction: "Tidy it." })
+    expect(fix.sessionID).toBe(maker)
+  })
+
+  test("remembers whether to post, and a fix goes to the agent that has the PR", async () => {
+    const w = await world()
+    w.request(7, "bot")
     const owner = w.session("owner")
     await w.call("board_task_update", owner, { id: "work", title: "Work", status: "working" })
     await w.call("board_pr_status", owner, { url: w.url("pulls/7"), task: "work" })

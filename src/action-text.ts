@@ -61,6 +61,8 @@ export type Action = {
   reason?: string
   /** The commit of the pull request the work started from. */
   head?: string
+  /** The board's account is the author of the pull request. */
+  ours?: boolean
   round: number
   result?: Result
   model?: string
