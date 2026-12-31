@@ -175,6 +175,137 @@ var BLANK = /\{\{\s*([^{}]*?[^{}\s])\s*\}\}/g;
 var blanksOf = (task2) => [...new Set([...task2.matchAll(BLANK)].map((match) => match[1]))];
 var fillBlanks = (task2, values) => task2.replace(BLANK, (whole, name) => Object.hasOwn(values, name) ? values[name] : whole);
 
+// src/action-text.ts
+var KINDS = {
+  implement: { label: "Implement", doing: "implementing", done: "implemented", role: "builtin:worker", access: ["full"] },
+  investigate: { label: "Investigate", doing: "investigating", done: "investigated", role: "builtin:reviewer", access: ["check", "plan"] },
+  review: { label: "Review", doing: "reviewing", done: "reviewed", role: "builtin:reviewer", access: ["check"] },
+  fix: { label: "Fix", doing: "fixing", done: "fixed", role: "builtin:worker", access: ["full"] },
+  audit: { label: "Audit", doing: "auditing", done: "audited", role: "builtin:reviewer", access: ["check"] }
+};
+var ACTION_KINDS = Object.keys(KINDS);
+var AUDIT = "audit";
+var ASK_KINDS = ["implement", "investigate", "review", "fix"];
+var ASK_ON = { implement: "issue", investigate: "issue", review: "pr", fix: "pr" };
+var ASK_LABELS = { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" };
+var PRIORITIES = ["P0", "P1", "P2", "P3"];
+function actionsFor(on, state = {}) {
+  if (on === "issue")
+    return { main: "implement", more: ["investigate"] };
+  if (state.broken)
+    return { main: "fix", more: ["review"] };
+  if (!state.reviewed)
+    return { main: "review", more: ["fix"] };
+  return { more: ["review", "fix"] };
+}
+var stands = (finding) => finding.state === "open" || finding.state === "rejected";
+var openFindings = (findings) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority));
+var findingState = (finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state];
+var identity = (url) => url.replace(/^https?:\/\//i, "").replace("/-/", "/").replace(/\/+$/, "").toLowerCase();
+var sameURL = (a, b) => !!a && !!b && identity(a) === identity(b);
+var findingsOf = (findings, url) => Object.entries(findings).flatMap(([key, list]) => sameURL(key, url) ? list : []);
+function workOn(url, actions, findings) {
+  const own = actions.filter((action) => sameURL(action.url, url));
+  const found = findingsOf(findings, url);
+  return { actions: own, working: own.filter((action) => action.state === "working"), latest: own[0], findings: found, open: openFindings(found) };
+}
+var reviewedAt = (work, head) => work.actions.some((action) => action.kind === "review" && !!action.result && (!head || !action.head || action.head === head));
+function buttonsFor(on, work, state = {}) {
+  const fitting = actionsFor(on, { reviewed: reviewedAt(work, state.head), broken: state.broken || work.open.length > 0 });
+  const busy = (kind) => work.working.some((action) => action.kind === kind);
+  return {
+    main: work.working.length || !fitting.main ? undefined : fitting.main,
+    more: [...work.working.length && fitting.main ? [fitting.main] : [], ...fitting.more].filter((kind) => !busy(kind))
+  };
+}
+var holding = (view, url) => {
+  const held = !!view?.holds?.some((item) => sameURL(item, url));
+  const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1];
+  const skips = held ? [] : (Object.entries(view?.skips ?? {}).find(([item]) => sameURL(item, url))?.[1] ?? []).slice(0, 5);
+  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined, note: held ? HELD : waiting, skips };
+};
+var skipLabel = (check) => `Do not wait for ${check}`;
+var skipQuestion = (number, check) => ({
+  title: `Merge #${number} without ${check}?`,
+  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`
+});
+var HOLD = "Hold: do not merge by itself";
+var RELEASE = "Release the hold";
+var HELD = "On hold: the board does not merge it";
+var BROKEN = ["resolving_conflicts", "fixing_ci"];
+var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
+var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
+var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
+var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.outside || action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve" || (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
+function statusLine(action, findings = []) {
+  return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings);
+}
+function standing(action, findings) {
+  const which = action.finding ? ` ${action.finding}` : "";
+  const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : "";
+  if (action.state === "working")
+    return [`${action.agent} is ${KINDS[action.kind].doing}${which}`, round].filter(Boolean).join(" · ");
+  if (action.state === "stopped")
+    return `${action.agent} stopped: ${action.reason ?? "no result"}`;
+  const head = `${KINDS[action.kind].done[0].toUpperCase()}${KINDS[action.kind].done.slice(1)}${which} by ${action.agent}`;
+  if (action.kind === "implement" || action.finding)
+    return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head;
+  const own = findings.filter((finding) => action.result?.findings.includes(finding.id));
+  if (action.kind === "audit")
+    return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`;
+  const what = action.kind === "review" ? outcome(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
+  return [head, round, what, action.outside ? "does not count" : "", action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
+}
+var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" };
+var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result", audit: "" };
+function auditOf(actions, findings) {
+  const found = findings[AUDIT] ?? [];
+  const runs = actions.filter((action) => action.kind === "audit");
+  return {
+    latest: runs[0],
+    handedIn: runs.find((action) => action.result),
+    working: runs.find((action) => action.state === "working"),
+    open: openFindings(found),
+    closed: found.filter((finding) => !stands(finding)),
+    all: found,
+    fix: (id) => actions.find((action) => action.finding === id)
+  };
+}
+function auditLine(audit) {
+  if (!audit.latest)
+    return "An agent reads the whole repository and reports what is wrong.";
+  if (audit.latest.state !== "done")
+    return standing(audit.latest, audit.all);
+  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings";
+}
+var publicQuestion = (ids) => `${ids.join(", ")} ${ids.length === 1 ? "is a security finding" : "are security findings"} and the repository is public, so anyone can read the issue.`;
+function parseLimit(typed) {
+  const text = typed.trim().replace(/^\$/, "").trim();
+  if (!text)
+    return;
+  const amount = Number(text);
+  return amount > 0 && Number.isFinite(amount) ? amount : NaN;
+}
+var FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request.";
+var startHint = (kind, owner) => ({
+  audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
+  implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
+  investigate: "A new agent looks for the cause and reports it here.",
+  review: "A new agent checks the pull request and reports its findings here.",
+  fix: owner ? `${owner} has this pull request and gets the work.` : "A new agent fixes the findings, failing checks and conflicts, and pushes to the pull request. Comments are not passed on: say below what else to change."
+})[kind];
+var noWriteAccess = (author) => `${author} has no write access to this repository.`;
+var goalFromIssue = (number, title, url) => `Resolve issue #${number}: ${title}
+${url}`;
+var issueOfGoal = (text) => Number(/^Resolve issue #(\d+):[^\n]*\n\S+\/issues\/\1(?!\d)/.exec(text)?.[1]) || undefined;
+var tally = (findings) => findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")})` : "no findings";
+var outcome = (findings, verdict) => {
+  if (verdict === "unread")
+    return findings.length ? `${tally(findings)}, not all read` : "could not read all of it";
+  return verdict === "changes" && !findings.length ? "not approved" : tally(findings);
+};
+var SEP = String.raw`(?:\\|/|%5c|%2f)`;
+
 // src/patch.ts
 function wholePatch(file, patch) {
   const body = patch.endsWith(`
@@ -307,7 +438,7 @@ var taskTone2 = (status) => {
   const tone = taskTone(status);
   return tone === "muted" ? undefined : tone;
 };
-function outcome(row) {
+function outcome2(row) {
   if (row.overBudget)
     return { ok: false, text: "Over memory budget" };
   if (row.timedOut)
@@ -931,135 +1062,6 @@ function createExtras(now, onChange) {
   };
 }
 
-// src/action-text.ts
-var KINDS = {
-  implement: { label: "Implement", doing: "implementing", done: "implemented", role: "builtin:worker", access: ["full"] },
-  investigate: { label: "Investigate", doing: "investigating", done: "investigated", role: "builtin:reviewer", access: ["check", "plan"] },
-  review: { label: "Review", doing: "reviewing", done: "reviewed", role: "builtin:reviewer", access: ["check"] },
-  fix: { label: "Fix", doing: "fixing", done: "fixed", role: "builtin:worker", access: ["full"] },
-  audit: { label: "Audit", doing: "auditing", done: "audited", role: "builtin:reviewer", access: ["check"] }
-};
-var ACTION_KINDS = Object.keys(KINDS);
-var AUDIT = "audit";
-var ASK_KINDS = ["implement", "investigate", "review", "fix"];
-var ASK_ON = { implement: "issue", investigate: "issue", review: "pr", fix: "pr" };
-var ASK_LABELS = { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" };
-var PRIORITIES = ["P0", "P1", "P2", "P3"];
-function actionsFor(on, state = {}) {
-  if (on === "issue")
-    return { main: "implement", more: ["investigate"] };
-  if (state.broken)
-    return { main: "fix", more: ["review"] };
-  if (!state.reviewed)
-    return { main: "review", more: ["fix"] };
-  return { more: ["review", "fix"] };
-}
-var stands = (finding) => finding.state === "open" || finding.state === "rejected";
-var openFindings = (findings) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority));
-var findingState = (finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state];
-var sameURL = (a, b) => !!a && a.toLowerCase() === b.toLowerCase();
-function workOn(url, actions, findings) {
-  const own = actions.filter((action) => sameURL(action.url, url));
-  const found = Object.entries(findings).find(([key]) => sameURL(key, url))?.[1] ?? [];
-  return { actions: own, working: own.filter((action) => action.state === "working"), latest: own[0], findings: found, open: openFindings(found) };
-}
-var reviewedAt = (work, head) => work.actions.some((action) => action.kind === "review" && !!action.result && (!head || !action.head || action.head === head));
-function buttonsFor(on, work, state = {}) {
-  const fitting = actionsFor(on, { reviewed: reviewedAt(work, state.head), broken: state.broken || work.open.length > 0 });
-  const busy = (kind) => work.working.some((action) => action.kind === kind);
-  return {
-    main: work.working.length || !fitting.main ? undefined : fitting.main,
-    more: [...work.working.length && fitting.main ? [fitting.main] : [], ...fitting.more].filter((kind) => !busy(kind))
-  };
-}
-var holding = (view, url) => {
-  const held = !!view?.holds?.some((item) => sameURL(item, url));
-  const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1];
-  const skips = held ? [] : (Object.entries(view?.skips ?? {}).find(([item]) => sameURL(item, url))?.[1] ?? []).slice(0, 5);
-  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined, note: held ? HELD : waiting, skips };
-};
-var skipLabel = (check) => `Do not wait for ${check}`;
-var skipQuestion = (number, check) => ({
-  title: `Merge #${number} without ${check}?`,
-  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`
-});
-var HOLD = "Hold: do not merge by itself";
-var RELEASE = "Release the hold";
-var HELD = "On hold: the board does not merge it";
-var BROKEN = ["resolving_conflicts", "fixing_ci"];
-var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
-var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
-var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
-var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.outside || action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve" || (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
-function statusLine(action, findings = []) {
-  return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings);
-}
-function standing(action, findings) {
-  const which = action.finding ? ` ${action.finding}` : "";
-  const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : "";
-  if (action.state === "working")
-    return [`${action.agent} is ${KINDS[action.kind].doing}${which}`, round].filter(Boolean).join(" · ");
-  if (action.state === "stopped")
-    return `${action.agent} stopped: ${action.reason ?? "no result"}`;
-  const head = `${KINDS[action.kind].done[0].toUpperCase()}${KINDS[action.kind].done.slice(1)}${which} by ${action.agent}`;
-  if (action.kind === "implement" || action.finding)
-    return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head;
-  const own = findings.filter((finding) => action.result?.findings.includes(finding.id));
-  if (action.kind === "audit")
-    return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`;
-  const what = action.kind === "review" ? outcome2(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
-  return [head, round, what, action.outside ? "does not count" : "", action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
-}
-var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" };
-var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result", audit: "" };
-function auditOf(actions, findings) {
-  const found = findings[AUDIT] ?? [];
-  const runs = actions.filter((action) => action.kind === "audit");
-  return {
-    latest: runs[0],
-    handedIn: runs.find((action) => action.result),
-    working: runs.find((action) => action.state === "working"),
-    open: openFindings(found),
-    closed: found.filter((finding) => !stands(finding)),
-    all: found,
-    fix: (id) => actions.find((action) => action.finding === id)
-  };
-}
-function auditLine(audit) {
-  if (!audit.latest)
-    return "An agent reads the whole repository and reports what is wrong.";
-  if (audit.latest.state !== "done")
-    return standing(audit.latest, audit.all);
-  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings";
-}
-var publicQuestion = (ids) => `${ids.join(", ")} ${ids.length === 1 ? "is a security finding" : "are security findings"} and the repository is public, so anyone can read the issue.`;
-function parseLimit(typed) {
-  const text = typed.trim().replace(/^\$/, "").trim();
-  if (!text)
-    return;
-  const amount = Number(text);
-  return amount > 0 && Number.isFinite(amount) ? amount : NaN;
-}
-var FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request.";
-var startHint = (kind, owner) => ({
-  audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
-  implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
-  investigate: "A new agent looks for the cause and reports it here.",
-  review: "A new agent checks the pull request and reports its findings here.",
-  fix: owner ? `${owner} has this pull request and gets the work.` : "A new agent fixes the findings, failing checks and conflicts, and pushes to the pull request. Comments are not passed on: say below what else to change."
-})[kind];
-var noWriteAccess = (author) => `${author} has no write access to this repository.`;
-var goalFromIssue = (number, title, url) => `Resolve issue #${number}: ${title}
-${url}`;
-var issueOfGoal = (text) => Number(/^Resolve issue #(\d+):[^\n]*\n\S+\/issues\/\1(?!\d)/.exec(text)?.[1]) || undefined;
-var tally = (findings) => findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")})` : "no findings";
-var outcome2 = (findings, verdict) => {
-  if (verdict === "unread")
-    return findings.length ? `${tally(findings)}, not all read` : "could not read all of it";
-  return verdict === "changes" && !findings.length ? "not approved" : tally(findings);
-};
-var SEP = String.raw`(?:\\|/|%5c|%2f)`;
-
 // src/goals.ts
 var awaitsCause = (goal) => goal.kind === "bug" && !goal.conclusion && goal.steps.length > 0 && goal.steps.every((step) => step.state === "done" || step.state === "cancelled");
 
@@ -1624,6 +1626,7 @@ function auditRow(kit, acts, act) {
   const button = audit.working ? null : ui.button({ key: "audit:start", text: "Audit", label: "Audit the codebase", size: "small", variant: "neutral", onPress: on(act.startAudit) });
   return kit.listRow({ key: "audit", ...kit.pressable("Codebase audit", act.audit) }, ui.icon("magnifying-glass", { size: 16, color: "icon-weak" }), [kit.title("Codebase audit"), latest && latest.state !== "done" ? statusRow(ui, latest, audit.all, 11) : kit.small(auditLine(audit)), narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null], [narrow ? null : button]);
 }
+var cutNote = (kit, what) => kit.strip({ key: `cut:${what}`, direction: "row", px: 16, py: 6 }, [kit.muted(`The host has more open ${what} than are listed here`, { grow: 1, shrink: true, minW: 0 })]);
 function drawIssues(kit, data, act) {
   const { ui, on } = kit;
   const { items, acts } = data;
@@ -1642,7 +1645,8 @@ function drawIssues(kit, data, act) {
   ]);
   if (!items.issues.length)
     return body([audit, head, kit.message("info", "No open issues", "Open issues of the repository appear here")]);
-  return body([audit, head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))]);
+  const more = items.cut?.issues ? cutNote(kit, "issues") : null;
+  return body([audit, head, more, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))]);
 }
 function drawOtherPulls(kit, data, entries, act) {
   const others = otherPulls(data.items, entries);
@@ -1650,6 +1654,7 @@ function drawOtherPulls(kit, data, entries, act) {
     return null;
   return kit.ui.col({ key: "others", w: "full" }, [
     kit.listHeading("Open on the repository", others.length),
+    data.items?.cut?.pulls ? cutNote(kit, "pull requests") : null,
     ...others.map((item) => itemRow(kit, data.acts, pullTarget(item), `other:${item.number}`, hostLines(kit, item), act))
   ]);
 }
@@ -3331,7 +3336,7 @@ function addSettings(ctx, ui, input) {
     if (!way)
       return;
     if (way === "import")
-      return void await act(feed, "importAccount", { kind, host }, signedIn, "Could not import the login");
+      return void await act(feed, "importAccount", { kind, host, ...http ? { http } : {} }, signedIn, "Could not import the login");
     if (way === "open")
       System.OpenExternal(help.url);
     const token = (await Dialog.PromptAsync({ title: `${platform} token for ${host}`, body: help.lines.join(`
@@ -4273,7 +4278,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       }),
       ...agent.prs.map((item) => {
         const key = `agent:${agent.sessionID}:pr:${item.url}`;
-        const entry = snapshot.entries.find((candidate) => candidate.url === item.url);
+        const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url));
         const group = stateOf(item.state);
         return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)) }, icon("branch"), [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })], [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))]);
       })
@@ -4350,7 +4355,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       section("Running", running.map((job) => row(`job:${job.id}`, ui.loader({ size: 16 }), job.description, dots(job.agent, job.weight, age(job.startedAt ?? job.queuedAt, now), job.paused && "paused", job.restored && "resumed"), job.sessionID))),
       section("Waiting", waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
       section("Finished", recent.map((job) => {
-        const result = outcome(job);
+        const result = outcome2(job);
         return row(`job:${job.id}`, mark(icon("console"), result.ok ? undefined : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID);
       }))
     ];
@@ -4842,7 +4847,7 @@ function setup(ctx, ui) {
     answered,
     closed: back,
     view: (feed, url) => {
-      const entry = feed.snapshot().entries.find((candidate) => candidate.url === url);
+      const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, url));
       return entry ? review(feed, entry) : openUrl(url);
     }
   });
@@ -5016,7 +5021,7 @@ function setup(ctx, ui) {
     closed: back
   });
   const openPull = (feed, target) => {
-    const entry = feed.snapshot().entries.find((candidate) => candidate.url.toLowerCase() === target.url.toLowerCase());
+    const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, target.url));
     if (entry)
       return review(feed, entry);
     review(feed, { url: target.url, pr: target.number, task: "", title: target.title, state: "working", note: "", sessionID: null, updatedAt: 0 }, true);
@@ -5063,7 +5068,7 @@ function setup(ctx, ui) {
       return actionsFor(feed).tab("questions");
     }
     if (item.kind === "pr" && item.url) {
-      const entry = entries.find((candidate) => candidate.url === item.url);
+      const entry = entries.find((candidate) => sameURL(candidate.url, item.url));
       return entry ? review(feed, entry) : openUrl(item.url);
     }
     const about = item.kind === "task" ? tasks.find((candidate) => candidate.id === item.task) : undefined;
