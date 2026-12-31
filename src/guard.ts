@@ -239,6 +239,28 @@ export const checksOut = (command: string) => CHECKOUT.test(executed(command) ??
 export const CHECKOUT_MESSAGE =
   "Do not check out a pull request with gh, glab, tea or fj: OpenCode runs the plugins and MCP servers that the files of a session's folder name, so a stranger's branch runs code on this machine. Read it with git instead: `git fetch <remote> refs/pull/<number>/head` (GitLab: refs/merge-requests/<number>/head), then `git diff HEAD...FETCH_HEAD` and `git show FETCH_HEAD:<path>`."
 
+// The board's account may write to the repository, so what an agent writes with it could ask the board for work: a label
+// that starts with `board:`, or a comment that starts with `/board`.
+const HOST_CALL = String.raw`(^|[\s;&|(\x60\\/])(?:gh|glab|tea|fj)(?:\.exe)?["']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*`
+const HOST_WRITES = [
+  new RegExp(String.raw`${HOST_CALL}(?:issues?|pr|mr|pulls?)\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:create|new|c|edit|e|update|comment|note|reply|review|close|reopen|labels?)(?![\w-])`),
+  new RegExp(String.raw`${HOST_CALL}comment(?![\w-])`),
+  // An API call writes when it sends fields or a body, or names a method that changes something.
+  new RegExp(String.raw`${HOST_CALL}api\b[\s\S]*\s(?:-[fFd](?![\w-])|-[fF]\S*=|--(?:field|raw-field|input|data|form)\b|(?:-X|--method)[\s=]*["']?(?:POST|PUT|PATCH)\b)`, "i"),
+]
+const BOARD_LABEL = /(?<![\w./\\-])board:[a-z]/i
+const BOARD_BODY = /(?:(?:body|note|message|description|comment)["']?\s*[:=]|(?<![\w-])(?:-[bmd]|--(?:body|note|message|description|comment))(?:\s+|=))\s*@?\$?["'\\]*(?:\s|\\[nrt])*\/board(?![\w/.-])/i
+
+export const asksBoard = (command: string) => {
+  const run = executed(command) ?? command
+  return HOST_WRITES.some((pattern) => pattern.test(run)) && (BOARD_LABEL.test(command) || BOARD_BODY.test(command))
+}
+
+/** The board's tools that write an agent's words to a host. */
+const WRITERS = ["board_issue_comment", "board_issue_create", "board_pr_comment", "board_pr_reply", "board_pr_close", "board_pr_create", "board_pr_edit"]
+
+export const ASKS_MESSAGE = "Asking the board for work is a person's: a `board:` label or a comment that starts with `/board` starts an agent. Leave both to the human."
+
 /** A command that would print an account's token: the board's own file, or a CLI asked for its token. */
 export function readsToken(command: string) {
   return TOKEN_FILE.test(command) || TOKEN_COMMAND.test(executed(command) ?? command)
@@ -263,7 +285,9 @@ export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
 export function refusalFor(tool: string, input: unknown): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-  const { command, code } = (input ?? {}) as { command?: unknown; code?: unknown }
+  const { command, code, body, comment } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown }
+  if (WRITERS.includes(tool) && [body, comment].some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
+  if (typeof command === "string" && asksBoard(command)) return ASKS_MESSAGE
   if (typeof command === "string" && checksOut(command)) return CHECKOUT_MESSAGE
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
   if (typeof command === "string" && rawIssueCommand(command)) return RAW_ISSUE_MESSAGE

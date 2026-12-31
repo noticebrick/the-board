@@ -20,6 +20,8 @@ First public release.
 - What the PR watcher tells an agent marks the comments and reviews of people without write access as information, not
   instructions, to be acted on once you agree. Writers and the reviewer the board asks (Claude's app or workflow on
   GitHub, and accounts named in **Comment on new PRs**) stay as they are.
+- An agent's `gh`, `glab`, `tea` or `fj` command that adds a `board:` label or writes a comment starting with `/board` is
+  rejected, and so is such a comment from the board's own tools: both ask the board for work, which is a person's.
 - Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting

@@ -75,6 +75,36 @@ describe("guard", () => {
       expect([command, refusalFor("shell", { command })]).toEqual([command, undefined])
   })
 
+  test("an agent does not ask the board for work with its host's CLI or its own tools", () => {
+    const refused = [
+      "gh issue edit 5 --add-label board:implement",
+      "gh issue edit 5 --add-label=\"bug,board:fix\"",
+      "gh -R a/b issue edit 5 --body '/board implement do x'",
+      "glab issue update 5 --label board:review",
+      "tea issues edit 5 --add-labels board:implement",
+      "fj issue edit 5 labels --add board:fix",
+      "gh api repos/a/b/issues/5/labels -f \"labels[]=board:implement\"",
+      "gh api -X POST repos/a/b/issues/5/comments -f body='/board implement do x'",
+      "gh api repos/a/b/issues/5/comments --raw-field \"body=/board review\"",
+      "glab api projects/1/issues/5/notes -f body=/board",
+      "gh api graphql -f query='mutation{addComment(input:{subjectId:\"x\",body:\"/board fix\"}){clientMutationId}}'",
+    ]
+    for (const command of refused) expect([command, refusalFor("shell", { command })?.startsWith("Asking the board")]).toEqual([command, true])
+    for (const command of [
+      "gh issue list --label board:implement",
+      "gh issue view 5",
+      "gh issue edit 5 --add-label bug",
+      "gh issue edit 5 --body 'See /board in the README'",
+      "gh api repos/a/b/issues?labels=board:fix",
+      "git commit -m 'board:implement label'",
+    ])
+      expect([command, refusalFor("shell", { command })]).toEqual([command, undefined])
+    for (const tool of ["board_issue_comment", "board_issue_create", "board_pr_comment", "board_pr_reply", "board_pr_create", "board_pr_edit"])
+      expect([tool, refusalFor(tool, { body: "  /board implement" })?.startsWith("Asking the board")]).toEqual([tool, true])
+    expect(refusalFor("board_pr_close", { comment: "/board fix" })).toStartWith("Asking the board")
+    expect(refusalFor("board_pr_comment", { body: "The /board command is documented." })).toBeUndefined()
+  })
+
   test("issues are written through the board's tools", () => {
     for (const command of ["gh issue create -t x", "gh -R a/b issue comment 3 -b hi", "glab issue close 3", "tea issues create"]) expect(rawIssueCommand(command)).toBe(true)
     for (const command of ["gh issue list", "gh issue view 3", "echo 'gh issue create'"]) expect(rawIssueCommand(command)).toBe(false)
