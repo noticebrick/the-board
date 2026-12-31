@@ -357,6 +357,7 @@ export function createHttpApi(
     commentItem: (input) => call("commentItem", input),
     closeItem: (input) => call("closeItem", input),
     holdPr: (input) => call("holdPr", input),
+    skipCheck: (input) => call("skipCheck", input),
     resultText: (input) => call("resultText", input),
     postResult: (input) => call("postResult", input),
     createIssues: (input) => call("createIssues", input),

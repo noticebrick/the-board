@@ -975,8 +975,14 @@ function buttonsFor(on, work, state = {}) {
 var holding = (view, url) => {
   const held = !!view?.holds?.some((item) => sameURL(item, url));
   const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1];
-  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined, note: held ? HELD : waiting };
+  const skips = held ? [] : (Object.entries(view?.skips ?? {}).find(([item]) => sameURL(item, url))?.[1] ?? []).slice(0, 5);
+  return { held, offer: view?.merges || held ? held ? RELEASE : HOLD : undefined, note: held ? HELD : waiting, skips };
 };
+var skipLabel = (check) => `Do not wait for ${check}`;
+var skipQuestion = (number, check) => ({
+  title: `Merge #${number} without ${check}?`,
+  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`
+});
 var HOLD = "Hold: do not merge by itself";
 var RELEASE = "Release the hold";
 var HELD = "On hold: the board does not merge it";
@@ -984,7 +990,7 @@ var BROKEN = ["resolving_conflicts", "fixing_ci"];
 var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
 var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
 var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
-var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve" || (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
+var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.outside || action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve" || (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
 function statusLine(action, findings = []) {
   return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings);
 }
@@ -1002,7 +1008,7 @@ function standing(action, findings) {
   if (action.kind === "audit")
     return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`;
   const what = action.kind === "review" ? outcome2(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
-  return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
+  return [head, round, what, action.outside ? "does not count" : "", action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
 }
 var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" };
 var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result", audit: "" };
@@ -1835,6 +1841,12 @@ function createItems(ctx, ui, host) {
     if (edited)
       await change(feed, target, "postResult", { id: action.id, text: edited }, "Posted", "Could not post");
   };
+  const skip = async (feed, target, check, back) => {
+    const sure = await Dialog.ConfirmAsync({ ...skipQuestion(target.number, check), confirmLabel: "Do not wait" });
+    back();
+    if (sure)
+      await change(feed, target, "skipCheck", { url: target.url, check }, `Not waiting for ${check}`, "Could not change what the merge waits for");
+  };
   const menu = async (feed, target, place, back, also = []) => {
     const acts = host.data(feed).acts;
     if (!acts)
@@ -1848,6 +1860,7 @@ function createItems(ctx, ui, host) {
         ...target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" }] : [],
         { id: "comment", title: "Comment", icon: "comment" },
         ...merging?.offer ? [{ id: "hold", title: merging.offer, icon: "stop" }] : [],
+        ...(merging?.skips ?? []).map((check) => ({ id: `skip:${check}`, title: skipLabel(check), icon: "close" })),
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
         { kind: "separator" },
         { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true }
@@ -1860,6 +1873,8 @@ function createItems(ctx, ui, host) {
       host.goal(feed, goalFromIssue(target.number, target.title, target.url));
     } else if (choice === "hold")
       await change(feed, target, "holdPr", { url: target.url, held: !merging.held }, merging.held ? "Released" : "On hold", "Could not change the hold");
+    else if (choice.startsWith("skip:"))
+      await skip(feed, target, choice.slice(5), back);
     else if (choice === "comment")
       await comment(feed, target, back);
     else if (choice === "close")

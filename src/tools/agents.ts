@@ -6,7 +6,7 @@ import { createCopy, folderIn, headOf, isDirty, removeCopy, type Copy } from "..
 import { formatStatus } from "../dispatches.js"
 import { globalState } from "../json-store.js"
 import { markedName } from "../role-marks.js"
-import { deniesShell, findRole, permissionsFor, READING_RULES, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
+import { deniesShell, findRole, permissionsFor, ALONE_RULES, READING_RULES, requireCopy, type AgentRole, type PermissionRule, type Role } from "../roles.js"
 import { Serial } from "../serial.js"
 import { findSubagent, formatTeamMessage, hasHelp, listSubagents, workingSubagents } from "../subagents.js"
 import { agentName, text, type Editor, type PluginContext, type Services } from "./context.js"
@@ -20,9 +20,10 @@ export const requireFolder = (directory: string) => {
 }
 
 /** A new session in a folder of this project. In another project the agent is on another board, which never reports back here. */
-export async function createSession(ctx: PluginContext, projectID: string, directory: string, { model, access, rules, asked = directory }: { model?: ModelRef; access?: Role["access"]; rules?: PermissionRule[]; asked?: string } = {}) {
+export async function createSession(ctx: PluginContext, projectID: string, directory: string, { model, access, rules, more, asked = directory }: { model?: ModelRef; access?: Role["access"]; rules?: PermissionRule[]; more?: PermissionRule[]; asked?: string } = {}) {
   requireFolder(directory)
-  const permissions = rules ?? (access && permissionsFor(access))
+  const own = rules ?? (access && permissionsFor(access))
+  const permissions = more ? [...(own ?? []), ...more] : own
   const created = (await ctx.session.create({ location: { directory }, ...(model ? { model } : {}), ...(permissions ? { permissions } : {}) } as Parameters<typeof ctx.session.create>[0])) as { id?: string; projectID?: string }
   if (!created?.id) throw new Error("OpenCode did not return the new session.")
   if (created.projectID && created.projectID !== projectID) {
@@ -60,8 +61,8 @@ type Starting = Pick<Services, "ctx" | "projectID" | "names" | "agentRoles">
  * in `directory`, a folder inside it. `goal` is the goal it works for. `reading` holds the session to reading and handing in, whatever its role may do.
  * The caller sends the first prompt.
  */
-export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean }) {
-  const { directory, role, goal, at, reading } = input
+export async function startWithRole({ ctx, projectID, names, agentRoles }: Starting, input: { directory: string; role?: Role; model?: ModelRef; copy?: Copy; goal?: string; at?: string; reading?: boolean; alone?: boolean }) {
+  const { directory, role, goal, at, reading, alone } = input
   requireFolder(directory)
   const id = crypto.randomUUID().slice(0, 8)
   const made = !input.copy && role && (role.access === "full" || role.access === "check") ? await createCopy({ directory, name: id, at, ...(role.access === "full" ? { branch: `board/${id}` } : {}) }) : undefined
@@ -69,7 +70,7 @@ export async function startWithRole({ ctx, projectID, names, agentRoles }: Start
   try {
     const missing = made !== undefined && (await isDirty(directory))
     const folder = made ? await folderIn(made, directory) : directory
-    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: READING_RULES } : {}), asked: directory })
+    sessionID = await createSession(ctx, projectID, folder, { model: role?.model ?? input.model, access: role?.access, ...(reading ? { rules: READING_RULES } : alone ? { more: ALONE_RULES } : {}), asked: directory })
     const name = await names.assign(sessionID, async () => true)
     await ctx.session.update({ sessionID, title: markedName(name, role?.name) }).catch(() => undefined)
     const copy = input.copy ?? made

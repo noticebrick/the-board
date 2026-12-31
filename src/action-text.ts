@@ -100,6 +100,8 @@ export type Action = {
   ours?: boolean
   /** A review by an agent that runs and edits nothing, in a copy of the project without the commit. */
   foreign?: boolean
+  /** A review: something reached its session that the board did not send, so it settles and merges nothing. */
+  outside?: boolean
   round: number
   /** The spending limit of an audit, in dollars. */
   budget?: number
@@ -186,14 +188,22 @@ export type ActionsView = {
   holds?: string[]
   /** By URL: what the board's merge of a pull request waits for. */
   waiting?: Record<string, string>
+  /** By URL: the checks that have not reported, which a person may have the merge do without. */
+  skips?: Record<string, string[]>
 }
 
 /** What the menu of a pull request offers about the board's own merge, and what its row says while it is held or waits. */
-export const holding = (view: Pick<ActionsView, "merges" | "holds" | "waiting"> | undefined, url: string) => {
+export const holding = (view: Pick<ActionsView, "merges" | "holds" | "waiting" | "skips"> | undefined, url: string) => {
   const held = !!view?.holds?.some((item) => sameURL(item, url))
   const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1]
-  return { held, offer: view?.merges || held ? (held ? RELEASE : HOLD) : undefined, note: held ? HELD : waiting }
+  const skips = held ? [] : (Object.entries(view?.skips ?? {}).find(([item]) => sameURL(item, url))?.[1] ?? []).slice(0, 5)
+  return { held, offer: view?.merges || held ? (held ? RELEASE : HOLD) : undefined, note: held ? HELD : waiting, skips }
 }
+export const skipLabel = (check: string) => `Do not wait for ${check}`
+export const skipQuestion = (number: number, check: string) => ({
+  title: `Merge #${number} without ${check}?`,
+  body: `The check ${check} has not reported for this commit. If nothing else stands against it, the board merges it without.`,
+})
 export const HOLD = "Hold: do not merge by itself"
 export const RELEASE = "Release the hold"
 export const HELD = "On hold: the board does not merge it"
@@ -215,7 +225,7 @@ export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || 
 export const toneOf = (action: Action, findings: Finding[] = []) =>
   action.state !== "done"
     ? action.state
-    : (action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve") || ((action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)))
+    : action.outside || (action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve") || ((action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)))
       ? ("findings" as const)
       : ("done" as const)
 
@@ -235,7 +245,7 @@ function standing(action: Action, findings: Finding[]): string {
   // A later audit reports what is new.
   if (action.kind === "audit") return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`
   const what = action.kind === "review" ? outcome(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
-  return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
+  return [head, round, what, action.outside ? "does not count" : "", action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
 }
 
 export const POST_CHECKBOX: Record<ActionKind, string> = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" }

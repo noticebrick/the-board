@@ -1,10 +1,11 @@
 import { homedir } from "node:os"
 import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
+import { digest, fromOutside, type Heard } from "./outside.js"
 import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput } from "./copies.js"
-import { loadedChanges } from "./loaded.js"
+import { diskConfigs, loadedChanges } from "./loaded.js"
 import type { Stop } from "./dispatches.js"
 import { login, parsePr, prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
@@ -29,6 +30,8 @@ export type Book = {
   findings: Record<string, Finding[]>
   /** What "Post the result" was last set to. */
   post: Partial<Record<ActionKind, boolean>>
+  /** By session of a review: the digests of what the board sent it. */
+  sent: Record<string, string[]>
 }
 
 const KEEP = 200
@@ -54,7 +57,7 @@ const READ_CHARS = 40_000
 export class ActionStore extends JsonStore<Book> {
   private async load(): Promise<Book> {
     const stored = await this.readRaw()
-    return { actions: stored?.actions ?? [], findings: stored?.findings ?? {}, post: stored?.post ?? {} }
+    return { actions: stored?.actions ?? [], findings: stored?.findings ?? {}, post: stored?.post ?? {}, sent: stored?.sent ?? {} }
   }
 
   read() {
@@ -65,9 +68,30 @@ export class ActionStore extends JsonStore<Book> {
     return this.exclusive(async () => {
       const book = await this.load()
       const result = run(book)
-      await this.persist({ ...book, actions: book.actions.slice(-KEEP) })
+      const actions = book.actions.slice(-KEEP)
+      const sent = Object.fromEntries(Object.entries(book.sent).filter(([sessionID]) => actions.some((action) => action.sessionID === sessionID)))
+      await this.persist({ ...book, actions, sent })
       return result
     })
+  }
+
+  private async reviewOf(sessionID: string) {
+    const book = await this.read()
+    const action = book.actions.findLast((item) => item.sessionID === sessionID && item.kind === "review" && item.state === "working")
+    return action && { action, sent: book.sent[sessionID] ?? [] }
+  }
+
+  /** Notes what the board is about to send to a session, so that it is told apart from what others put there. */
+  async sending(sessionID: string, text: string) {
+    if (await this.reviewOf(sessionID)) await this.change((book) => void (book.sent[sessionID] = [...(book.sent[sessionID] ?? []), digest(text)]))
+  }
+
+  /** Marks the review under way in a session when this did not come from the board. True when it newly did. */
+  async heard(sessionID: string, message: Heard, directory: () => Promise<string>) {
+    const found = await this.reviewOf(sessionID)
+    if (!found || found.action.outside || !(await fromOutside(message, found.sent, await directory()))) return false
+    await this.update(found.action.id, { outside: true })
+    return true
   }
 
   update(id: string, patch: Partial<Action>) {
@@ -174,15 +198,16 @@ export function createActions({ store, services, directory, waits, record, holdi
 
   /** The files of a pull request's commit that would be loaded or run, see loaded.ts. `ci` counts CI definitions too. */
   const loaded = async (repo: Repo, pull: { number: number; head: string; base?: string }, ci: boolean) => {
-    const key = `${pull.head} ${pull.base} ${ci}`
+    const from = directory()
+    const configs = await diskConfigs(from)
+    const key = `${pull.head} ${pull.base} ${ci} ${digest(JSON.stringify(configs))}`
     const known = looked.get(key)
     if (known) return known
-    const from = directory()
     await fetchCommit(from, repo.remote, repo.headRef(pull.number), pull.head)
     const tips = [await repo.branch()]
     if (pull.base && pull.base !== tips[0]!.name) tips.push(await repo.branch(pull.base))
     for (const tip of tips) await fetchCommit(from, repo.remote, `refs/heads/${tip.name}`, tip.sha)
-    const files = await loadedChanges(from, tips.map((tip) => tip.sha), pull.head, ci)
+    const files = await loadedChanges(from, tips.map((tip) => tip.sha), pull.head, ci, configs)
     looked.set(key, files)
     if (looked.size > 50) looked.delete(looked.keys().next().value!)
     return files
@@ -193,6 +218,8 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (branch === (await repo.branch()).name) return `its branch ${branch} is the default branch`
     return (await repo.branch(branch)).protected ? `its branch ${branch} is protected` : undefined
   }
+
+  const folderOf = (sessionID: string) => async () => (await sessionInfo(sessionID))?.directory ?? directory()
 
   const entryOf = async (url: string) => (await services.store.list()).find((entry) => entry.url === url)
 
@@ -255,7 +282,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (working.length >= services.maxAgents()) throw new NoRoom(`${working.length} started agents are at work, and ${services.maxAgents()} are allowed at once.`, true)
   }
 
-  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean) => launch(services, { directory: from, role, ...(reading ? { reading } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
+  const startAgent = (role: Role, from: string, by: string, at?: string, reading?: boolean, alone?: boolean) => launch(services, { directory: from, role, ...(reading ? { reading } : {}), ...(alone ? { alone } : {}), ...(at ? { at } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
 
   /** Puts the started action on the roadmap and in the book, and sends its agent the first prompt. */
   const begin = async (action: Action, task: { title: string; note: string; parent?: string }, text: string, also?: (book: Book) => void) => {
@@ -265,7 +292,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       book.actions.push(action)
       also?.(book)
     })
-    queue.deliver({ id: `action:${projectID}:${action.id}`, projectID, sessionID: action.sessionID, text })
+    queue.deliver({ id: `action:${projectID}:${action.id}`, projectID, sessionID: action.sessionID, text, own: true })
     await record({ at: now(), agent: action.agent, kind: "agent", text: `Started ${KINDS[action.kind].doing} ${about(action)}${action.asker ? `, asked by ${action.asker}` : ""}`, session: action.sessionID })
     notify()
     return action
@@ -367,8 +394,13 @@ export function createActions({ store, services, directory, waits, record, holdi
       // A reviewer gets the commit checked out only when a person pressed for it and the board's own account wrote it.
       const readOnly = kind === "review" && !(button && ours && !foreign)
 
+      // The folder's own `origin/<base>` can be old, so a reviewer with a checkout is given the commit the base is at.
+      const tip = kind === "review" && !readOnly && target.base ? await repo.branch(target.base) : undefined
+      if (tip) await fetchCommit(directory(), repo.remote, `refs/heads/${tip.name}`, tip.sha)
+
       let agent = owner
       let change: Brief["change"]
+      let omitted: number | undefined
       if (!agent) {
         let role = roleFor(kind, request.role)
         const from = directory()
@@ -377,12 +409,14 @@ export function createActions({ store, services, directory, waits, record, holdi
           const read = await readFiles(forge, target.url)
           if (read.head !== target.head) throw new Error(`#${number} was pushed to just now. Start the review again.`)
           change = read.files
+          omitted = read.omitted
           role = { ...role, instructions: READ_ONLY, starts: false }
         }
         // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
         // reviewer that only reads gets a copy of the project without the commit, reads it as text, and has no tool that could
         // check it out.
-        const started = await startAgent(role, from, by, on === "pr" && !foreign && !readOnly ? target.head : undefined, readOnly)
+        // A subagent's report would arrive as words that are not the board's, and another agent can write to the subagent.
+        const started = await startAgent(role, from, by, on === "pr" && !foreign && !readOnly ? target.head : undefined, readOnly, kind === "review")
         agent = { sessionID: started.sessionID, agent: started.name }
       }
 
@@ -421,11 +455,13 @@ export function createActions({ store, services, directory, waits, record, holdi
         failing: info?.checks.failing,
         conflicts: info?.mergeable === "CONFLICTING",
         base: target.base,
+        baseSha: tip?.sha,
         branch: target.branch,
         remote: repo.remote,
         fork: foreign,
         reading: readOnly,
         change,
+        omitted,
       }
       const parent = entry?.task && entry.task !== taskID && (await tasks.get(entry.task)) ? { parent: entry.task } : {}
       return begin(action, { title: `${meta.label} ${on === "pr" ? "PR" : "issue"} #${number}`, note: oneLine(target.title, 160), ...parent }, promptFor(brief), (book) => {
@@ -597,9 +633,12 @@ export function createActions({ store, services, directory, waits, record, holdi
     })
     const model = (await sessionInfo(sessionID))?.model?.id
     const at = action.on === "pr" && action.kind === "fix" ? await repository().then((repo) => repo.head(action.number!)).catch(() => undefined) : action.head
-    // Only these reviews settle what earlier ones found.
-    const settles = action.kind === "review" && counted(action)
+    // All that reached the reviewer and is still in its context. What a compaction took from it was seen as it arrived.
+    if (action.kind === "review") for (const message of (await services.ctx.session.context({ sessionID })) as Heard[]) await store.heard(sessionID, message, folderOf(sessionID))
     const done = await store.change((book) => {
+      const stored = book.actions.find((item) => item.id === action.id)!
+      // Only these reviews settle what earlier ones found.
+      const settles = action.kind === "review" && counted(stored) && !stored.outside
       const audit = action.kind === "audit"
       const key = audit ? AUDIT : (action.url ?? action.id)
       const all = (book.findings[key] ??= [])
@@ -647,7 +686,6 @@ export function createActions({ store, services, directory, waits, record, holdi
         all.push(made)
         added.push(made)
       }
-      const stored = book.actions.find((item) => item.id === action.id)!
       Object.assign(stored, { result: { summary, checked, findings: added.map((f) => f.id), fixed, ...(rejected.length ? { rejected: rejected.map((r) => r.id!) } : {}), ...(action.kind === "review" ? { verdict: VERDICTS.find((item) => item === given.verdict) ?? "changes" } : {}) }, state: "done", finishedAt: now(), reason: undefined, model })
       return { action: stored, findings: all, added }
     })
@@ -704,6 +742,10 @@ export function createActions({ store, services, directory, waits, record, holdi
   }
 
   return {
+    /** Something arrived in a session, as OpenCode announces it. */
+    async heard(sessionID: string, message: Heard) {
+      if (await store.heard(sessionID, message, folderOf(sessionID))) notify()
+    },
     loaded,
     barred,
     start,

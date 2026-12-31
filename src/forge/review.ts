@@ -278,9 +278,9 @@ async function load(context: Context, ref: PrRef): Promise<{ header: Header; fil
 }
 
 /** The changed files of a pull request with their patches, and the commit they belong to. */
-export async function readFiles(context: Context, url: string): Promise<{ head: string; base: string; files: LoadedFile[] }> {
+export async function readFiles(context: Context, url: string): Promise<{ head: string; base: string; files: LoadedFile[]; omitted: number }> {
   const { header, files } = await load(context, parsePr(url))
-  return { head: header.head, base: header.base, files }
+  return { head: header.head, base: header.base, files, omitted: Math.max(0, header.fileCount - files.length) }
 }
 
 export async function readReview(context: Context, url: string): Promise<Review> {

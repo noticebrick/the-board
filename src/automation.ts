@@ -26,8 +26,12 @@ export const MAX_ROUNDS = 10
 export const MORE = "Try another round"
 export const LEAVE = "Leave it to me"
 
-/** A review that looks at the whole change and counts: not a rule's, and not one narrowed by an instruction. */
-const whole = (action: Action) => action.kind === "review" && counted(action) && !action.instruction
+/** A review that looks at the whole change: not a rule's, and not one narrowed by an instruction. */
+const asked = (action: Action) => action.kind === "review" && counted(action) && !action.instruction
+/** One that counts: nobody but the board wrote to the reviewer. */
+const whole = (action: Action) => asked(action) && !action.outside
+
+const OUTSIDE = "the review got a message the board did not send, so it does not count"
 
 /**
  * What a merge still lacks of reviews, "" while it is simply not due, or undefined when the newest review that counts for one
@@ -36,8 +40,10 @@ const whole = (action: Action) => action.kind === "review" && counted(action) &&
 function unreviewed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
   const about = actions.filter((action) => action.url === url)
   if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return ""
-  const review = about.find((action) => !!action.result && action.head === head && whole(action))
-  if (!review || (base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
+  const reviews = about.filter((action) => !!action.result && action.head === head && asked(action))
+  const review = reviews.find(whole)
+  if (!review) return reviews.length ? OUTSIDE : ""
+  if ((base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
   if (review.result!.verdict === "approve") return undefined
   return review.result!.verdict === "unread" ? "the review could not read all of the change" : "the review did not approve it"
 }
@@ -88,8 +94,10 @@ type Memo = {
   refused?: { head: string; tries: number; next: number }
   /** The heads before this one. */
   heads?: string[]
-  /** The checks of the commit, since when no other has appeared, and those that earlier commits had. */
-  ci?: { head: string; names: string; at: number; known?: string[] }
+  /** The checks of the commit, since when none has appeared or changed, those that earlier commits had, and which of them are missing. */
+  ci?: { head: string; results: string; at: number; known?: string[]; missing?: string[] }
+  /** The checks a person said the merge of this commit does not wait for. */
+  skip?: { head: string; names: string[] }
   /** What the merge of this commit waits for, shown on its row. */
   waiting?: { head: string; why: string }
 }
@@ -299,7 +307,12 @@ export class Automation {
   async rows() {
     const data = await this.deps.store.read()
     const waiting = !data.settings.merge ? [] : Object.entries(data.prs).flatMap(([url, memo]) => (memo.waiting && memo.key.startsWith(memo.waiting.head) ? [[url, memo.waiting.why] as const] : []))
-    return { merges: data.settings.merge, holds: data.holds, waiting: Object.fromEntries(waiting) }
+    // Offered to be done without only while the row waits, and for the commit it was found missing on.
+    const skips = waiting.flatMap(([url]) => {
+      const { ci, key } = data.prs[url]!
+      return ci?.missing && key.startsWith(ci.head) ? [[url, ci.missing] as const] : []
+    })
+    return { merges: data.settings.merge, holds: data.holds, waiting: Object.fromEntries(waiting), skips: Object.fromEntries(skips) }
   }
 
   /** The merges of the last day, to be told about. */
@@ -312,6 +325,18 @@ export class Automation {
     await this.deps.store.change((data) => void (data.holds = [...data.holds.filter((item) => item.toLowerCase() !== clean.toLowerCase()), ...(held ? [clean] : [])]))
     this.deps.changed()
     if (!held) this.kick()
+  }
+
+  /** A person says that a check which has not reported is not coming for the commit the pull request is at. */
+  async skip(url: string, check: string) {
+    const clean = parsePr(url).url.toLowerCase()
+    await this.deps.store.change((data) => {
+      const memo = Object.entries(data.prs).find(([item]) => item.toLowerCase() === clean)?.[1]
+      if (!memo?.ci?.missing?.includes(check) || !memo.key.startsWith(memo.ci.head)) throw new Error(`The merge of this pull request does not wait for the check ${check}.`)
+      memo.skip = { head: memo.ci.head, names: [...(memo.skip?.head === memo.ci.head ? memo.skip.names : []), check] }
+    })
+    this.deps.changed()
+    this.kick()
   }
 
   /** Looks now, or right after the round that is under way. */
@@ -594,7 +619,7 @@ export class Automation {
 
   /**
    * What the host and the commit say against merging it now. A check counts as there once it has reported: all the required
-   * ones where the host names them, and otherwise all that earlier commits had, with none new for a while.
+   * ones where the host names them, and otherwise all that earlier commits had, with no result changing for a while.
    */
   private async blocker(repo: Repo, pull: Item, header: Header): Promise<string | undefined> {
     if (header.blocked) return `Merge waits: ${header.blocked}`
@@ -612,12 +637,17 @@ export class Automation {
     const memo = data.prs[pull.url]!
     const before = memo.ci?.head === header.head ? memo.ci : undefined
     const known = required.length ? before?.known : (before?.known ?? (await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)))
-    const names = [...new Set(header.checks.map((check) => check.name))].sort().join("\n")
-    const at = before?.names === names ? before.at : this.now()
-    if (before?.names !== names) await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, names, at, ...(known ? { known } : {}) }))
-
+    const results = header.checks.map((check) => `${check.state} ${check.name}`).sort().join("\n")
+    const at = before?.results === results ? before.at : this.now()
     const reported = (matches: (name: string) => boolean) => header.checks.some((check) => matches(check.name))
-    const missing = required.length ? required.filter((item) => !reported(item.matches)).map((item) => item.name) : known!.filter((name) => !reported((check) => check === name))
+    const skipped = memo.skip?.head === header.head ? memo.skip.names : []
+    // What the branch requires cannot be done without.
+    const missing = required.length
+      ? required.filter((item) => !reported(item.matches)).map((item) => item.name)
+      : known!.filter((name) => !skipped.includes(name) && !reported((check) => check === name))
+    const skippable = required.length ? [] : missing
+    if (before?.results !== results || (before.missing ?? []).join("\n") !== skippable.join("\n"))
+      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, results, at, ...(known ? { known } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
     if (missing.length) return `Merge waits for ${checks(missing)} to report`
     const running = header.checks.filter((check) => check.state !== "pass")
     if (running.length) return `Merge waits for ${checks(running.map((check) => check.name))}`
@@ -697,9 +727,9 @@ export class Automation {
       const rejected = round.result.rejected?.length ?? 0
       // Nothing claimed, or nothing pushed and nothing for a review to judge: another review would say the same.
       if (!(round.result.fixed.length + rejected) || (pull.head === round.head && !rejected)) return this.ask(pull, loop, standing, "fixed nothing")
-      const after = about.find((action) => whole(action) && action.head === pull.head && action.startedAt >= round.finishedAt!)
+      const after = about.find((action) => asked(action) && action.head === pull.head && action.startedAt >= round.finishedAt!)
       if (!after) return look()
-      if (!after.result || after.result.verdict === "unread") return this.ask(pull, loop, standing, "was not reviewed")
+      if (!after.result || after.result.verdict === "unread" || after.outside) return this.ask(pull, loop, standing, "was not reviewed")
       if (!standing.length) return clean()
       if (loop.targets.every((id) => standing.some((finding) => finding.id === id))) return this.ask(pull, loop, standing, "fixed nothing")
       await this.deps.store.change((data) => void delete data.prs[pull.url]!.loop!.action)

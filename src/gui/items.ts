@@ -1,4 +1,4 @@
-import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, otherPulls, rowButtons, skipLabel, skipQuestion, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -361,6 +361,12 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     if (edited) await change(feed, target, "postResult", { id: action.id, text: edited }, "Posted", "Could not post")
   }
 
+  const skip = async (feed: Feed, target: Target, check: string, back: () => void) => {
+    const sure = await Dialog.ConfirmAsync({ ...skipQuestion(target.number, check), confirmLabel: "Do not wait" })
+    back()
+    if (sure) await change(feed, target, "skipCheck", { url: target.url, check }, `Not waiting for ${check}`, "Could not change what the merge waits for")
+  }
+
   /** What is not a button: the other actions, and on a narrow screen the links too. */
   const menu = async (feed: Feed, target: Target, place: MenuPlace, back: () => void, also: { id: string; title: string; icon: IconName; run(): void }[] = []) => {
     const acts = host.data(feed).acts
@@ -374,6 +380,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
         ...(target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" as const }] : []),
         { id: "comment", title: "Comment", icon: "comment" },
         ...(merging?.offer ? [{ id: "hold", title: merging.offer, icon: "stop" as const }] : []),
+        ...(merging?.skips ?? []).map((check) => ({ id: `skip:${check}`, title: skipLabel(check), icon: "close" as const })),
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
         { kind: "separator" as const },
         { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true },
@@ -384,6 +391,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
       issue = undefined
       host.goal(feed, goalFromIssue(target.number, target.title, target.url))
     } else if (choice === "hold") await change(feed, target, "holdPr", { url: target.url, held: !merging!.held }, merging!.held ? "Released" : "On hold", "Could not change the hold")
+    else if (choice.startsWith("skip:")) await skip(feed, target, choice.slice(5), back)
     else if (choice === "comment") await comment(feed, target, back)
     else if (choice === "close") await close(feed, target, back)
     else if (choice in KINDS) start(feed, target, choice as ActionKind, back)

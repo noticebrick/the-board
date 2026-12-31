@@ -16,6 +16,8 @@ export type Brief = {
   failing?: string[]
   conflicts?: boolean
   base?: string
+  /** For a reviewer with a checkout: the commit the base branch is at, which the folder has. */
+  baseSha?: string
   branch?: string
   remote?: string
   /** The commit is not on a branch of this repository, so it may be a stranger's and nothing can be pushed to it. */
@@ -26,6 +28,8 @@ export type Brief = {
   reading?: boolean
   /** The changed files with their patches, for such a reviewer, which runs no command to see them. */
   change?: Change[]
+  /** How many changed files the host did not give. */
+  omitted?: number
 }
 
 export type Change = { path: string; status: string; additions: number; deletions: number; patch: string; cut: boolean; note: string }
@@ -41,7 +45,7 @@ export const READ_ONLY = [
 /** The most of a diff that goes into the first prompt. */
 const MAX_DIFF = 60_000
 
-function changes(files: Change[]) {
+function changes(files: Change[], omitted = 0) {
   let room = MAX_DIFF
   const shown = files.map((file) => {
     const fits = file.patch.length <= room
@@ -52,7 +56,8 @@ function changes(files: Change[]) {
   return [
     "## Its changes",
     NOTICE,
-    [`${files.length} changed file${files.length === 1 ? "" : "s"}:`, ...shown.map(({ file, name, about }) => `- ${name} ${file.status} +${file.additions} -${file.deletions}${about ? ` (${about})` : ""}`)].join("\n"),
+    ...(omitted ? [`${omitted} of the changed files are left out here and you are not given their names, so you cannot read all of the change: \`verdict\` is "unread".`] : []),
+    [`${files.length + omitted} changed file${files.length + omitted === 1 ? "" : "s"}${omitted ? `, of which these ${files.length}` : ""}:`, ...shown.map(({ file, name, about }) => `- ${name} ${file.status} +${file.additions} -${file.deletions}${about ? ` (${about})` : ""}`)].join("\n"),
     ...shown.filter((item) => item.patch).map((item) => `### ${item.name}\n\n${quoted(item.patch)}`),
   ]
 }
@@ -60,7 +65,7 @@ function changes(files: Change[]) {
 const listed = (heading: string, findings: Finding[], reasons = false) =>
   findings.length ? [`${heading}\n${findings.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}${reasons ? `: ${f.reason}` : ""}`).join("\n")}`] : []
 
-function task({ action, findings = [], failing = [], conflicts, base, branch, remote, fork, owned, reading }: Brief): string[] {
+function task({ action, findings = [], failing = [], conflicts, base, baseSha, branch, remote, fork, owned, reading }: Brief): string[] {
   const n = action.number
   const open = openFindings(findings).filter((f) => f.state === "open")
   if (action.kind === "implement")
@@ -73,7 +78,7 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
     return [
       reading
         ? `Review pull request #${n}.${fork ? " It is not on a branch of this repository, so it may be a stranger's." : ""} Your folder holds this project without it, and this session only reads. Its changes are quoted below. board_change_read gives a changed file whole, as it is at the head commit ${action.head?.slice(0, 12)}, or the diff of one. Change nothing.`
-        : `Review pull request #${n}. Your copy is at its head commit ${action.head?.slice(0, 12)}${base ? (plainRef(base) ? `; see the change with \`git diff ${remote}/${base}...HEAD\`` : `; it merges into the branch ${named(base)}`) : ""}. Change nothing.`,
+        : `Review pull request #${n}. Your copy is at its head commit ${action.head?.slice(0, 12)}${baseSha ? `; see the change with \`git diff ${baseSha.slice(0, 12)}...HEAD\`, from where the branch it merges into is now` : ""}. Change nothing. Run commands in the foreground or with board_run_queued: the notice of a background command is not the board's, and the review would not count.`,
       "Report what this change introduces: real, specific and shown by the code. Priorities: P0 crash, data loss, security hole or broken build; P1 urgent bug; P2 bug or weak error handling; P3 worth doing. Give each finding its file and its line in the new version, what happens, and a suggested fix. `summary` is a short verdict, `checked` is what you checked and what you could not.",
       "`verdict` is \"approve\" when you read the whole change and nothing in it stands against merging it, \"changes\" when something does, and \"unread\" when you could not read all of it.",
       ...listed("Still open from earlier reviews. List the ids that are fixed now in `fixed`, and leave the open ones out of `findings`:", open),
@@ -171,6 +176,6 @@ export function promptFor(brief: Brief) {
     ...(target.comments.length
       ? ["## Its comments, quoted", NOTICE, quoted(cut(target.comments.slice(-20).map((c) => `${c.author}: ${c.body.trim()}`).join("\n\n")))]
       : []),
-    ...(change ? changes(change) : []),
+    ...(change ? changes(change, brief.omitted) : []),
   ].join("\n\n")
 }
