@@ -890,6 +890,20 @@ export function createActions({ store, services, directory, waits, record, holdi
       if (action && action.pr !== url) await store.update(action.id, { pr: url })
     },
 
+    /** A pull request was closed without being merged: the finding it was to fix is not fixed. */
+    async closed(url: string) {
+      await store.change((book) => {
+        for (const action of book.actions.filter((item) => opens(item) && item.pr && sameURL(item.pr, url))) {
+          const finding = book.findings[AUDIT]?.find((item) => item.id === action.finding)
+          // Only its own agent's word, which nobody has checked, rests on this pull request.
+          if (finding?.claimed && finding.state === "fixed" && finding.report?.session === action.sessionID) reopenFinding(finding)
+          // It is not what its agent was started for any more.
+          if (action.state === "working") delete action.pr
+        }
+      })
+      notify()
+    },
+
     async stopped(stop: Stop) {
       for (const action of (await store.read()).actions.filter((item) => item.state === "working" && item.sessionID === stop.sessionID)) await settle(action, stop)
     },

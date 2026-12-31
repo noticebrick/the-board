@@ -131,6 +131,46 @@ describe("a codebase audit", () => {
     await expect(w.rpc("startAction", { kind: "fix", finding: "F2" })).rejects.toThrow("F2 is dismissed")
   }, 30_000)
 
+  test("has a finding open again when the pull request that fixed it is closed unmerged", async () => {
+    const w = await world()
+    w.forge.keepPrivate()
+    await audited(w)
+    const { sessionID } = await w.rpc("startAction", { kind: "fix", finding: "F1" })
+    await w.told(sessionID, "Fix audit finding F1")
+    commit(w.sessions.get(sessionID).location.directory, "src/db.ts", "bound")
+    await w.call("board_pr_create", sessionID, { title: "Bind the values", body: "Binds them.", task: "fix-audit-f1", note: "Fixes F1.", head: "topic-fix" })
+    for (let i = 0; i < 100 && (await view(w)).fix("F1")?.state !== "done"; i++) {
+      w.emit("session.execution.succeeded", sessionID)
+      await sleep(30)
+    }
+    expect((await view(w)).claimed.map((finding) => finding.id)).toEqual(["F1"])
+    const number = w.forge.pulls.at(-1)!.number
+    await w.call("board_pr_close", sessionID, { url: w.url(`pulls/${number}`) })
+    await sleep(100)
+    const audit = await view(w)
+    expect(audit.claimed).toEqual([])
+    expect(audit.all.find((finding) => finding.id === "F1")).toMatchObject({ state: "open" })
+    await w.rpc("startAction", { kind: "fix", finding: "F1" })
+  }, 30_000)
+
+  test("claims nothing for a pull request that was closed while its agent still worked", async () => {
+    const w = await world()
+    w.forge.keepPrivate()
+    await audited(w)
+    const { sessionID } = await w.rpc("startAction", { kind: "fix", finding: "F1" })
+    await w.told(sessionID, "Fix audit finding F1")
+    commit(w.sessions.get(sessionID).location.directory, "src/db.ts", "bound")
+    await w.call("board_pr_create", sessionID, { title: "Bind the values", body: "Binds them.", task: "fix-audit-f1", note: "Fixes F1.", head: "topic-fix" })
+    const number = w.forge.pulls.at(-1)!.number
+    await w.call("board_pr_close", sessionID, { url: w.url(`pulls/${number}`) })
+    for (let i = 0; i < 100 && (await view(w)).fix("F1")?.state === "working"; i++) {
+      w.emit("session.execution.succeeded", sessionID)
+      await sleep(30)
+    }
+    expect((await view(w)).fix("F1")).toMatchObject({ state: "stopped" })
+    expect((await view(w)).claimed).toEqual([])
+  }, 30_000)
+
   test("is told to hand in at its spending limit, and stopped well past it", async () => {
     const w = await world({ auditTickMs: 40 })
     await expect(w.rpc("startAction", { kind: "audit", budget: 0 })).rejects.toThrow("number of dollars above 0")

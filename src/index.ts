@@ -1031,7 +1031,11 @@ export default Plugin.define({
       } catch {}
     })()
 
-    const syncPr = createSyncPr({ store, tasks, notify, forge, ended: recorder.prEnded, opened: async (url, task) => actions?.opened(url, task) })
+    const ended = (url: string, how: "MERGED" | "CLOSED") => {
+      recorder.prEnded(url, how)
+      if (how === "CLOSED") void actions?.closed(url).catch(() => undefined)
+    }
+    const syncPr = createSyncPr({ store, tasks, notify, forge, ended, opened: async (url, task) => actions?.opened(url, task) })
     // Every PR on the board is watched until it is merged or closed (see pr-watchers.ts). What happens to it is delivered
     // through the queue, which merges everything for one session into one prompt.
     const snapshots = new SnapshotStore(ctx.storage, `pr-snapshots/${projectID}`)
