@@ -17,6 +17,9 @@ First public release.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
+- What the PR watcher tells an agent marks the comments and reviews of people without write access as information, not
+  instructions, to be acted on once you agree. Writers and the reviewer the board asks (Claude's app or workflow on
+  GitHub, and accounts named in **Comment on new PRs**) stay as they are.
 - Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting

@@ -1,7 +1,9 @@
 import { globalState, JsonStore, type Storage } from "./json-store.js"
 import { login, NotSignedInError, parsePr, pollPr, type Context as ForgeContext } from "./forge.js"
 import type { PrRef } from "./github.js"
+import { mayWrite } from "./forge/events.js"
 import { describeEvents, next, type Poll, type Snapshot } from "./pr-watcher.js"
+import { createOutsiders } from "./trust.js"
 import type { Entry } from "./store.js"
 import type { StateID } from "./states.js"
 
@@ -47,6 +49,8 @@ export type WatcherDeps = {
   poll?: (url: string) => Promise<Poll>
   /** The account the agents write with on the host of this PR. */
   me?: (ref: PrRef) => Promise<string>
+  /** Whose words are information only (see trust.ts). */
+  outsider?: ReturnType<typeof createOutsiders>
   intervalMs?: number
   now?: () => number
 }
@@ -66,8 +70,11 @@ export class PrWatchers {
   /** Who was already told that a host's account no longer works. */
   private signedOut = new Set<string>()
   private stopped = false
+  private outsider: ReturnType<typeof createOutsiders>
 
-  constructor(private deps: WatcherDeps) {}
+  constructor(private deps: WatcherDeps) {
+    this.outsider = deps.outsider ?? createOutsiders({ mayWrite: (ref, login) => mayWrite(deps.forge, ref, login), request: () => "" })
+  }
 
   // Every plugin instance of a project (the main folder and each worktree) starts watchers over the same PRs. Only the newest looks.
   private get started() {
@@ -187,6 +194,7 @@ export class PrWatchers {
     const result = next(previous, poll, me)
     if (poll.snapshot.state !== "OPEN") return this.end(entry, url, previous, poll, result)
     if (result.events.length > 0 || !previous) this.active.set(url, now)
+    for (const event of result.events) if ("item" in event) event.item.outsider = await this.outsider(ref, event.item)
     // Failed CI is as urgent as a failed command; the rest can wait for a reply to the human.
     const routine = !result.events.some((e) => e.type === "ci" && e.failed.length > 0)
     if (result.events.length > 0) this.deps.deliver({ id: `pr:${url}:${now}`, sessionID: entry.sessionID!, text: describeEvents(poll.pr, result.events), routine })

@@ -3,6 +3,7 @@ import { checkState } from "../pr-watcher.js"
 import { apiFor, kindOf, repoOf, type Context } from "../forge.js"
 import { ForgeError, type ForgeApi } from "./http.js"
 import { family, NAMES } from "./instance.js"
+import type { PrRef } from "../github.js"
 
 /** What rules watch on a git host: new issues, who may write to the repository, and the checks of a branch's newest commit. */
 
@@ -174,6 +175,20 @@ function gitea(api: ForgeApi, path: string) {
       return { branch: name, commit: commit.id, title: String(commit.message ?? "").split("\n")[0]!, url: commit.url, failing, unsettled }
     },
   }
+}
+
+/** Whether `login` may write to the repository of a pull request. Rejects when the host does not tell this account. */
+export async function mayWrite(forge: Context, ref: PrRef, login: string): Promise<boolean> {
+  const path = `${ref.owner}/${ref.repo}`
+  const api = apiFor(forge, ref.kind, ref.host)
+  if (ref.kind === "gitlab") {
+    const rows = (await api.rest("GET", `projects/${encodeURIComponent(path)}/members/all?query=${encodeURIComponent(login)}&per_page=${PAGE}`)) as Raw[]
+    // 30 is Developer, the first level that may push.
+    return (rows.find((row) => row.username === login)?.access_level ?? 0) >= 30
+  }
+  if (login.toLowerCase() === ref.owner.toLowerCase()) return true
+  // Gitea lets only an admin of the repository ask about someone else.
+  return permission(api, `repos/${path}`, login, ref.kind === "gitea" ? "admin" : "write")
 }
 
 /** What the rules of a project read, for the repository its folder's pull requests go to. */

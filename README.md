@@ -38,7 +38,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **A watcher on every PR.** A PR is watched from the moment it is on the board until it is merged or closed. The
   board reports everything that happens to it to the agent that owns it: comments, reviews, review status changes, CI
   (once, when it settles), merge conflicts, new commits, and when it is merged or closed. When an agent opens a PR the
-  board also asks for a review (by default it mentions `@claude`).
+  board also asks for a review (by default it mentions `@claude`). Words from people without write access reach the
+  agent marked as information, to be acted on once you agree.
 - **Issues and pull requests.** The repository's open issues, and the pull requests nobody on the board opened, with buttons
   that put an agent on them: implement, investigate, review, fix. See [Issues and pull requests](#issues-and-pull-requests).
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).

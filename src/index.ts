@@ -48,6 +48,8 @@ import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks,
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
 import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import { mayWrite } from "./forge/events.js"
+import { createOutsiders } from "./trust.js"
 import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
@@ -815,6 +817,7 @@ export default Plugin.define({
       deliver: (item) => queue.deliver({ ...item, projectID }),
       sync: (url, sessionID, opts) => syncPr(url, sessionID, { ...opts, optional: true }),
       notify,
+      outsider: createOutsiders({ mayWrite: (ref, login) => mayWrite(forge, ref, login), request: reviewRequest }),
     })
     // Jobs of the old design, restored from the queue's state file: the PR watcher has taken over, so they just stop.
     queue.stopTagged(projectID, (tag) => tag.kind === "pr-watch")
