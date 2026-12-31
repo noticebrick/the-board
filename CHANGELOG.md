@@ -44,6 +44,9 @@ First public release.
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
   the board.
+- A session that only reads opens nothing outside its own folder, whether by a path, a link or a search that walks through
+  one, and no credential files; in a home folder it opens no hidden files or application data. It has no web, skill, MCP
+  or other board tools.
 - `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
@@ -66,7 +69,8 @@ First public release.
   shows your own server.
 - On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
   of a pull request shows its work, findings and wait.
-- In a project without git, an audit reads the folder itself and a fix of a finding is refused: there is no copy to fix in.
+- In a project without git, an audit reads the folder itself, in a session that only reads and runs no commands, and a fix
+  of a finding is refused: there is no copy to fix in.
 - Long threads are read to their end, so the board finds what it posted and another board's review. Lists hold up to 1000
   open issues and 1000 open pull requests and say when there are more.
 - The web board loads a project whose path holds Chinese, Japanese or other characters outside Latin-1.

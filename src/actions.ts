@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
+import { AUDIT_ONLY, auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { digest, fromOutside, type Heard } from "./outside.js"
 import { AUDIT, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
@@ -51,8 +51,9 @@ const about = (action: Pick<Action, "kind" | "number" | "finding">) => action.fi
 /** The work ends in a pull request, not in a result handed in. */
 const opens = (action: Action) => action.kind === "implement" || !!action.finding
 /** What one board_change_read gives. */
-const READ_LINES = 2000
-const READ_CHARS = 40_000
+const READ_LINES = 1_990
+/** With the line limit, this keeps an answer below what OpenCode cuts the middle out of. */
+const READ_BYTES = 45_000
 
 export class ActionStore extends JsonStore<Book> {
   private async load(): Promise<Book> {
@@ -315,7 +316,10 @@ export function createActions({ store, services, directory, waits, record, holdi
     if (finding && !(await headOf(directory()))) throw new Error("The project is not in git, so the board has no copy to fix in. Put it under git and commit, then press Fix again.")
     await room(by)
 
-    const started = await startAgent(roleFor(kind, request.role), directory(), by)
+    // Without git the audit is in the person's own folder, which may be their home folder: it only reads there.
+    const reading = !finding && !(await headOf(directory()))
+    const role = roleFor(kind, request.role)
+    const started = await startAgent(reading ? { ...role, instructions: AUDIT_ONLY, starts: false } : role, directory(), by, undefined, reading)
     const instruction = request.instruction?.trim() || undefined
     const action: Action = {
       id: crypto.randomUUID().slice(0, 8),
@@ -731,14 +735,18 @@ export function createActions({ store, services, directory, waits, record, holdi
     const lines = found.split("\n")
     const first = Math.max(1, Math.floor(from))
     let last = first - 1
-    for (let size = 0; last < lines.length && last - first + 1 < READ_LINES; last++) {
-      size += lines[last]!.length + 1
-      if (size > READ_CHARS && last >= first) break
+    for (let rows = 0, bytes = 0; last < lines.length; last++) {
+      const line = quoted(lines[last]!)
+      rows += line.split("\n").length
+      bytes += Buffer.byteLength(line) + 1
+      if ((rows > READ_LINES || bytes > READ_BYTES) && last >= first) break
     }
-    const text = lines.slice(first - 1, last).join("\n")
+    // Only a single line can be over a limit by itself.
+    const text = quoted(lines.slice(first - 1, last).join("\n"))
+    const whole = text.split("\n").length <= READ_LINES && Buffer.byteLength(text) <= READ_BYTES
     return [
       `${diff ? "The diff of " : ""}${name} at ${action.head!.slice(0, 12)}, lines ${first} to ${last} of ${lines.length}. ${NOTICE}`,
-      quoted(text.length > READ_CHARS ? `${text.slice(0, READ_CHARS)} (line cut)` : text),
+      whole ? text : `${Buffer.from(text.split("\n").slice(0, READ_LINES).join("\n")).subarray(0, READ_BYTES).toString()} (line cut)`,
       ...(last < lines.length ? [`For more, pass from: ${last + 1}.`] : []),
     ].join("\n\n")
   }

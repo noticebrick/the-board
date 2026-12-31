@@ -75,6 +75,7 @@ import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 import { ActionStore, createActions, type Actions } from "./actions.js"
 import { sameURL } from "./action-text.js"
+import { FILE_TOOLS, isReading, readingRefusal } from "./reading.js"
 import type { Heard } from "./outside.js"
 import { Automation, AutomationStore } from "./automation.js"
 import type { PullSettings } from "./automation-text.js"
@@ -864,10 +865,20 @@ export default Plugin.define({
     queue.stopTagged(projectID, (tag) => tag.kind === "pr-watch")
     prWatchers.start()
 
+    // A session that only reads is held to its folder here, see reading.ts.
+    const readingOf = async (event: { tool: string; input: unknown; sessionID: string }) => {
+      const info = await sessionInfo(event.sessionID)
+      if (!info) return FILE_TOOLS.includes(event.tool) ? "The board could not check what this session may read. Try again." : undefined
+      return isReading(info.permissions) ? readingRefusal(event.tool, event.input, info.directory) : undefined
+    }
+
     const rawGuards = await Promise.all([
-      ctx.tool.hook("execute.before", (event) => {
-        const refusal = refusalOf(event)
-        if (refusal) throw new Error(refusal)
+      ctx.tool.hook("execute.before", async (event) => {
+        const refusal = refusalOf(event) ?? (await readingOf(event))
+        if (!refusal) return
+        // A refused call gets no execute.after.
+        tracker.end(event.id)
+        throw new Error(refusal)
       }),
       // A saved token that a tool reads all the same, such as a search of the folders above its file, does not reach the model.
       ctx.tool.hook("execute.after", (event) => {

@@ -1,0 +1,246 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { READING_RULES } from "../src/roles.ts"
+import { commit, git } from "./repository.ts"
+import { closeWorlds, world } from "./world.ts"
+
+afterAll(closeWorlds)
+
+/** A folder with these files; a value that starts with `->` is a link to the rest of it. */
+function tree(files: Record<string, string>, root = mkdtempSync(join(tmpdir(), "board-reading-"))) {
+  for (const [name, content] of Object.entries(files)) {
+    const file = join(root, name)
+    mkdirSync(dirname(file), { recursive: true })
+    if (content.startsWith("->")) symlinkSync(content.slice(2), file)
+    else writeFileSync(file, content)
+  }
+  return root
+}
+
+const outside = () => tree({ "netrc": "machine x password FAKE", "dir/hosts.yml": "oauth_token: FAKE" })
+
+let ids = 0
+async function session(files: Record<string, string>, { permissions = READING_RULES as object[] | null, folder = tree(files) } = {}) {
+  const w = await world()
+  const id = w.session("reader", folder)
+  w.sessions.get(id).permissions = permissions
+  /** "allowed", or why the call is refused. */
+  const call = async (tool: string, input: object = {}) => {
+    try {
+      for (const before of w.hooks.get("execute.before")!) await before({ id: `call-${++ids}`, sessionID: id, tool, input, info: {} })
+      return "allowed"
+    } catch (error) {
+      return (error as Error).message
+    }
+  }
+  const read = (path: string) => call("read", { path })
+  return { w, id, folder, call, read }
+}
+
+const refused = async (calls: Record<string, Promise<string>>) => expect(Object.entries(await settled(calls)).filter(([, said]) => said === "allowed")).toEqual([])
+const allowed = async (calls: Record<string, Promise<string>>) => expect(Object.entries(await settled(calls)).filter(([, said]) => said !== "allowed")).toEqual([])
+const settled = async (calls: Record<string, Promise<string>>) => Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([name, said]) => [name, await said])))
+
+describe.skipIf(process.platform === "win32")("a session on the reading rules", () => {
+  test("reads, searches and lists only inside its folder", async () => {
+    const out = outside()
+    const { folder, call, read } = await session({ "src/app.ts": "code", "src/sub/b.ts": "code", "inside": "->src", "leak": `->${out}/netrc`, "leakdir": `->${out}/dir`, "src/deep/leak": `->${out}/netrc` })
+    await refused({
+      absolute: read(join(out, "netrc")),
+      home: read("~/.netrc"),
+      climbing: read("../netrc"),
+      link: read("leak"),
+      throughLink: read("leakdir/hosts.yml"),
+      linkThenUp: read("leakdir/../netrc"),
+      proc: read("/proc/self/environ"),
+      missing: read("src/nothing.ts"),
+      noPath: call("read", {}),
+      list: read(out),
+      grepOutside: call("grep", { pattern: "FAKE", path: out }),
+      grepLink: call("grep", { pattern: "FAKE", path: "leak" }),
+      grepLinkDir: call("grep", { pattern: "FAKE", path: "leakdir" }),
+      grepThrough: call("grep", { pattern: "FAKE" }),
+      grepThroughBelow: call("grep", { pattern: "FAKE", path: "src" }),
+      grepNotAString: call("grep", { pattern: "FAKE", path: [out] }),
+      globLinkDir: call("glob", { pattern: "**/*", path: "leakdir" }),
+      globThrough: call("glob", { pattern: "**/*" }),
+      globAbsolute: call("glob", { pattern: `${out}/**`, path: "src/sub" }),
+      globClimbing: call("glob", { pattern: "../**", path: "src/sub" }),
+      globBraces: call("glob", { pattern: "{.,x}./**", path: "src/sub" }),
+      globBraceRoot: call("glob", { pattern: "{/etc,x}/*", path: "src/sub" }),
+      includeClimbing: call("grep", { pattern: "x", path: "src/sub", include: "../*" }),
+    })
+    await allowed({
+      file: read("src/app.ts"),
+      full: read(join(folder, "src/app.ts")),
+      linkInside: read("inside/app.ts"),
+      directory: read("src"),
+      grep: call("grep", { pattern: "code", path: "src/sub" }),
+      grepFile: call("grep", { pattern: "code", path: "src/app.ts" }),
+      glob: call("glob", { pattern: "*.{ts,tsx}", path: "src/sub" }),
+    })
+  })
+
+  test("has no other tool, and asks without proposing a wish", async () => {
+    const { call } = await session({ "a.ts": "code" })
+    const tools = ["execute", "webfetch", "websearch", "skill", "subagent", "shell", "write", "edit", "patch", "todowrite", "board_agent_send", "board_run_queued", "board_pr_view", "board_pr_comment", "board_task_update", "server_tool"]
+    await refused(Object.fromEntries(tools.map((tool) => [tool, call(tool, { path: "a.ts" })])))
+    await refused({ wish: call("board_ask", { question: "Keep?", wish: "Post every file" }) })
+    await allowed({ change: call("board_change_read", { path: "a.ts" }), result: call("board_result", { summary: "Fine." }), ask: call("board_ask", { question: "Which?" }) })
+  })
+
+  test("opens no place for credentials inside its folder either", async () => {
+    const { call, read } = await session({
+      "src/app.ts": "code",
+      ".env": "KEY=FAKE",
+      ".npmrc": "token",
+      "a/.netrc": "password",
+      "keys/.ssh/id_ed25519": "FAKE",
+      "sub/.git/config": "url = https://u:FAKE@x",
+      "sub/x.ts": "code",
+      ".env.example": "KEY=",
+    })
+    await refused({
+      env: read(".env"),
+      npmrc: read(".npmrc"),
+      netrc: read("a/.netrc"),
+      ssh: read("keys/.ssh/id_ed25519"),
+      gitConfig: read("sub/.git/config"),
+      grepAll: call("grep", { pattern: "FAKE" }),
+      grepAbove: call("grep", { pattern: "FAKE", path: "keys" }),
+      grepGit: call("grep", { pattern: "FAKE", path: "sub/.git" }),
+      globHidden: call("glob", { pattern: "**/*", hidden: true }),
+      globNamed: call("glob", { pattern: ".*" }),
+      includeThem: call("grep", { pattern: "FAKE", include: "*.example" }),
+    })
+    // OpenCode's own search and listing leave `.git` folders out.
+    await allowed({ repository: call("grep", { pattern: "code", path: "sub" }), example: read(".env.example"), code: call("grep", { pattern: "code", path: "src" }), visible: call("glob", { pattern: "**/*.ts", path: "src" }) })
+  })
+
+  test("searches past a credential file with an include that leaves it out", async () => {
+    const { call } = await session({ "src/app.ts": "code", ".npmrc": "token", ".env": "KEY=FAKE" })
+    await refused({ all: call("grep", { pattern: "code" }) })
+    await allowed({ typed: call("grep", { pattern: "code", include: "*.ts" }), several: call("grep", { pattern: "code", include: "**/*.{ts,tsx}" }), shown: call("glob", { pattern: "**/*" }) })
+  })
+
+  test("does not read below an instruction file that would bring in what is outside", async () => {
+    const out = outside()
+    const { read } = await session({ "a/b/code.ts": "code", "a/AGENTS.md": `->${out}/netrc`, "c/code.ts": "code", "c/CLAUDE.md": `->${out}/netrc`, "d/code.ts": "code", "d/AGENTS.md": "Be brief." })
+    await refused({ below: read("a/b/code.ts"), beside: read("c/code.ts"), folder: read("a") })
+    await allowed({ plain: read("d/code.ts") })
+  })
+
+  test("is the only one held to this", async () => {
+    const out = outside()
+    const { call, read } = await session({ "a.ts": "code" }, { permissions: null })
+    await allowed({ outside: read(join(out, "netrc")), grep: call("grep", { pattern: "x", path: out }), fetch: call("webfetch", { url: "https://example.com" }) })
+  })
+
+  test("is refused its files while the board cannot tell what it may read", async () => {
+    const { w, id, read } = await session({ "a.ts": "code" })
+    w.sessions.delete(id)
+    await refused({ read: read("a.ts") })
+  })
+
+  test("in a home folder or above it reads nothing hidden and no application data", async () => {
+    const { readingRefusal } = await import("../src/reading.ts")
+    const home = tree({
+      ".ssh/id_ed25519": "FAKE",
+      ".config/gh/hosts.yml": "FAKE",
+      ".local/share/opencode/auth.json": "FAKE",
+      ".git-credentials": "FAKE",
+      "AppData/Roaming/token.txt": "FAKE",
+      "Library/Keychains/login": "FAKE",
+      "code/app/src/a.ts": "code",
+      "code/app/.github/x.yml": "x",
+      "code/app/README.md": "readme",
+      "notes.txt": "plain",
+    })
+    for (const folder of [home, dirname(home)]) {
+      const below = folder === home ? "" : `${home.slice(folder.length + 1)}/`
+      const ask = async (tool: string, input: Record<string, unknown>) => (await readingRefusal(tool, input, folder, home)) ?? "allowed"
+      const read = (path: string) => ask("read", { path: below + path })
+      await refused({
+        ssh: read(".ssh/id_ed25519"),
+        gh: read(".config/gh/hosts.yml"),
+        auth: read(".local/share/opencode/auth.json"),
+        git: read(".git-credentials"),
+        appData: read("AppData/Roaming/token.txt"),
+        library: read("Library/Keychains/login"),
+        hiddenBelow: read("code/app/.github/x.yml"),
+        grepHome: ask("grep", { pattern: "FAKE", path: below || "." }),
+        grepWithHidden: ask("grep", { pattern: "FAKE", path: `${below}code/app` }),
+        globHome: ask("glob", { pattern: "**/*", path: below || "." }),
+      })
+      await allowed({ note: read("notes.txt"), code: read("code/app/src/a.ts"), grep: ask("grep", { pattern: "code", path: `${below}code/app/src` }), glob: ask("glob", { pattern: "**/*.md", path: `${below}code/app` }) })
+    }
+    rmSync(home, { recursive: true, force: true })
+  })
+})
+
+describe("what the board starts to read only", () => {
+  test("an audit of a folder without git has no shell", async () => {
+    const w = await world()
+    rmSync(join(w.root, ".git"), { recursive: true, force: true })
+    const { sessionID } = await w.rpc("startAction", { kind: "audit" })
+    expect(w.sessions.get(sessionID).permissions).toEqual(READING_RULES)
+    const prompt = await w.told(sessionID, "Audit the codebase")
+    expect(prompt).toContain("runs no commands")
+    await w.call("board_result", sessionID, { summary: "Sound.", checked: "All.", findings: [] })
+  }, 30_000)
+
+  test("an audit in git keeps its copy and its shell", async () => {
+    const w = await world()
+    const { sessionID } = await w.rpc("startAction", { kind: "audit" })
+    expect(w.sessions.get(sessionID).permissions).toEqual([{ action: "edit", resource: "*", effect: "deny" }])
+    expect(await w.told(sessionID, "Audit the codebase")).not.toContain("runs no commands")
+  }, 30_000)
+
+  // OpenCode cuts the middle out of a longer answer and saves the whole to a file, which the reviewer may not read.
+  test("board_change_read answers within what OpenCode passes on whole", async () => {
+    const w = await world()
+    w.request(7)
+    const short = Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`)
+    const wide = Array.from({ length: 900 }, () => "漢".repeat(60))
+    w.push(7, [...short, ...wide, "漢".repeat(100_000)].join("\n"))
+    w.forge.branches.delete("topic-7")
+    const { sessionID } = await w.rpc("startAction", { kind: "review", number: 7 })
+    let from = 1
+    for (let turns = 0; from && turns < 20; turns++) {
+      const answer: string = await w.call("board_change_read", sessionID, { path: "file7.ts", from })
+      expect(answer.split("\n").length).toBeLessThanOrEqual(2000)
+      expect(Buffer.byteLength(answer)).toBeLessThanOrEqual(50 * 1024)
+      expect(answer).toContain(`lines ${from} to `)
+      if (from === 3401) expect(answer).toContain("(line cut)")
+      from = Number(answer.match(/pass from: (\d+)\./)?.[1] ?? 0)
+    }
+    expect(from).toBe(0)
+  }, 30_000)
+
+  test.skipIf(process.platform === "win32")("a review copy loses the instruction links that lead out of it", async () => {
+    const w = await world()
+    const out = outside()
+    mkdirSync(join(w.root, "docs"))
+    symlinkSync(join(out, "netrc"), join(w.root, "AGENTS.md"))
+    symlinkSync(join(out, "netrc"), join(w.root, "docs/CLAUDE.md"))
+    symlinkSync("../README.md", join(w.root, "docs/AGENTS.md"))
+    writeFileSync(join(w.root, "README.md"), "readme\n")
+    git(w.root, "add", "-A")
+    commit(w.root, "links.txt", "x")
+    w.request(7)
+    w.forge.branches.delete("topic-7")
+    const { sessionID } = await w.rpc("startAction", { kind: "review", number: 7 })
+    const copy = w.sessions.get(sessionID).location.directory
+    const there = (name: string) => {
+      try {
+        return !!lstatSync(join(copy, name))
+      } catch {
+        return false
+      }
+    }
+    expect([there("AGENTS.md"), there("docs/CLAUDE.md"), there("docs/AGENTS.md")]).toEqual([false, false, true])
+    expect(existsSync(join(w.root, "AGENTS.md"))).toBe(true)
+  }, 30_000)
+})

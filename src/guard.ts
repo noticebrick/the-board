@@ -23,7 +23,7 @@ const API_CALLS: [RegExp, RegExp][] = [
 ]
 
 // The accounts file holds tokens. The board's tools never need an agent to read it, and an agent has no business with a login.
-const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+(?:data[\\/]+)?keys\.json|(?:[\\/]gh|GitHub CLI)[\\/]+hosts\.yml|glab-cli[\\/]+config\.yml/i
+export const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+(?:data[\\/]+)?keys\.json|(?:[\\/]gh|GitHub CLI)[\\/]+hosts\.yml|glab-cli[\\/]+config\.yml/i
 const TOKEN_COMMAND = /(?:tea(?:\.exe)?[\"']?\s+logins?\s+helper\b|gh(?:\.exe)?[\"']?\s+auth\s+token|glab(?:\.exe)?[\"']?\s+config\s+get\s+token|glab(?:\.exe)?[\"']?\s+auth\s+status\s+[^\n]*(?:-t|--show-token))/
 
 const CLI_PATH = /[\\/](gh|glab|tea|fj)(\.exe)?$/i
