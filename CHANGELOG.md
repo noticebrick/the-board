@@ -24,8 +24,21 @@ First public release.
   **Merge when all is green** lets the board merge what its review of the latest commit passed, with green CI and nothing
   against it; a pull request can be held from its menu.
   A commit that another board's review is on is left to that board.
-- A pull request from another repository is never checked out: its Reviewer gets a copy of the project and reads the
-  commit through git, so OpenCode loads no plugin or MCP server from it. Its author fixes it, not an agent of the board.
+- A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
+  Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
+  The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
+  the board.
+- `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
+- A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
+  at someone else's with `board_pr_status` gives an agent no part in it.
+- What the PR watcher tells an agent marks the comments and reviews of people without write access as information, not
+  instructions, to be acted on once you agree. Writers and the reviewer the board asks (Claude's app or workflow on
+  GitHub, and accounts named in **Comment on new PRs**) stay as they are.
+- An agent's `gh`, `glab`, `tea` or `fj` command that adds a `board:` label or writes a comment starting with `/board` is
+  rejected, and so is such a comment from the board's own tools: both ask the board for work, which is a person's.
+- Folders of the machine are cut out of posted results in every form they are written (Git Bash and WSL paths, any letter
+  case, doubled backslashes, `file:` URLs, `~`). Check names, branch names and file paths from the host reach agents
+  quoted.
 - Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
   passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting

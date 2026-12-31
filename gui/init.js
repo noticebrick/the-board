@@ -1046,6 +1046,7 @@ var goalFromIssue = (number, title, url) => `Resolve issue #${number}: ${title}
 ${url}`;
 var issueOfGoal = (text) => Number(/^Resolve issue #(\d+):[^\n]*\n\S+\/issues\/\1(?!\d)/.exec(text)?.[1]) || undefined;
 var tally = (findings) => findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")})` : "no findings";
+var SEP = String.raw`(?:\\|/|%5c|%2f)`;
 
 // src/goals.ts
 var awaitsCause = (goal) => goal.kind === "bug" && !goal.conclusion && goal.steps.length > 0 && goal.steps.every((step) => step.state === "done" || step.state === "cancelled");

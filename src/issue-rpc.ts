@@ -80,6 +80,8 @@ const action = object(
     state: { enum: ["working", "done", "stopped"] },
     reason: str,
     head: str,
+    ours: bool,
+    foreign: bool,
     round: num,
     budget: num,
     limited: bool,

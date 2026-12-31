@@ -84,6 +84,18 @@ export function permissionsFor(access: Access): PermissionRule[] | undefined {
   return [NO_EDIT, NO_SHELL]
 }
 
+/**
+ * The rules of a reviewer of a commit that may be a stranger's, whose text may steer it: it reads and hands in, and has no other
+ * tool. Code Mode, another agent or a message to one would each get it what its own session is kept from. The last two repeat the
+ * first for `deniesShell` and the like, which look for a rule by name.
+ */
+export const READING_RULES: PermissionRule[] = [
+  { action: "*", resource: "*", effect: "deny" },
+  ...["read", "glob", "grep", "board_change_read", "board_result", "board_ask"].map((action): PermissionRule => ({ action, resource: "*", effect: "allow" })),
+  NO_EDIT,
+  NO_SHELL,
+]
+
 /** Whether a session's own rules, which a session made by it inherits, keep it from the shell. */
 export const deniesShell = (rules: PermissionRule[] | undefined) => rules?.findLast((rule) => rule.action === "shell" && rule.resource === "*")?.effect === "deny"
 

@@ -23,7 +23,7 @@ export type GoalPrDeps = {
 
 export function goalBody(goal: StoredGoal, number: number) {
   const folders = [goal.directory, ...goal.steps.map((step) => step.directory ?? ""), homedir()]
-  const clean = (text: string) => withoutFolders(defused(text), folders).trim().slice(0, 4000)
+  const clean = (text: string) => withoutFolders(defused(text), folders, homedir()).trim().slice(0, 4000)
   const worked = goal.steps.filter((step) => !step.theory)
   const done = worked.filter((step) => step.state === "done")
   const left = worked.filter((step) => step.state !== "done")

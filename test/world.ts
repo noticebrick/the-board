@@ -81,7 +81,11 @@ export async function world(options: object = {}) {
         return structuredClone(found)
       },
       list: async () => ({ data: [...sessions.values()] }),
-      create: async (input: { location: { directory: string } }) => structuredClone(sessions.get(session(`new${++ids}`, input.location.directory))),
+      create: async (input: { location: { directory: string }; permissions?: unknown }) => {
+        const found = sessions.get(session(`new${++ids}`, input.location.directory))
+        if (input.permissions) found.permissions = input.permissions
+        return structuredClone(found)
+      },
       remove: async () => {},
       update: async () => {},
       prompt: async ({ sessionID, text }: { sessionID: string; text: string }) => void prompts.push({ sessionID, text }),

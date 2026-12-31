@@ -4,7 +4,9 @@ const RAW_PR = /(^|[\s;&|(`\\/])gh(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-
 const RAW_API = /(^|[\s;&|(`\\/])gh(?:\.exe)?[\"']?\s+api\b[\s\S]*(\/pulls?\/|\/pulls\b|addPullRequest|mergePullRequest|enablePullRequestAutoMerge|resolveReviewThread|reviewThreads|pullRequest\()/
 const RAW_MR = /(^|[\s;&|(`\\/])glab(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*mr\s+(create|new|note|update|close|reopen|merge|approve|revoke|rebase|subscribe|unsubscribe|view|todo|delete)\b/
 const RAW_GLAB_API = /(^|[\s;&|(`\\/])glab(?:\.exe)?[\"']?\s+api\b[\s\S]*(merge_requests|mergeRequest|discussion|resolveReviewThread)/
-// Gitea's `tea` (pr, pulls, pull; a bare number opens one) and Forgejo's `fj`. Listing and checking out stay.
+// Checking a pull request out, by the commands of each CLI and their short forms (`gh co`, `glab co`).
+const CHECKOUT = /(^|[\s;&|(`\\/])(?:(?:gh|glab|tea|fj)(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:pr|mr|pulls|pull)\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:checkout|co)|(?:gh|glab)(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*co)(?![\w-])/
+// Gitea's `tea` (pr, pulls, pull; a bare number opens one) and Forgejo's `fj`. Listing stays.
 const RAW_TEA = /(^|[\s;&|(`\\/])tea(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:(?:pr|pulls|pull)\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:create|c|edit|e|close|reopen|merge|m|review|review-comments|approve|lgtm|a|reject|reply|resolve|unresolve|\d+)|comment)(?![\w-])/
 const RAW_FJ = /(^|[\s;&|(`\\/])fj(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*pr\s+(?:create|comment|edit|close|merge|view|status|review)(?![\w-])/
 const RAW_TEA_API = /(^|[\s;&|(`\\/])tea(?:\.exe)?[\"']?\s+api\b[\s\S]*(\/pulls?\/|\/pulls\b|\/issues\/[^\s\/]+\/comments)/
@@ -237,6 +239,33 @@ export function rawPrCommand(command: string) {
   return [RAW_PR, RAW_MR, RAW_TEA, RAW_FJ].some((pattern) => pattern.test(run)) || API_CALLS.some(([call, about]) => call.test(run) && about.test(command))
 }
 
+export const checksOut = (command: string) => CHECKOUT.test(executed(command) ?? command)
+
+export const CHECKOUT_MESSAGE =
+  "Do not check out a pull request with gh, glab, tea or fj: OpenCode runs the plugins and MCP servers that the files of a session's folder name, so a stranger's branch runs code on this machine. Read it with git instead: `git fetch <remote> refs/pull/<number>/head` (GitLab: refs/merge-requests/<number>/head), then `git diff HEAD...FETCH_HEAD` and `git show FETCH_HEAD:<path>`."
+
+// The board's account may write to the repository, so what an agent writes with it could ask the board for work: a label
+// that starts with `board:`, or a comment that starts with `/board`.
+const HOST_CALL = String.raw`(^|[\s;&|(\x60\\/])(?:gh|glab|tea|fj)(?:\.exe)?["']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*`
+const HOST_WRITES = [
+  new RegExp(String.raw`${HOST_CALL}(?:issues?|pr|mr|pulls?)\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(?:create|new|c|edit|e|update|comment|note|reply|review|close|reopen|labels?)(?![\w-])`),
+  new RegExp(String.raw`${HOST_CALL}comment(?![\w-])`),
+  // An API call writes when it sends fields or a body, or names a method that changes something.
+  new RegExp(String.raw`${HOST_CALL}api\b[\s\S]*\s(?:-[fFd](?![\w-])|-[fF]\S*=|--(?:field|raw-field|input|data|form)\b|(?:-X|--method)[\s=]*["']?(?:POST|PUT|PATCH)\b)`, "i"),
+]
+const BOARD_LABEL = /(?<![\w./\\-])board:[a-z]/i
+const BOARD_BODY = /(?:(?:body|note|message|description|comment)["']?\s*[:=]|(?<![\w-])(?:-[bmd]|--(?:body|note|message|description|comment))(?:\s+|=))\s*@?\$?["'\\]*(?:\s|\\[nrt])*\/board(?![\w/.-])/i
+
+export const asksBoard = (command: string) => {
+  const run = executed(command) ?? command
+  return HOST_WRITES.some((pattern) => pattern.test(run)) && (BOARD_LABEL.test(command) || BOARD_BODY.test(command))
+}
+
+/** The board's tools that write an agent's words to a host. */
+const WRITERS = ["board_issue_comment", "board_issue_create", "board_pr_comment", "board_pr_reply", "board_pr_close", "board_pr_create", "board_pr_edit"]
+
+export const ASKS_MESSAGE = "Asking the board for work is a person's: a `board:` label or a comment that starts with `/board` starts an agent. Leave both to the human."
+
 /** A command that would print an account's token: the board's own file, or a CLI asked for its token. */
 export function readsToken(command: string) {
   return TOKEN_FILE.test(command) || TOKEN_COMMAND.test(executed(command) ?? command)
@@ -261,7 +290,10 @@ export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
 export function refusalFor(tool: string, input: unknown): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-  const { command, code } = (input ?? {}) as { command?: unknown; code?: unknown }
+  const { command, code, body, comment } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown }
+  if (WRITERS.includes(tool) && [body, comment].some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
+  if (typeof command === "string" && asksBoard(command)) return ASKS_MESSAGE
+  if (typeof command === "string" && checksOut(command)) return CHECKOUT_MESSAGE
   if (typeof command === "string" && rawPrCommand(command)) return RAW_PR_MESSAGE
   if (typeof command === "string" && rawIssueCommand(command)) return RAW_ISSUE_MESSAGE
   if (typeof command === "string" && readsToken(command)) return TOKEN_MESSAGE
@@ -279,4 +311,4 @@ export const QUESTION_MESSAGE =
 export const TOKEN_MESSAGE = "Do not read git host tokens: the board signs in for you with the accounts a person added on the board (press a). Use board_pr_create, board_pr_view, board_pr_status and the other board_pr_ tools."
 
 export const RAW_PR_MESSAGE =
-  "Do not use gh, glab, tea or fj directly for pull requests or merge requests. Use board_pr_create, board_pr_comment, board_pr_conversations, board_pr_reply, board_pr_edit, board_pr_close, board_pr_view and board_pr_status instead: they update the board for you and work on GitHub, GitLab, Gitea and Forgejo. (gh pr diff, gh pr checkout and gh pr list, glab mr diff, glab mr checkout and glab mr list, and tea pr list and tea pr checkout are still allowed.)"
+  "Do not use gh, glab, tea or fj directly for pull requests or merge requests. Use board_pr_create, board_pr_comment, board_pr_conversations, board_pr_reply, board_pr_edit, board_pr_close, board_pr_view and board_pr_status instead: they update the board for you and work on GitHub, GitLab, Gitea and Forgejo. (gh pr diff and gh pr list, glab mr diff and glab mr list, and tea pr list are still allowed.)"

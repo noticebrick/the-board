@@ -4,7 +4,7 @@ import { Plugin } from "@opencode/plugin"
 import { askedStore } from "./asked.js"
 import { projectEnvFile, queueSingleton, type Wake } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
+import { ASKS_MESSAGE, asksBoard, CHECKOUT_MESSAGE, checksOut, RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
 import { merged, reviewHandlers } from "./review-handlers.js"
@@ -48,6 +48,8 @@ import { TaskStore, deletionScope, normalizeTaskId, roadmapReminder, staleTasks,
 import { installBoardRoute } from "./web/serve-hook.js"
 import { accountStoreSingleton } from "./forge/accounts.js"
 import { addAccount, commentOnPr, detectHost, gitOrigin, verifyToken } from "./forge.js"
+import { mayWrite } from "./forge/events.js"
+import { createOutsiders } from "./trust.js"
 import type { Kind } from "./forge/http.js"
 import { family } from "./forge/instance.js"
 import { accountOfProject, accountsForProjects, cachedOrigins } from "./forge/project-accounts.js"
@@ -833,6 +835,7 @@ export default Plugin.define({
       deliver: (item) => queue.deliver({ ...item, projectID }),
       sync: (url, sessionID, opts) => syncPr(url, sessionID, { ...opts, optional: true }),
       notify,
+      outsider: createOutsiders({ mayWrite: (ref, login) => mayWrite(forge, ref, login), request: reviewRequest }),
     })
     // Jobs of the old design, restored from the queue's state file: the PR watcher has taken over, so they just stop.
     queue.stopTagged(projectID, (tag) => tag.kind === "pr-watch")
@@ -844,6 +847,8 @@ export default Plugin.define({
         if (refusal) throw new Error(refusal)
       }),
       ctx.shell.hook("create.before", (event) => {
+        if (checksOut(event.command)) throw new Error(CHECKOUT_MESSAGE)
+        if (asksBoard(event.command)) throw new Error(ASKS_MESSAGE)
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (rawIssueCommand(event.command)) throw new Error(RAW_ISSUE_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)

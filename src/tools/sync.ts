@@ -29,7 +29,7 @@ export function createSyncPr({
   return async (
     url: string,
     sessionID: string,
-    opts: { task?: string; state?: StateID; note?: string; optional?: boolean; release?: boolean } = {},
+    opts: { task?: string; state?: StateID; note?: string; optional?: boolean; release?: boolean; opened?: boolean } = {},
   ): Promise<Synced> => {
     const ref = parsePr(url)
     const info = await prInfo(forge, ref.url)
@@ -56,7 +56,7 @@ export function createSyncPr({
     // waiting_human stays until someone sets another state. A conflict stands while the host is still computing.
     const held = (existing?.state === "waiting_human" && !opts.release) || (existing?.state === "resolving_conflicts" && info.mergeable === "UNKNOWN")
     const state = opts.state ?? (held ? existing!.state : boardState(info) ?? "waiting_review")
-    const { created } = await store.update({ url: ref.url, task: taskId, title: info.title, state, note: opts.note }, sessionID)
+    const { created } = await store.update({ url: ref.url, task: taskId, title: info.title, state, note: opts.note, opened: opts.opened }, sessionID)
     // A task with an open PR is in review. Only when the PR first arrives, so a later "working" of the agent is not undone.
     const moved = created ? await tasks.setStatus(taskId, "in_review", ["working", "verifying", "ready", "pending"]) : undefined
     if (created) await opened?.(ref.url, taskId)

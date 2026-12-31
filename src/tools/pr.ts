@@ -57,7 +57,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       const { url, notes: chosen } = await createPr(forge, request, directory, options.gitlabHosts)
       const comment = reviewRequest()
       const report = async () => {
-        const opened = await syncPr(url, context.sessionID, { task: taskId, note: args.note })
+        const opened = await syncPr(url, context.sessionID, { task: taskId, note: args.note, opened: true })
         const { info, state } = opened
         const lines = [`Opened ${describe(info, state)}`, ...chosen, ""]
         if (opened.auto) lines.push(opened.auto, "")

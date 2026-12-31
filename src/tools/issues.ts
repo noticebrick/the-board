@@ -86,6 +86,24 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
     },
   })
 
+  editor.add({
+    name: "board_change_read",
+    options: { codemode: false },
+    description:
+      "For a review the board started you on, of a commit that is not on a branch of this repository: a changed file of it, whole, or its diff, as quoted text.",
+    input: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "The file's path from the repository's root." },
+        diff: { type: "boolean", description: "The diff of a changed file instead of the file." },
+        from: { type: "number", description: "The line to start at, from 1." },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    execute: async (input, context) => text(await actions.readChange((await owner(context.sessionID)).sessionID, input as { path: string; diff?: boolean; from?: number })),
+  })
+
   const line = { type: "string" }
   editor.add({
     name: "board_result",

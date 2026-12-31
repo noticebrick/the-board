@@ -92,6 +92,10 @@ export type Action = {
   /** The commit of the pull request the work started from, and the branch it went into then. */
   head?: string
   base?: string
+  /** The board's account is the author of the pull request. */
+  ours?: boolean
+  /** A review of a commit that is on no branch of this repository, by an agent that runs and edits nothing. */
+  foreign?: boolean
   round: number
   /** The spending limit of an audit, in dollars. */
   budget?: number
@@ -302,13 +306,31 @@ export function defused(text: string) {
     .replace(/@(?=claude)/gi, "@\u200b")
 }
 
-/** Folders of this machine are cut out of what gets posted. */
-export function withoutFolders(text: string, folders: string[]) {
+// A separator as text shows it: one or more slashes or backslashes, also as a URL encodes them.
+const SEP = String.raw`(?:\\|/|%5c|%2f)`
+const literal = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "(?: |%20|\\\\ )")
+
+/** Every way a folder gets written: C:\x, C:/x, C:\\x, /c/x, /mnt/c/x, file:///C:/x, and under the home folder ~/x. */
+function written(folder: string, home: string | undefined) {
+  const [first = "", ...rest] = folder.replace(/[\\/]+$/, "").split(/[\\/]+/)
+  const drive = /^([a-z]):$/i.exec(first)?.[1]
+  const start = drive ? `(?:${drive}(?::|%3a)|(?:${SEP}+(?:mnt|cygdrive))?${SEP}+${drive})` : literal(first)
+  const forms = [`(?:file:${SEP}*)?${[start, ...rest.map(literal)].join(`${SEP}+`)}`]
+  const under = home?.replace(/[\\/]+$/, "").split(/[\\/]+/)
+  const parts = [first, ...rest]
+  if (under && under.length < parts.length && under.every((part, i) => part.toLowerCase() === parts[i]!.toLowerCase()))
+    forms.push(["~", ...parts.slice(under.length).map(literal)].join(`${SEP}+`))
+  return forms
+}
+
+/** Folders of this machine are cut out of what gets posted. `home` is the home folder, which `~` stands for. */
+export function withoutFolders(text: string, folders: string[], home?: string) {
   let out = text
   for (const folder of folders.filter((f) => f.length > 3).toSorted((a, b) => b.length - a.length))
-    for (const form of new Set([folder, folder.replaceAll("\\", "/"), folder.replaceAll("/", "\\")]))
-      out = out.split(`${form}/`).join("").split(`${form}\\`).join("").split(form).join(".")
-  return out
+    // What follows the folder stays, as a path from it; a folder named by itself becomes ".".
+    for (const form of written(folder, home)) out = out.replace(new RegExp(`${form}(?![\\w-])(${SEP}+)?`, "gi"), (_, more) => (more ? "" : "."))
+  // The rest of a home folder's path tells what system it is and what runs there.
+  return out.replace(new RegExp(`~${SEP}+AppData(?:${SEP}+(?:Local|LocalLow|Roaming))?${SEP}+`, "gi"), "")
 }
 
 export const marker = (id: string) => `<!-- the-board:result:${id} -->`
