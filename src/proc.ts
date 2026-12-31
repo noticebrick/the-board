@@ -164,6 +164,21 @@ export function readExit(file: string) {
   }
 }
 
+/** Whether a new file with something in it can be made next to this one. */
+export function canWriteBeside(file: string) {
+  const probe = `${file}.room`
+  try {
+    writeFileSync(probe, "0")
+    return true
+  } catch {
+    return false
+  } finally {
+    try {
+      rmSync(probe, { force: true })
+    } catch {}
+  }
+}
+
 const CHECK_MARK = /^--- check at \d{2}:\d{2}:\d{2} ---$/
 
 export function lastCheck(tail: string) {

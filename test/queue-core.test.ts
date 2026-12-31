@@ -81,6 +81,28 @@ test("a job that ends between the two looks of one tick is not run again", async
   }
 }, 30_000)
 
+// A full disk: the shell makes the exit file and cannot write to it, or cannot even make it.
+for (const [left, exitFile] of [["an empty exit file", "1-q1.exit"], ["no room for an exit file", "gone/1-q1.exit"]] as const)
+  test(`a command that left ${left} is not run again`, async () => {
+    const logDir = dir()
+    const marker = join(logDir, "ran-again")
+    const command = `touch "${sh(marker)}"`
+    const job = savedJob(logDir, { command, wrapped: command, exitFile: join(logDir, exitFile) })
+    if (!exitFile.includes("/")) writeFileSync(job.exitFile, "")
+    save(logDir, [job])
+    const queue = open({ logDir })
+    const sent = collect(queue)
+    try {
+      await until(() => sent.length === 1)
+      expect(sent[0]).toContain("EXIT CODE UNKNOWN")
+      expect(queue.snapshot("p").recent).toMatchObject([{ id: "q1", exitCode: null }])
+      expect(queue.snapshot("p").jobs).toEqual([])
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      queue.dispose()
+    }
+  }, 30_000)
+
 test("a job queued again after its process vanished waits its full time again", async () => {
   const logDir = dir()
   const long = Date.now() - 2 * 60 * 60 * 1000

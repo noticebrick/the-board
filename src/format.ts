@@ -16,6 +16,8 @@ function describeResult(r: JobResult) {
       ? "CANCELLED"
       : r.outputLimit
         ? "KILLED (output limit)"
+        : r.unsaved
+          ? "EXIT CODE UNKNOWN (the exit code could not be saved, for example on a full disk; the command may have run to the end and is not run again, so check what it did)"
         : r.lost
           ? "LOST (the process vanished, for example after a host reboot)"
           : r.exitCode === 0
