@@ -284,7 +284,7 @@ export type Audit = ReturnType<typeof auditOf>
 
 /** The line under the heading of the audit, also where it opens from. */
 export function auditLine(audit: Audit): string {
-  if (!audit.latest) return "An agent reads the whole repository and reports what is wrong."
+  if (!audit.latest) return "An agent reads the code and reports what is wrong."
   if (audit.latest.state !== "done") return standing(audit.latest, audit.all)
   return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority] as const).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings"
 }
