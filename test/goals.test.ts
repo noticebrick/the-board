@@ -527,6 +527,32 @@ describe("a goal", () => {
     await until(async () => (await board.goal(id)).status === "done", "the end")
   }, 60_000)
 
+  test("leaves an agent that the board resumes after a provider error to the board", async () => {
+    const w = world()
+    const board = await w.boot()
+    await board.rpc("saveSettings", { autoResume: true })
+    try {
+      const { id } = await approved(w, board, [plan("a")])
+      const { worker } = await when(board, id, "a", (s) => s.worker)
+      await w.told(worker!, "Write a.txt")
+      const before = w.to(worker!).length
+      w.end(worker!)
+      w.emit("session.execution.failed", { sessionID: worker!, error: { type: "provider.internal", message: "error code: 1033", status: 530 } })
+      // Many rounds of the goal: none of them reminds, fails or replaces the worker.
+      await sleep(1_500)
+      expect(w.to(worker!)).toHaveLength(before)
+      expect(step(await board.goal(id), "a")).toMatchObject({ state: "working", worker })
+      await board.rpc("resumeAgent", { sessionID: worker!, action: "now" })
+      await w.told(worker!, "# Provider Error")
+      w.emit("session.execution.succeeded", { sessionID: worker! })
+      // It ran and handed nothing in: the goal's own reminder is due again.
+      w.end(worker!)
+      await w.told(worker!, "Go on with")
+    } finally {
+      await board.rpc("saveSettings", { autoResume: false })
+    }
+  }, 60_000)
+
   test("sends a merge conflict back to the worker, and interrupts and tidies when cancelled", async () => {
     const w = world()
     const board = await w.boot()

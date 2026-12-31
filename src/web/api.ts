@@ -342,6 +342,7 @@ export function createHttpApi(
     activity: activityLoader((input) => call("activity", input), () => directory),
     messageAgent: (input) => call("messageAgent", input),
     stopAgent: (input) => call("stopAgent", input),
+    resumeAgent: (input) => call("resumeAgent", input),
     startAgent: (input) => call("startAgent", input),
     spend: (input) => call("spend", input),
     templates: () => call("templates"),

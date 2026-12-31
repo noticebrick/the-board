@@ -895,3 +895,45 @@ describe("comments on an agent's changes", () => {
     expect(await board.rpc("agentChanges", { sessionID: alma })).toMatchObject({ source: "session", files: [] })
   })
 })
+
+describe("resuming after a provider error", () => {
+  const failed = (sessionID: string) => ({ sessionID, error: { type: "provider.internal", message: "Upstream failed: error code: 1033", status: 530 } })
+  const row = async (board: any, sessionID: string) => (await board.rpc("list")).agents.find((agent: { sessionID: string }) => agent.sessionID === sessionID)
+
+  test("continues an agent and its subagent, and reports a started one only when the board leaves it", async () => {
+    const w = world()
+    const boss = w.session("boss", { ended: true })
+    const board = await w.boot()
+    await board.request(boss)
+    await board.rpc("saveSettings", { autoResume: true })
+    try {
+      await board.call("board_agent_dispatch", boss, { task: "Do the thing" })
+      const kid = [...w.sessions.keys()].at(-1)!
+      w.sessions.get(kid)!.time = { created: 1, updated: Date.now(), busy: 1000, idle: 2000 }
+      const sub = w.session("sub", { parentID: boss, title: "Search the code", ended: true })
+
+      w.emit("session.execution.failed", failed(sub))
+      await until(() => w.to(boss).some((text) => text.includes("# Subagent Stopped")))
+      expect(w.to(boss).join("\n")).toContain('"Search the code"')
+
+      w.emit("session.execution.failed", failed(kid))
+      await sleep(2500)
+      expect(w.to(boss).join("\n")).not.toContain(" Failed")
+      expect((await row(board, kid)).resume).toMatchObject([{ sessionID: kid, state: "waiting", error: "Upstream failed: error code: 1033" }])
+      expect((await row(board, boss)).resume).toMatchObject([{ sessionID: sub, subagent: "Search the code" }])
+
+      await board.rpc("resumeAgent", { sessionID: sub, action: "now" })
+      expect(w.to(sub).join("\n")).toContain("# Provider Error")
+      await board.rpc("resumeAgent", { sessionID: kid, action: "stop" })
+      await until(() => w.to(boss).some((text) => text.includes(" Failed")), 8_000)
+      expect(w.to(boss).join("\n")).toContain("error code: 1033")
+      expect((await row(board, kid)).resume).toMatchObject([{ state: "stopped", why: "You stopped it." }])
+
+      w.emit("session.execution.succeeded", { sessionID: sub })
+      await sleep(100)
+      expect((await row(board, boss))?.resume).toBeUndefined()
+    } finally {
+      await board.rpc("saveSettings", { autoResume: false })
+    }
+  }, 30_000)
+})

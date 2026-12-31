@@ -1,3 +1,4 @@
+import type { ResumeRow } from "./resume-text.js"
 import type { Entry } from "./store.js"
 import { isClosed, type Task, type TaskStatusID } from "./tasks.js"
 
@@ -24,6 +25,8 @@ export type AgentInfo = {
   prs: { url: string; pr: number | null; title: string; state: string }[]
   /** Set when the agent looks stuck (see stuck.ts). */
   stuck?: { kind: "quiet" | "failing"; reason: string; since: number }
+  /** Set while an error has it or a subagent stopped (see resume.ts). Such an agent is listed. */
+  resume?: ResumeRow[]
 }
 
 /** Before the name of a rule, where the board records who started an agent. */
@@ -100,6 +103,8 @@ export function buildAgents(input: {
   labels?: Record<string, string>
   /** Which session started which, by the started one. */
   startedBy?: Record<string, string>
+  /** What the board does about errors, per main agent. */
+  resume?: Record<string, ResumeRow[]>
   now: number
 }): AgentInfo[] {
   const agents: AgentInfo[] = []
@@ -127,8 +132,9 @@ export function buildAgents(input: {
     const role = given ?? input.labels?.[sessionID]
     const startedBy = starterName(input.names, input.startedBy?.[sessionID])
     const recent = lastActive !== null && input.now - lastActive < RECENT_MS
-    if (!atWork && !recent && tasks.length === 0 && prs.length === 0) continue
-    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(role && !given ? { shownAs: true as const } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs })
+    const resume = input.resume?.[sessionID]
+    if (!atWork && !recent && !resume && tasks.length === 0 && prs.length === 0) continue
+    agents.push({ sessionID, name, busy, running, ...(helpers ? { helpers } : {}), ...(role ? { role } : {}), ...(role && !given ? { shownAs: true as const } : {}), ...(startedBy ? { startedBy } : {}), lastActive, tasks, prs, ...(resume ? { resume } : {}) })
   }
   return agents.toSorted(
     (a, b) => Number(isActive(b)) - Number(isActive(a)) || Number(b.busy) - Number(a.busy) || (b.lastActive ?? 0) - (a.lastActive ?? 0) || a.name.localeCompare(b.name),

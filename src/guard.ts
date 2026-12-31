@@ -205,7 +205,7 @@ export const callsComment = (command: string) => calls(command, "commentAgent")
 export const callsAction = (command: string) => calls(command, "startAction|commentItem|closeItem|postResult|createIssues|dismissFinding")
 
 /** What the human sets for agents, and starts or tells them, on the board. */
-export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveWish|removeWish|saveSettings|startAgent|messageAgent|stopAgent|labelAgent", "update")
+export const callsPanel = (command: string) => calls(command, "saveRole|removeRole|hideRole|saveWish|removeWish|saveSettings|startAgent|messageAgent|stopAgent|labelAgent|resumeAgent", "update")
 
 export const MERGE_MESSAGE = "Agents do not merge: the human does from the board, or the board where they turned that on. It tells you when the PR is merged."
 export const ACTION_MESSAGE = "Only a person starts, comments, closes and posts on issues and pull requests, and handles the findings of audits, from the board. Use the board_issue_ tools and board_pr_comment."

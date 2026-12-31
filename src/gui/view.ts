@@ -1,6 +1,7 @@
 import { sameURL } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
 import { isActive, lastSeen, type AgentInfo } from "../agents.js"
+import { resumeLine, shownStops, type ResumeRow } from "../resume-text.js"
 import { markedName } from "../role-marks.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
@@ -91,6 +92,8 @@ export type Actions = {
   settings(): void
   output(job: OutputJob): void
   agentMenu(agent: AgentInfo, place: MenuPlace): void
+  /** Continues an agent or subagent that an error stopped, or leaves it stopped. */
+  resume(sessionID: string, action: "now" | "stop"): void
   startAgent(): void
   restart(action: "idle" | "cancel" | "now"): void
   /** "Update when idle". */
@@ -636,11 +639,25 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" }),
       ])
     }
+    /** What an error stopped, the agent or a subagent: what the board does about it, and the ways to change that. */
+    const stopRow = (row: ResumeRow) => {
+      const open = state.toggled.has(`error:${row.sessionID}`)
+      const choose = (key: string, label: string, variant: ButtonVariant, run: () => void) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) })
+      return strip({ key: `resume:${row.sessionID}`, direction: "col", gap: 6, pl: 40, pr: 16, py: 8 }, [
+        muted(resumeLine(row, now), { color: "status-warning" }),
+        open ? small(row.error, { color: "text-muted", selectable: true }) : null,
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
+          row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now")),
+          row.state === "stopped" ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
+          choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
+        ]),
+      ])
+    }
     return [scope, start, usage(), ...snapshot.agents.map((agent) =>
       ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
         listRow(
           opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)),
-          mark(icon("brain"), agent.stuck ? "warning" : isActive(agent) ? "success" : undefined),
+          mark(icon("brain"), agent.stuck || shownStops(agent).length ? "warning" : isActive(agent) ? "success" : undefined),
           [
             title(markedName(agent.name, agent.role), { weight: "medium" }),
             origin(agent),
@@ -649,6 +666,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           ],
           [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]!) : null],
         ),
+        ...shownStops(agent).map(stopRow),
         ...agent.tasks.map((item) => {
           const key = `agent:${agent.sessionID}:task:${item.id}`
           const task = snapshot.tasks.find((candidate) => candidate.id === item.id)

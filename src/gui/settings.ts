@@ -465,6 +465,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       { id: "agents-max", title: "Agents at once", description: "How many started agents work together", keywords: "agent limit parallel" },
       { id: "roles", title: "Agent roles", description: "Instructions and limits an agent is started with", keywords: "coordinator worker reviewer model" },
       { id: "stuck", title: "Stuck agent warning", description: "How long an agent may be quiet", keywords: "agent minutes" },
+      { id: "resume", title: "Resume agents after an error", description: "Continues agents a provider error stopped", keywords: "provider error retry outage usage limit auto continue subagent" },
       { id: "review", title: "Comment on new PRs", description: "Asks a reviewer for a review", keywords: "pull request claude review" },
       { id: "update", title: "Update the board by itself", description: "Loads new versions of the board", keywords: "upgrade restart version" },
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
@@ -556,6 +557,12 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                 { key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" },
                 numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed!, { stuckMinutes })),
               ),
+              options.autoResume === undefined
+                ? null
+                : ui.settingsRow(
+                    { key: "row:resume", id: "resume", title: "Resume agents after an error", description: "After a passing provider error or a usage limit, continues the agents and subagents it stopped once the provider answers" },
+                    ui.switch({ key: "resume", label: "Resume agents after an error", checked: options.autoResume, onChange: (event) => void set(feed!, { autoResume: !!event.checked }) }),
+                  ),
               ui.settingsRow(
                 { key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" },
                 ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed!, options!.reviewRequest) }),

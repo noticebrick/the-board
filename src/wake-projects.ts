@@ -4,6 +4,7 @@ import { globalState } from "./json-store.js"
 import { loadFolder } from "./load-folder.js"
 import { everyProject, type ScanStorage } from "./projects.js"
 import { serviceFile, stateDir } from "./restart.js"
+import { RESUME_KEY } from "./resume.js"
 import type { Entry as RuleEntry } from "./rule-store.js"
 import { BoardStore } from "./store.js"
 
@@ -21,6 +22,10 @@ export async function foldersToWake({ storage, own, busy, exists = existsSync }:
     if (projectID !== own && typeof folder === "string") wanted.add(folder)
   }
   for (const projectID of busy) if (projectID !== "global") want(projectID)
+  // Agents that wait to be continued after an error.
+  const resume = (await storage.get(RESUME_KEY).catch(() => undefined)) as { entries?: Record<string, { projectID: string; directory: string; state: string }> } | undefined
+  for (const entry of Object.values(resume?.entries ?? {}))
+    if (entry.state !== "stopped") want(entry.projectID, entry.projectID === "global" ? entry.directory : undefined)
   for (const [projectID, stored] of goals!)
     for (const goal of Array.isArray(stored) ? (stored as StoredGoal[]) : [])
       // Folders without git are all in the project "global".

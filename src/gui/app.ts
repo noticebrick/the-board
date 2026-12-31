@@ -742,6 +742,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     output: (job) => output(feed, job),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
+    resume: (sessionID, action) => void act(feed, "resumeAgent", { sessionID, action }, action === "now" ? "Continuing" : "Left stopped", "Could not do that"),
     restart: (action) => void restart(feed, action),
     update: () => void update(feed),
     item: (item, place) => openItem(feed, item, place),

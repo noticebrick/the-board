@@ -16,6 +16,8 @@ export type Settings = {
   madeWith?: boolean
   /** A new version of the board is loaded by itself once the server is idle. Off unless set. */
   autoUpdate?: boolean
+  /** An agent that a passing provider error stopped is continued by the board. Off unless set. */
+  autoResume?: boolean
 }
 
 /** The settings as the board uses them now, with where they come from already worked out. */
@@ -59,6 +61,7 @@ export class SettingsStore {
       ...(typeof data.reviewRequest === "string" ? { reviewRequest: data.reviewRequest } : {}),
       ...(typeof data.madeWith === "boolean" ? { madeWith: data.madeWith } : {}),
       ...(typeof data.autoUpdate === "boolean" ? { autoUpdate: data.autoUpdate } : {}),
+      ...(typeof data.autoResume === "boolean" ? { autoResume: data.autoResume } : {}),
     }
   }
 

@@ -34,6 +34,8 @@ import { QuestionStore, wakeText, type Question } from "./questions.js"
 import { taskWork, type Helper, type Sign } from "./work.js"
 import { TheBoard } from "./rpc.js"
 import { restartControl } from "./restart.js"
+import { resumeControl } from "./resume.js"
+import type { ModelError } from "./resume-error.js"
 import { refusing } from "./refusal.js"
 import { hasHelp, rememberSubagent, signSubagent, workingSubagents } from "./subagents.js"
 import { STATES } from "./states.js"
@@ -104,6 +106,9 @@ export default Plugin.define({
     const reviewRequest = () => (settings.get().reviewRequest ?? (options.reviewRequest === undefined ? REVIEW_REQUEST : options.reviewRequest || "")).trim()
     const madeWith = () => settings.get().madeWith !== false
     const restart = restartControl()
+    // Continues agents that a provider error stopped (see resume.ts).
+    const resume = resumeControl()
+    await resume.open(ctx.storage)
     const accounts = accountStoreSingleton()
     // A PR is read and written as an account of its host: the one this project was pinned to, else the host's default.
     const forge = { accounts, projectID }
@@ -167,7 +172,7 @@ export default Plugin.define({
         }),
       )
       const given = Object.fromEntries(Object.entries(await agentRoles.all()).map(([id, role]) => [id, role.name]))
-      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, roles: given, labels: await agentLabels.all(), startedBy: await dispatches.all(), now: Date.now() })
+      return buildAgents({ names: named, tasks: allTasks, entries, times, running: runningJobs(jobs), helpers, roles: given, labels: await agentLabels.all(), startedBy: await dispatches.all(), resume: resume.view(projectID), now: Date.now() })
     }
     const agents = async () => agentsOf(await names.all(), await tasks.list(), await store.list(), queue.snapshot(projectID).jobs)
     const reply = async (sessionID: string, since?: number) => lastReply(await ctx.session.context({ sessionID }), since)
@@ -185,7 +190,7 @@ export default Plugin.define({
         const { jobs, recent } = queue.history(projectID)
         return { names: named, tasks: allTasks, entries, questions: asked, startedBy, jobs, recent, agents: await agentsOf(named, allTasks, entries, jobs) }
       },
-      willWake: (sessionID) => queue.willWake(sessionID),
+      willWake: (sessionID) => queue.willWake(sessionID) || resume.holds(sessionID),
       hasHelp: (sessionID) => hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)),
       sessionTimes,
       changed: () => changed(),
@@ -270,7 +275,7 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(TheBoard, refusing({
       spend: (input) => usage.answer((input as { have?: string }).have),
-      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), madeWith: madeWith(), autoUpdate: settings.get().autoUpdate === true }),
+      settings: async () => ({ ...queue.limits, stuckMinutes: stuckMinutes(), maxAgents: maxAgents(), reviewRequest: reviewRequest(), madeWith: madeWith(), autoUpdate: settings.get().autoUpdate === true, autoResume: settings.get().autoResume === true }),
       saveSettings: async (input) => {
         const change = input as Settings
         settings.save(change)
@@ -442,6 +447,12 @@ export default Plugin.define({
         notify()
         return {}
       },
+      resumeAgent: async (input) => {
+        const { sessionID, action } = input as { sessionID: string; action: "now" | "stop" }
+        await resume.act(projectID, sessionID, action)
+        notify()
+        return {}
+      },
       stopAgent: async (input) => {
         const { sessionID } = input as { sessionID: string }
         await agentOf(sessionID)
@@ -584,6 +595,7 @@ export default Plugin.define({
       goals: new GoalStore(ctx.storage, `goals/${projectID}`),
       spend: async () => (await usage.answer(undefined)).data!.agents,
       flagged: (sessionID) => !!recorder.mark({ sessionID, name: "", busy: false, running: 0, lastActive: null, tasks: [], prs: [] }).stuck,
+      resuming: (sessionID) => resume.holds(sessionID),
       holding: () => restart.holding,
       quietMs: () => stuckMinutes() * 60_000,
     }
@@ -663,6 +675,7 @@ export default Plugin.define({
       const question = await questions.get(id)
       if (!question || question.delivered) return
       if (out.has(id)) return markOut(id)
+      if (await resume.question(question.id, question.status === "answered" ? question.answer! : undefined)) return markOut(id)
       // The answer to a goal's question, or to one about fix rounds, is the board's to act on.
       const fixes = await automationStore.answered(question)
       if (fixes) automation?.kick()
@@ -737,7 +750,7 @@ export default Plugin.define({
     const userActive = new AbortController()
     void (async () => {
       try {
-        const types = ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.shell.started", "session.skill.activated", "session.instructions.updated"] as const
+        const types = ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.shell.started", "session.skill.activated", "session.instructions.updated", "session.archived", "session.deleted"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
           const { sessionID, inboxID, item, delta } = (event as { data: { sessionID: string; inboxID: string; delta?: Record<string, unknown>; item?: { type?: string; payload?: { text?: string; metadata?: { source?: unknown; human?: unknown } } } } }).data
           // What reaches a reviewer is weighed as it arrives: a compaction would take it from the context before the result is in.
@@ -750,8 +763,12 @@ export default Plugin.define({
             const own = item?.payload?.metadata?.source === "the-board"
             if (item?.type === "user" && !own) queue.activity()
             // The board's own messages are synthetic, or marked as the board's; `human` marks the human's words it held for a restart.
-            if ((item?.type === "user" && !own) || item?.payload?.metadata?.human === true) asked.sent(sessionID, inboxID)
+            if ((item?.type === "user" && !own) || item?.payload?.metadata?.human === true) {
+              asked.sent(sessionID, inboxID)
+              void resume.wrote(sessionID).catch(() => undefined)
+            }
           } else if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") asked.taken(sessionID, inboxID)
+          else if (event.type === "session.archived" || event.type === "session.deleted") void resume.gone(sessionID).catch(() => undefined)
           else if (asked.ended(sessionID)) queue.retry()
         }
       } catch {}
@@ -759,9 +776,9 @@ export default Plugin.define({
 
     // An agent that waits for its subagents, or for an agent it started, has not stopped: what they report wakes it.
     const waitsForOthers = async (sessionID: string) => {
-      if (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id))) return true
+      if (resume.holds(sessionID) || (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)))) return true
       for (const [child, by] of Object.entries(await dispatches.reporting()))
-        if (by === sessionID && (queue.willWake(child) || activity((await sessionInfo(child))?.time, Date.now()).busy)) return true
+        if (by === sessionID && (queue.willWake(child) || resume.holds(child) || activity((await sessionInfo(child))?.time, Date.now()).busy)) return true
       return false
     }
 
@@ -831,17 +848,99 @@ export default Plugin.define({
       if (session && !turnEnded(session.time)) return
       await actions?.stopped(stop)
     }
+    // What is told of a stop. A failed turn that the board continues has not stopped yet.
+    const stoppedFor = (stop: Stop, reason?: string) => {
+      void reportStop(stop).catch(() => undefined)
+      void goalRunner.stopped(stop, reason).catch(() => undefined)
+      void actionStopped(stop).catch(() => undefined)
+    }
+    const leaveResume = await resume.attach({
+      projectID,
+      directory: ctx.location.directory,
+      storage: ctx.storage,
+      enabled: () => settings.get().autoResume === true,
+      holding: () => restart.holding,
+      standby: () => queue.standby,
+      session: async (sessionID) => {
+        try {
+          const info = (await ctx.session.get({ sessionID })) as { time?: SessionTimes; outcome?: string }
+          return { time: endCut(info.time ?? {}), outcome: info.outcome }
+        } catch (error) {
+          return notFound(error) ? null : undefined
+        }
+      },
+      who: async (sessionID) => {
+        const info = await sessionInfo(sessionID)
+        if (!info) return undefined
+        const { sessionID: root, subagent } = await ownerOf(sessionInfo, sessionID)
+        const agent = (await names.all())[root]
+        if (!agent) return undefined
+        return subagent ? { agent, root, subagent: subagent.title, parent: info.parentID! } : { agent, root }
+      },
+      model: async (sessionID) => {
+        const model = (await sessionInfo(sessionID))?.model
+        return model && { provider: model.providerID, model: model.id }
+      },
+      listed: async (provider, model) => {
+        const found = await ctx.model.list().catch(() => undefined)
+        return !!found?.data.some((item) => item.providerID === provider && item.id === model && item.enabled !== false)
+      },
+      may: async (sessionID, root) => {
+        const member = await goalDeps.goals.memberOf(root)
+        if (member) {
+          if (member.role === "former" || member.goal.status === "done" || member.goal.status === "cancelled") return "drop"
+          if (member.goal.status === "paused") return "wait"
+        }
+        if (!(await dispatches.all())[sessionID]) return "go"
+        return (await atWork(goalDeps)).length >= maxAgents() ? "wait" : "go"
+      },
+      send: async (sessionID, text, quiet) => {
+        if (!quiet) return wake(sessionID, text, { own: true, human: false })
+        const note = accounts.redact(text)
+        await actionStore.sending(sessionID, note)
+        if (typeof ctx.session.synthetic === "function")
+          await ctx.session.synthetic({ sessionID, text: note, description: describeMessage(note).label, metadata: { source: "the-board", kind: "wake" }, delivery: "steer", resume: false })
+      },
+      record: async (sessionID, agent, text, tone) => {
+        await activityLog.record({ at: Date.now(), agent, kind: "agent", text: accounts.redact(text).slice(0, 200), ...(tone ? { tone } : {}), session: sessionID })
+        notify()
+      },
+      ask: async (sessionID, question, context, options) => {
+        const asked = await questions.ask({ sessionID, agent: (await names.all())[sessionID] ?? null, branch: null, question, context: accounts.redact(context), options })
+        notify()
+        return asked.id
+      },
+      close: async (id) => {
+        await questions.close(id, { status: "dismissed" })
+        await questions.markDelivered(id)
+        notify()
+      },
+      left: (stop) => stoppedFor(stop),
+      changed: notify,
+    })
+    const modelAsked = await ctx.session.hook("context", (event) => {
+      if (event.model) resume.request(event.sessionID, event.model.providerID, event.model.id)
+    })
     void (async () => {
       try {
-        const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+        const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.step.ended"] as const
         for await (const event of ctx.event.subscribe({ types: [...types], signal: userActive.signal })) {
-          if (event.type === "session.execution.started") restart.turnStarted((event as { data: { sessionID: string } }).data.sessionID)
+          const { sessionID, reason, error } = (event as { data: { sessionID: string; reason?: string; error?: ModelError } }).data
+          if (event.type === "session.execution.started") {
+            restart.turnStarted(sessionID)
+            void resume.started(sessionID).catch(() => undefined)
+          }
+          if (event.type === "session.step.ended") void resume.answered(sessionID).catch(() => undefined)
           const stop = readStop(event)
           if (!stop) continue
-          void reportStop(stop).catch(() => undefined)
-          void recorder.stopped(stop).catch(() => undefined)
-          void goalRunner.stopped(stop, (event as { data: { reason?: string } }).data.reason).catch(() => undefined)
-          void actionStopped(stop).catch(() => undefined)
+          if (stop.how === "finished") void resume.answered(sessionID).catch(() => undefined)
+          if (stop.how === "interrupted") void resume.interrupted(sessionID, reason === "user").catch(() => undefined)
+          const taken = stop.how === "failed" && error ? resume.failed(projectID, stop, error).catch(() => false) : Promise.resolve(false)
+          void taken.then((taken) => {
+            if (taken) return
+            void recorder.stopped(stop).catch(() => undefined)
+            stoppedFor(stop, reason)
+          })
         }
       } catch {}
     })()
@@ -1074,7 +1173,9 @@ export default Plugin.define({
       for (const hook of toolTracking) void hook.dispose()
       void naming?.dispose()
       void keepName?.dispose()
+      void modelAsked.dispose()
       queue.listeners.delete(notify)
+      leaveResume()
       leaveRestart()
       leaveUpdate()
       stopAccounts()

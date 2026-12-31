@@ -46,6 +46,8 @@ export interface BoardApi {
   activity?(): Promise<ActivityItem[]>
   messageAgent(input: { sessionID: string; text: string }): Promise<unknown>
   stopAgent(input: { sessionID: string }): Promise<unknown>
+  /** Continues an agent that an error stopped, or leaves it stopped. */
+  resumeAgent(input: { sessionID: string; action: "now" | "stop" }): Promise<unknown>
   startAgent(input: { task: string; directory?: string }): Promise<{ sessionID: string; name: string }>
   /** The accounts the board signs in to git hosts with, as this project sees them. Never a token. */
   accounts(): Promise<{ accounts: AccountRow[] }>

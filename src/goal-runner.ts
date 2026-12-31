@@ -23,6 +23,8 @@ export type GoalDeps = Pick<Services, "ctx" | "projectID" | "queue" | "questions
   spend: () => Promise<Record<string, Totals>>
   /** Whether the board flags the agent as stuck. */
   flagged: (sessionID: string) => boolean
+  /** Whether the board waits to continue it or a subagent of it after an error (see resume.ts). */
+  resuming?: (sessionID: string) => boolean
   /** Nothing new starts while a restart waits. */
   holding: () => boolean
   quietMs: () => number
@@ -69,11 +71,13 @@ export function createGoalRunner(deps: GoalDeps, { tickMs = 30_000, settleMs = 2
     if (time === undefined) return undefined
     if (time === null) return { state: "gone" }
     const turning = !turnEnded(time)
-    const waiting = queue.willWake(sessionID) || asking.has(sessionID) || (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)))
+    // One the board means to continue after an error has not stopped, and is left to it.
+    const resuming = !!deps.resuming?.(sessionID)
+    const waiting = resuming || queue.willWake(sessionID) || asking.has(sessionID) || (await hasHelp(sessionID, sessionInfo, (id) => queue.willWake(id)))
     if (time.archived && !turning && !waiting) return { state: "gone" }
     if (time.cut && !waiting) return { state: "stopped", idle: time.idle, cut: SERVER_START }
     const quiet = turning && !waiting && Date.now() - (time.updated ?? time.busy!) >= deps.quietMs()
-    const stuck = quiet || deps.flagged(sessionID) ? { stuck: true } : {}
+    const stuck = !resuming && (quiet || deps.flagged(sessionID)) ? { stuck: true } : {}
     return turning || waiting ? { state: "working", ...stuck } : { state: "stopped", ...(time.idle ? { idle: time.idle } : {}), ...stuck }
   }
 

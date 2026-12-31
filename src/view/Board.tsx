@@ -21,6 +21,7 @@ import { buildRoadmap, outline, ROADMAP_PARTS, roadmapParts, treeLines, unfoldTo
 import { isActive, lastSeen } from "../agents.js"
 import { workLine, workSections } from "../work.js"
 import { markedName } from "../role-marks.js"
+import { resumeLine, shownStops, type ResumeRow } from "../resume-text.js"
 import { canArchive, deletionScope, TASK_STATUSES, taskTone, type Task, type TaskTone } from "../tasks.js"
 import { compactSpend, spendParts, tokenCount, type Totals } from "../usage.js"
 import { createSpend } from "./spend.js"
@@ -810,17 +811,29 @@ export function Board(props: { host: BoardHost }) {
     }
   }
 
-  const pickAgent = async (agent: { sessionID: string; name: string; busy: boolean }) => {
+  const resume = (row: ResumeRow, action: "now" | "stop") => run(() => api.resumeAgent({ sessionID: row.sessionID, action }), action === "now" ? "Continuing" : "Left stopped", "Could not do that")
+  const [errorsShown, setErrorsShown] = createSignal<ReadonlySet<string>>(new Set())
+  const toggleError = (sessionID: string) => setErrorsShown((shown) => new Set(shown.has(sessionID) ? [...shown].filter((id) => id !== sessionID) : [...shown, sessionID]))
+
+  const pickAgent = async (agent: { sessionID: string; name: string; busy: boolean; resume?: ResumeRow[] }) => {
     const about = items.about((action) => action.sessionID === agent.sessionID)
-    const choice = await host.dialogs.select<"about" | "session" | "message" | "stop">({
+    const stops = shownStops(agent)
+    const of = (row: ResumeRow) => (row.subagent ? ` "${row.subagent}"` : "")
+    const choice = await host.dialogs.select<string>({
       title: agent.name,
       options: [
+        ...stops.flatMap((row) => [
+          ...(row.state === "trying" ? [] : [{ title: `Try${of(row)} again now`, value: `now:${row.sessionID}` }]),
+          ...(row.state === "stopped" ? [] : [{ title: `Stop trying${of(row)}`, value: `leave:${row.sessionID}` }]),
+        ]),
         ...(about ? [{ title: about.title, value: "about" as const }] : []),
         { title: "Go to session", value: "session" },
         { title: "Send message", value: "message" },
         { title: "Stop agent", value: "stop", disabled: !agent.busy, description: agent.busy ? "ends its current turn; its queued commands go on" : "it is not working now" },
       ],
     })
+    const picked = stops.find((row) => choice === `now:${row.sessionID}` || choice === `leave:${row.sessionID}`)
+    if (picked) await resume(picked, choice!.startsWith("now:") ? "now" : "stop")
     if (choice === "about") about!.open()
     if (choice === "session") openSession(agent.sessionID, agent.name, "")
     if (choice === "message") {
@@ -1170,7 +1183,7 @@ export function Board(props: { host: BoardHost }) {
               id={`agent-row-${index()}`}
               border
               borderStyle="rounded"
-              borderColor={selected() || agent.stuck ? color("warning") : isActive(agent) ? color("success") : theme.border}
+              borderColor={selected() || agent.stuck || shownStops(agent).length ? color("warning") : isActive(agent) ? color("success") : theme.border}
               title={` ${clip(markedName(agent.name, agent.role), 16)} · ${seen()} `}
               flexDirection="column"
               paddingLeft={1}
@@ -1186,6 +1199,44 @@ export function Board(props: { host: BoardHost }) {
                   {`Stuck: ${agent.stuck!.reason} · ${age(agent.stuck!.since)}`}
                 </text>
               </Show>
+              <For each={shownStops(agent)}>
+                {(row) => {
+                  const open = () => errorsShown().has(row.sessionID)
+                  const Choice = (props: { label: string; run: () => void }) => (
+                    <text
+                      flexShrink={0}
+                      fg={theme.action}
+                      onMouseUp={(event: { stopPropagation(): void }) => {
+                        stop(event)
+                        props.run()
+                      }}
+                    >
+                      {props.label}
+                    </text>
+                  )
+                  return (
+                    <box flexDirection="column">
+                      <text wrapMode="word" fg={color("warning")}>
+                        {resumeLine(row, now())}
+                      </text>
+                      <Show when={open()}>
+                        <text wrapMode="word" fg={color("muted")}>
+                          {row.error}
+                        </text>
+                      </Show>
+                      <box flexDirection="row" gap={2}>
+                        <Show when={row.state !== "trying"}>
+                          <Choice label="Try now" run={() => void resume(row, "now")} />
+                        </Show>
+                        <Show when={row.state !== "stopped"}>
+                          <Choice label="Stop trying" run={() => void resume(row, "stop")} />
+                        </Show>
+                        <Choice label={open() ? "Hide error" : "Show error"} run={() => toggleError(row.sessionID)} />
+                      </box>
+                    </box>
+                  )
+                }}
+              </For>
               <Show when={spend()?.agents[agent.sessionID]}>
                 <SpendLines used={spend()!.agents[agent.sessionID]!} />
               </Show>

@@ -274,6 +274,24 @@ const agent = {
       required: ["kind", "reason", "since"],
       additionalProperties: false,
     },
+    // What the board does about an error that stopped it or a subagent (see resume-text.ts).
+    resume: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          subagent: { type: "string" },
+          state: { enum: ["waiting", "trying", "stopped"] },
+          at: { type: "number" },
+          limit: { const: true },
+          error: { type: "string" },
+          why: { type: "string" },
+        },
+        required: ["sessionID", "state", "error"],
+        additionalProperties: false,
+      },
+    },
   },
   required: ["sessionID", "name", "busy", "running", "lastActive", "tasks", "prs"],
   additionalProperties: false,
@@ -660,13 +678,13 @@ export const TheBoard = Rpc.define({
       input: none,
       output: {
         type: "object",
-        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" } },
+        properties: { capacity: { type: "number" }, heavyCost: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" }, autoResume: { type: "boolean" } },
         required: ["capacity", "heavyCost", "stuckMinutes", "reviewRequest"],
         additionalProperties: false,
       },
     },
     saveSettings: {
-      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" } }, additionalProperties: false },
+      input: { type: "object", properties: { capacity: { type: "number" }, stuckMinutes: { type: "number" }, maxAgents: { type: "number" }, reviewRequest: { type: "string" }, madeWith: { type: "boolean" }, autoUpdate: { type: "boolean" }, autoResume: { type: "boolean" } }, additionalProperties: false },
       output: none,
     },
     // "Update when idle" (see update.ts). `current`: there was nothing newer.
@@ -816,6 +834,11 @@ export const TheBoard = Rpc.define({
     },
     stopAgent: {
       input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"], additionalProperties: false },
+      output: none,
+    },
+    // For one that an error stopped: continued at once, or left stopped. `sessionID` may be a subagent's.
+    resumeAgent: {
+      input: { type: "object", properties: { sessionID: { type: "string" }, action: { enum: ["now", "stop"] } }, required: ["sessionID", "action"], additionalProperties: false },
       output: none,
     },
     startAgent: {
