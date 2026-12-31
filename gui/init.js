@@ -5563,7 +5563,7 @@ function setup(ctx, ui) {
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
         ...!item.archived && !isClosed(item) && !item.sessionID ? [{ id: "agent", title: "Start agent on it", icon: "brain" }] : [],
         { kind: "separator" },
-        ...item.archived ? [] : [{ id: "status", title: "Set status", icon: "checklist", children: statusItems(item.status) }],
+        ...item.archived ? [] : [{ id: "status", title: "Set status", icon: "circle-check" }],
         { id: "rename", title: "Rename", icon: "pencil-line" },
         { id: "note", title: item.note ? "Edit note" : "Add note", icon: "comment" },
         ...item.archived ? [] : [{ id: "sub", title: "Add subtask", icon: "plus-small" }, { id: "move", title: "Move under", icon: "chevron-right" }],
@@ -5610,10 +5610,11 @@ ${item.note}` : ""}`);
       const parent = await answered(Dialog.SelectAsync({ title: `Move "${item.title}" under`, options }));
       if (typeof parent === "string" && parent !== (item.parent ?? ""))
         await save({ parent }, "Task moved");
-    } else if (choice?.startsWith("status:")) {
-      const status = choice.slice(7);
-      if (status !== item.status)
-        await save({ status }, `"${item.title}" is now ${statusItems().find((entry) => entry.id === choice).title}`);
+    } else if (choice === "status") {
+      const picked = await menus.open(place, { minWidth: 160, items: statusItems(item.status) });
+      const status = statusItems().find((entry) => entry.id === picked);
+      if (status && picked !== `status:${item.status}`)
+        await save({ status: picked.slice(7) }, `"${item.title}" is now ${status.title}`);
     } else if (choice?.startsWith("pr:"))
       review(feed, prs[Number(choice.slice(3))]);
   };
