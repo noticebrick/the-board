@@ -50,7 +50,7 @@ function task({ action, findings = [], failing = [], conflicts, base, branch, re
   return [
     `Fix what is wrong with pull request #${n}:`,
     [
-      ...open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}: ${oneLine(f.body, 600)}${f.disputed ? " (rejected once and upheld)" : ""}`),
+      ...open.map((f) => `- ${f.id} ${f.priority} ${f.title}${at(f)}: ${oneLine(f.body, 2000)}${f.fix ? ` Suggested fix: ${oneLine(f.fix, 1000)}` : ""}${f.disputed ? " (rejected once and upheld)" : ""}`),
       ...failing.map((name) => `- The check "${oneLine(name, 120)}" fails.`),
       ...(conflicts ? [`- It has conflicts with ${base ?? "its base"}: merge the base into the branch and resolve them.`] : []),
       ...(action.instruction ? ["- What the human's instruction below asks for."] : []),
