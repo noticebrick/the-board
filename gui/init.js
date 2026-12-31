@@ -2685,6 +2685,12 @@ function createPill(ctx, deps) {
   };
   return {
     changed,
+    lost(server) {
+      for (const one of sessions.values())
+        if (one.server === server)
+          one.items = [];
+      pill.Refresh();
+    },
     reconnected(server) {
       without.delete(server);
       changed(server);
@@ -5567,7 +5573,8 @@ function setup(ctx, ui) {
           if (feed.server === info.key)
             loadSoon(feed);
         pill?.reconnected(info.key);
-      }
+      } else if (!up && ready.get(info.key))
+        pill?.lost(info.key);
       ready.set(info.key, up);
     }
   };
@@ -5579,8 +5586,8 @@ function setup(ctx, ui) {
         if (feed.server === current)
           loadSoon(feed);
     }
-    if (up && current)
-      pill?.reconnected(current);
+    if (current)
+      pill?.[up ? "reconnected" : "lost"](current);
   });
   Sessions.RoutedChanged.Connect(follow);
   App.RouteChanged.Connect(follow);
