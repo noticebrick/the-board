@@ -1,7 +1,7 @@
 import { globalState, type Storage } from "./json-store.js"
 import type { JobInfo, Recent } from "./queue.js"
 import type { Question } from "./questions.js"
-import { Serial } from "./serial.js"
+import { Serial, within } from "./serial.js"
 import { STATES } from "./states.js"
 import type { Entry } from "./store.js"
 import type { Stuck } from "./stuck.js"
@@ -180,7 +180,7 @@ export class ActivityLog {
 
   private async data() {
     if (this.shared.data) return this.shared.data
-    const stored = (await this.storage.get(this.key)) as Data | undefined
+    const stored = (await within(this.storage.get(this.key), "Reading the board's storage")) as Data | undefined
     return (this.shared.data = { items: Array.isArray(stored?.items) ? stored.items : [], seen: stored?.seen })
   }
 
@@ -201,7 +201,7 @@ export class ActivityLog {
   observe(read: () => Promise<Observed>, now = Date.now) {
     return this.shared.serial.run(async () => {
       const data = await this.data()
-      const board = await read()
+      const board = await within(read(), "Reading the board")
       const { items, seen } = diffActivity(data.seen, board, this.shared.ended, now())
       for (const url of Object.keys(this.shared.ended)) if (!seen.prs[url]) delete this.shared.ended[url]
       const moved = JSON.stringify(seen) !== JSON.stringify(data.seen)

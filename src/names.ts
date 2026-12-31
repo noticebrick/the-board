@@ -1,4 +1,5 @@
 import { JsonStore } from "./json-store.js"
+import { within } from "./serial.js"
 
 const NAMES = [
   "Alma", "Amos", "Anya", "Arlo", "Beau", "Bram", "Cleo", "Cora",
@@ -68,7 +69,7 @@ export class NameStore extends JsonStore<Record<string, string>> {
     return this.exclusive(async () => {
       const names = await this.read()
       if (names[sessionID]) return names[sessionID]
-      for (const other of Object.keys(names)) if (!(await exists(other))) delete names[other]
+      for (const other of Object.keys(names)) if (!(await within(exists(other), "Looking up a session"))) delete names[other]
       const name = nameFor(sessionID, new Set(Object.values(names)))
       names[sessionID] = name
       await this.persist(names)

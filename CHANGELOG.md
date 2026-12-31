@@ -97,6 +97,9 @@ First public release.
 - Saved git host tokens stay out of agents' reach. The guard now covers the file tools too: `read`, `grep`, `glob` and the editing
   tools are refused on the accounts file and on the token files of `gh`, `glab`, `tea` and `fj`, by any path, link or call from
   Code Mode. A saved token is cut out of every tool result and queued command output, and of everything the board posts.
+- Fixed: a slow storage call could lose a task, answer or setting without an error, because the next change started after
+  10 seconds while the first was still running. A change now waits its turn until the one before is done, and a call that
+  does not answer in 30 seconds fails with a message.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

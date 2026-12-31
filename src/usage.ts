@@ -1,4 +1,5 @@
 import { globalState, JsonStore, type Storage } from "./json-store.js"
+import { within } from "./serial.js"
 import type { Task } from "./tasks.js"
 
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -99,7 +100,7 @@ export class UsageStore extends JsonStore<Saved> {
   update(sessionID: string, read: () => Promise<Observation | undefined>) {
     return this.exclusive(async () => {
       const data = await this.load()
-      const seen = await read()
+      const seen = await within(read(), "Reading the session")
       if (!seen) return
       const session = (data.sessions[sessionID] ??= { root: seen.root, seen: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, total: noTotals() })
       // What a session used before usage was counted here cannot belong to the task that is open now.

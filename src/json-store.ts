@@ -1,4 +1,4 @@
-import { Serial } from "./serial.js"
+import { Serial, within } from "./serial.js"
 
 export type Storage = {
   get(key: string): Promise<unknown>
@@ -17,12 +17,28 @@ export class JsonStore<T> {
     return globalState(`serial:${this.key}`, () => new Serial()).run(run)
   }
 
-  protected readRaw() {
-    return this.storage.get(this.key) as Promise<T | undefined>
+  /** What was last handed to storage for this key, and how many writes of it have not come back. */
+  private get written() {
+    return globalState(`writes:${this.key}`, () => ({ out: 0, latest: undefined as unknown }))
   }
 
-  protected persist(value: T) {
-    return this.storage.set(this.key, value)
+  protected async readRaw() {
+    const written = this.written
+    // A write that has not come back may not be in storage yet.
+    if (written.out) return structuredClone(written.latest) as T | undefined
+    return (await within(this.storage.get(this.key), "Reading the board's storage")) as T | undefined
+  }
+
+  protected persist(value: T): Promise<void> {
+    const written = this.written
+    written.latest = value
+    written.out++
+    const write = this.storage.set(this.key, value).finally(() => written.out--)
+    return within(write, "Writing the board's storage").catch((error) => {
+      // A write cannot be taken back: one that lands late may be on top of a newer one, which is then written again.
+      void write.then(() => (written.latest === value ? undefined : this.persist(written.latest as T))).catch(() => undefined)
+      throw error
+    })
   }
 }
 
