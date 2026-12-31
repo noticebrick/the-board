@@ -71,6 +71,7 @@ First public release.
   open issues and 1000 open pull requests and say when there are more.
 - The web board loads a project whose path holds Chinese, Japanese or other characters outside Latin-1.
 - The terminal panel lists a Windows project by its folder's name.
+- Closing an issue or pull request posts the comment after the close, so trying again after a failed close posts it once.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.

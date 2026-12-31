@@ -73,10 +73,14 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
     closeItem: async (input: unknown) => {
       const { on, number, comment } = input as { on: On; number: number; comment?: string }
       const repo = await actions().repository()
-      if (comment?.trim()) await repo.comment(on, number, comment.trim())
+      // Closed first: a close the host refuses leaves no comment behind, which trying again would post a second time.
       await repo.close(on, number)
       forget()
       notify()
+      if (comment?.trim())
+        await repo.comment(on, number, comment.trim()).catch((error: Error) => {
+          throw new Error(`#${number} is closed, but the comment was not posted: ${error.message}`)
+        })
       return {}
     },
     createIssues: async (input: unknown) => {

@@ -8,6 +8,7 @@ import { describeEvents } from "../src/pr-watcher.ts"
 import { AccountStore } from "../src/forge/accounts.ts"
 import type { Kind } from "../src/forge/http.ts"
 import { issueRepo } from "../src/forge/issues.ts"
+import { issueHandlers } from "../src/issue-handlers.ts"
 import { personsCall, rawIssueCommand, refusalFor } from "../src/guard.ts"
 import { authored, signed, unsigned, writing } from "../src/made-with.ts"
 import { commit, git, repository } from "./repository.ts"
@@ -731,4 +732,26 @@ describe("long lists", () => {
     expect(await hub.repo.list("issue", () => cut++)).toHaveLength(1000)
     expect(cut).toBe(2)
   })
+})
+
+test("closing again after a close that failed posts the comment once", async () => {
+  const said: string[] = []
+  let refuses: "close" | "comment" | undefined = "close"
+  const repo = {
+    comment: async (_: string, __: number, body: string) => {
+      if (refuses === "comment") throw new Error("locked")
+      return said.push(body), "link"
+    },
+    close: async () => {
+      if (refuses === "close") throw new Error("no access")
+    },
+  }
+  const { closeItem } = issueHandlers({ actions: () => ({ repository: async () => repo }), forge: { accounts: { onChange: () => {} } }, roles: () => [], rows: async () => ({}), notify: () => {} } as never)
+  const close = () => closeItem({ on: "issue", number: 3, comment: "Not ours" })
+  await expect(close()).rejects.toThrow("no access")
+  refuses = undefined
+  await close()
+  expect(said).toEqual(["Not ours"])
+  refuses = "comment"
+  await expect(close()).rejects.toThrow("#3 is closed, but the comment was not posted: locked")
 })
