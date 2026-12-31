@@ -12,6 +12,8 @@ First public release.
   Issues (read and write).
 - A pull request from another repository is never checked out: its Reviewer gets a copy of the project and reads the
   commit through git, so OpenCode loads no plugin or MCP server from it. Its author fixes it, not an agent of the board.
+- Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
+  passed on, since anyone can comment.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
   turns off.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a

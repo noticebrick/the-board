@@ -46,6 +46,11 @@ export type Repo = {
   read(on: On, number: number): Promise<Detail>
   /** The head commit of a pull request now. */
   head(number: number): Promise<string>
+  /**
+   * Whether a branch of this repository is at `commit`, which takes write access to do. What a pull request says of its own
+   * origin does not show that: on Gitea and Forgejo one pushed to `refs/for/` by a reader names this repository.
+   */
+  holds(branch: string, commit: string): Promise<boolean>
   /** The ref a pull request's head can be fetched as. */
   headRef(number: number): string
   /** Undefined when the host does not tell this account. */
@@ -109,6 +114,10 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
     async head(number) {
       return String((await api.rest("GET", `${repo}/pulls/${number}`)).head.sha)
     },
+    async holds(branch, commit) {
+      const at = (await api.rest("GET", `${repo}/branches/${branch.split("/").map(encodeURIComponent).join("/")}`))?.commit
+      return !!commit && (at?.sha ?? at?.id) === commit
+    },
     headRef: (number) => `refs/pull/${number}/head`,
     comment: (_, number, body) => comment(number, body),
     async create(title, body) {
@@ -167,6 +176,9 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
     },
     async head(number) {
       return String((await api.rest("GET", at("pr", number))).sha)
+    },
+    async holds(branch, commit) {
+      return !!commit && (await api.rest("GET", `${project}/repository/branches/${encodeURIComponent(branch)}`))?.commit?.id === commit
     },
     headRef: (number) => `refs/merge-requests/${number}/head`,
     comment,
