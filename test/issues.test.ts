@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,7 +9,9 @@ import { issueRepo } from "../src/forge/issues.ts"
 import { personsCall, rawIssueCommand } from "../src/guard.ts"
 import { authored, signed, unsigned, writing } from "../src/made-with.ts"
 import { commit, git, repository } from "./repository.ts"
-import { sleep, world } from "./world.ts"
+import { closeWorlds, sleep, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const LINE = "Generated with [OpenCode](https://opencode.ai) and [The Board](https://github.com/noticebrick/the-board)"
 const count = (text: string, part: string) => text.split(part).length - 1

@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { statusLine } from "../src/action-text.ts"
 import { personsCall, refusalFor } from "../src/guard.ts"
-import { sleep, world } from "./world.ts"
+import { closeWorlds, sleep, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const SETTLE = 250
 const QUICK = { autoPollMs: 40, autoSettleMs: SETTLE }

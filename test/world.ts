@@ -1,5 +1,4 @@
 // The real setup against a stand-in for OpenCode (see plugin.test.ts) and a stand-in git host on this machine.
-import { afterAll } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,10 +11,14 @@ export const sleep = (ms: number) => new Promise<void>((resolve) => void setTime
 
 const disposals: (() => unknown)[] = []
 const servers: { stop(force?: boolean): void }[] = []
-afterAll(async () => {
+/**
+ * For `afterAll` in every file that makes a world: a hook set here would only run for the first file that loads this one, and the
+ * boards of the others would go on working through all later tests.
+ */
+export async function closeWorlds() {
   for (const dispose of disposals.splice(0)) await dispose()
   for (const server of servers.splice(0)) server.stop(true)
-})
+}
 
 let worlds = 0
 

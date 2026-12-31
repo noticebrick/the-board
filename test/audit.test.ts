@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { auditLine, auditOf, sameFinding } from "../src/action-text.ts"
 import { personsCall } from "../src/guard.ts"
-import { sleep, world } from "./world.ts"
+import { closeWorlds, sleep, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const hole = { priority: "P0", title: "SQL is built from the query string", body: "Anyone can read the table.", fix: "Bind the values.", file: "src/db.ts", line: 12, security: true }
 const leak = { priority: "P2", title: "The file handle is never closed", body: "Each call leaks one.", file: "src/read.ts", line: 40 }
