@@ -69,7 +69,8 @@ var import_ui = __toESM(require("@opencode/ui"), 1);
 // src/role-marks.ts
 var MARKS = { Coordinator: "◆", Worker: "■", Reviewer: "◎", Investigator: "△", Challenger: "✕" };
 var OWN = "○";
-var markedName = (name, role) => role ? `${Object.hasOwn(MARKS, role) && MARKS[role] || OWN} ${name}` : name;
+var markOf = (role) => Object.hasOwn(MARKS, role) && MARKS[role] || OWN;
+var markedName = (name, role) => role ? `${markOf(role)} ${name}` : name;
 
 // src/tasks.ts
 var TASK_STATUSES = [
@@ -1613,13 +1614,13 @@ var statusRow = (ui, action, findings, size, end) => ui.row({ w: "full", gap: 6,
   end ?? null
 ]);
 var mainButton = (kit, target, kind, act) => kind ? kit.ui.button({ key: `${kind}:${target.on}:${target.number}`, text: KINDS[kind].label, label: `${KINDS[kind].label} #${target.number}`, size: "small", variant: "neutral", onPress: kit.on(() => act.start(target, kind)) }) : null;
-function itemRow(kit, acts, target, key, lines, act, offered = true) {
+function itemRow(kit, acts, target, key, lines, act, offered = true, color = target.item?.draft ? "icon-weak" : "status-success") {
   const { ui, narrow, on } = kit;
   const work = workFor(acts, target.url);
   const latest = work.working[0] ?? work.latest;
   const button = acts && offered ? mainButton(kit, target, buttonsOf(target, work).main, act) : null;
   const what = target.on === "issue" ? "issue" : "PR";
-  return kit.listRow({ key, ...kit.pressable(target.title, () => act.open(target)), ...offered ? kit.context(key, (place) => act.menu(target, place)) : {} }, ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color: "icon-weak" }), [
+  return kit.listRow({ key, ...kit.pressable(target.title, () => act.open(target)), ...offered ? kit.context(key, (place) => act.menu(target, place)) : {} }, ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }), [
     ...lines,
     latest ? statusRow(ui, latest, work.findings, 11) : null,
     holding(acts, target.url).note ? kit.small(holding(acts, target.url).note, { color: "text-muted" }) : null,
@@ -2758,30 +2759,28 @@ function drawScope(kit, view, state, act) {
   if (!offered(state))
     return null;
   const waiting = needsYou(state.data).length;
-  return kit.strip({ key: "scope", direction: "row", px: 16, py: 8 }, [
-    kit.ui.segmented({
-      key: "scope-switch",
-      w: "full",
-      showLabels: true,
-      label: "Agents shown",
-      value: state.all ? "all" : "this",
-      items: [
-        { id: "this", label: "This project" },
-        { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" }
-      ],
-      onChange: view.Handler((event) => act.scope(event.value === "all"))
-    })
-  ]);
+  return kit.ui.segmented({
+    key: "scope-switch",
+    showLabels: true,
+    label: "Agents shown",
+    value: state.all ? "all" : "this",
+    items: [
+      { id: "this", label: "This project" },
+      { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" }
+    ],
+    onChange: view.Handler((event) => act.scope(event.value === "all"))
+  });
 }
-function drawProjects(kit, state, act, lead, retry) {
-  const { ui, now, on, title, muted, small, pressable, strip, listRow, listHeading, message } = kit;
+var stateWords = (state) => state === "waiting" ? ["Needs you", "status-warning"] : state === "stuck" ? ["Looks stuck", "status-warning"] : state === "working" ? ["Working", "accent"] : ["Idle", "icon-weak"];
+function drawProjects(kit, state, act, retry) {
+  const { ui, now, on, title, muted, small, pressable, listRow, listHeading, message, chip, roleMark } = kit;
   const fit = (content) => fitted(content, kit.narrow ? 28 : 40);
   const { data } = state;
   if (!data)
     return [
       state.problem ? message("circle-exclamation", "The projects did not load", state.problem, ui.button({ key: "retry", text: "Try again", size: "small", variant: "neutral", onPress: on(retry) })) : ui.col({ w: "full", center: true, py: 48 }, [ui.loader({ size: 16 })])
     ];
-  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined), [title(markedName(agent.name, agent.role), { weight: "medium" }), ...lines]);
+  const row = (project, agent, lines) => listRow({ key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) }, roleMark(agent.role), [title(agent.name, { weight: "medium", color: "text-strong" }), ...lines], [chip(`state:${project.id}:${agent.sessionID}`, ...stateWords(agent.state), {})]);
   const waiting = needsYou(data);
   const needs = waiting.length ? [
     listHeading("Needs you", waiting.length, { key: "needs-you" }, ui.box({ w: 6, h: 6, radius: 3, fill: "status-warning" })),
@@ -2795,7 +2794,7 @@ function drawProjects(kit, state, act, lead, retry) {
     return dots(working > 0 && `${working} working`, project.questions > 0 && count(project.questions, "question"), project.plans > 0 && `${count(project.plans, "plan")} to approve`, project.decisions > 0 && `${count(project.decisions, "goal")} to decide`);
   };
   const group = (project) => ui.col({ key: `project:${project.id}`, w: "full" }, [
-    strip({ key: `project-head:${project.id}`, direction: "col", gap: 2, px: 16, py: 8, fill: "surface-1", role: "heading", label: project.name, help: project.directory }, [
+    ui.frame({ key: `project-head:${project.id}`, w: "full", direction: "col", gap: 2, px: 16, pt: 14, pb: 6, role: "heading", label: project.name, help: project.directory }, [
       title(fit(project.name), { weight: "medium", color: "text-strong" }),
       summary(project) ? small(summary(project)) : null,
       project.error ? small(fit(`This board could not be read: ${project.error}`), { color: "status-danger", maxLines: 3 }) : null
@@ -3891,7 +3890,7 @@ function addSettings(ctx, ui, input) {
     }
   });
   const more = (key, label, run) => ui.iconButton({ key, icon: "dot-grid", label, variant: "ghost", menuTrigger: true, onPress: run });
-  ctx.AddSettingsPage({
+  const page = {
     id: SETTINGS,
     title: "Board",
     description: "Git accounts, notifications, standing wishes, agents, roles, task templates and rules",
@@ -3957,14 +3956,20 @@ function addSettings(ctx, ui, input) {
           ...(wishes ?? []).map((wish) => ui.settingsRow({ key: `row:${wish.id}`, id: `wish:${wish.id}`, title: wish.text, description: wish.project ? "This project" : "Every project" }, more(`wish:${wish.id}`, `Options for ${shorten(wish.text, 60)}`, () => void wishMenu(feed, wish)))),
           ui.settingsRow({ key: "row:wishes", id: "wishes", title: "Add wish", description: wishesFailed || `Every agent is told these. Up to ${MAX_WISHES} for every project and ${MAX_PROJECT_WISHES} for this one.` }, ui.button({ key: "add-wish", text: "Add wish", variant: "neutral", disabled: !wishes, onPress: () => editWish() }))
         ]) : null,
-        options ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
-          ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity }))),
+        options ? ui.settingsList({ key: "agents", title: "Agents" }, [
           options.maxAgents === undefined ? null : ui.settingsRow({ key: "row:agents-max", id: "agents-max", title: "Agents at once", description: "Agents started by agents, at work in one project" }, numbers("agents-max", "Agents at once", Array.from({ length: 20 }, (_, index) => index + 1), options.maxAgents, String, (maxAgents) => set(feed, { maxAgents }))),
           ui.settingsRow({ key: "row:stuck", id: "stuck", title: "Stuck agent warning", description: "How long an agent with unfinished work may be quiet" }, numbers("stuck", "Stuck agent warning", [5, 10, 15, 30, 60, 120], options.stuckMinutes, (n) => `${n} min`, (stuckMinutes) => set(feed, { stuckMinutes }))),
-          options.autoResume === undefined ? null : ui.settingsRow({ key: "row:resume", id: "resume", title: "Resume agents after an error", description: "After a passing provider error or a usage limit, continues the agents and subagents it stopped once the provider answers" }, ui.switch({ key: "resume", label: "Resume agents after an error", checked: options.autoResume, onChange: (event) => void set(feed, { autoResume: !!event.checked }) })),
+          options.autoResume === undefined ? null : ui.settingsRow({ key: "row:resume", id: "resume", title: "Resume agents after an error", description: "After a passing provider error or a usage limit, continues the agents and subagents it stopped once the provider answers" }, ui.switch({ key: "resume", label: "Resume agents after an error", checked: options.autoResume, onChange: (event) => void set(feed, { autoResume: !!event.checked }) }))
+        ]) : null,
+        options ? ui.settingsList({ key: "queue", title: "Command queue" }, [
+          ui.settingsRow({ key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` }, numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed, { capacity })))
+        ]) : null,
+        options ? ui.settingsList({ key: "host", title: "On the git host" }, [
           ui.settingsRow({ key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" }, ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed, options.reviewRequest) })),
-          options.madeWith === undefined ? null : ui.settingsRow({ key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" }, ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed, { madeWith: !options.madeWith }) })),
-          options.autoUpdate === undefined ? null : ui.settingsRow({ key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" }, ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed, { autoUpdate: !!event.checked }) }))
+          options.madeWith === undefined ? null : ui.settingsRow({ key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" }, ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed, { madeWith: !options.madeWith }) }))
+        ]) : null,
+        options?.autoUpdate !== undefined ? ui.settingsList({ key: "updates", title: "Updates" }, [
+          ui.settingsRow({ key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" }, ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed, { autoUpdate: !!event.checked }) }))
         ]) : null,
         roles || rolesFailed ? ui.settingsList({ key: "roles", title: "Roles" }, [
           ...(roles ?? []).map((role) => ui.settingsRow({ key: `row:${role.id}`, id: `role:${role.id}`, title: role.name, description: dots(ACCESS_WORDS[role.access], role.starts && "May start agents", role.model && modelName(role.model)) }, role.builtin ? ui.switch({
@@ -3989,7 +3994,9 @@ function addSettings(ctx, ui, input) {
         rules.section(feed)
       ]);
     }
-  });
+  };
+  ctx.AddSettingsPage(page);
+  return { draw: (view) => page.render(view, {}), version: () => changed.Version() };
 }
 
 // src/roadmap.ts
@@ -4169,16 +4176,24 @@ function drawPanel(ui, view, props, feed, state, act) {
   const menuVersion = `${state.menus.mouse()}|${spot && spotKey(spot)}`;
   const strip = (props, children) => ui.frame({ w: "full", border: "border-weak", borderSides: [0, 0, 0.5, 0], ...props }, children);
   const dot = (tone, more = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more });
-  const mark = (icon, tone) => ui.box({ w: 16, h: 16 }, [icon, tone ? dot(tone, { pin: { right: -2, top: -1 }, outline: "bg-base" }) : null]);
-  const icon = (name) => ui.icon(name, { size: 16, color: "icon-weak" });
-  const listRow = (props, lead, lines, end = []) => strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
-  const listHeading = (name, amount, more = {}, lead, end) => strip({ direction: "row", gap: 6, px: 16, py: 8, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
+  const colorOf = (tone, none) => tone === undefined ? none : tone === "accent" ? "accent" : `status-${tone}`;
+  const icon = (name, tone) => ui.icon(name, { size: 16, color: colorOf(tone, "icon-weak") });
+  const listRow = (props, lead, lines, end = []) => ui.frame({ w: "full", direction: "row", gap: 10, px: 16, py: 9, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)]);
+  const listHeading = (name, amount, more = {}, lead, end) => ui.frame({ w: "full", direction: "row", gap: 6, px: 16, pt: 14, pb: 6, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
     lead,
     ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
     ui.text(String(amount), { size: 11, lineHeight: 14, color: "text-faint" }),
     end
   ]);
-  const status = (label, tone) => ui.row({ gap: 6, align: "center", mt: 1 }, [tone ? dot(tone) : null, ui.text(label, { size: 11, lineHeight: 14, color: "text-muted" })]);
+  const ending = (about, label = "", tone) => ui.row({ gap: 4 }, [
+    about ? ui.text(label ? `${about} ·` : about, { size: 12, lineHeight: 16, color: "text-faint", tabular: true }) : null,
+    label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null
+  ]);
+  const roleMark = (role) => role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain");
+  const chip = (key, label, fill, press, current = false) => ui.frame({ key, direction: "row", gap: 6, h: 20, px: 7, radius: 5, align: "center", fill: current ? "surface-selected" : "surface-1", ...press }, [
+    ui.box({ w: 6, h: 6, radius: 3, fill }),
+    ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true })
+  ]);
   const message = (name, head, body, action) => ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
     icon(name),
     text(head, { size: 13, lineHeight: 20, weight: "medium", color: "text-strong", textAlign: "center", mt: 8, role: "heading" }),
@@ -4306,19 +4321,15 @@ function drawPanel(ui, view, props, feed, state, act) {
   };
   const { spend } = state.extras;
   const spent = (used) => dots(spendWords(used).tokens, spendWords(used).cost);
-  const usage = (more) => spend && tokenCount(spend.total) > 0 ? strip({ key: "usage", direction: "row", gap: 12, px: 16, py: 12, align: "center", help: spendParts(spend.total).join(`
-`) }, [
-    ui.col({ ...grown, gap: 4 }, [title("Usage", { weight: "medium", color: "text-strong" }), small(dots(spendWords(spend.total).tokens, more), { color: "text-muted" })]),
-    title(spendWords(spend.total).cost, { weight: "medium", tabular: true, noWrap: true })
-  ]) : null;
+  const usage = (more) => spend && tokenCount(spend.total) > 0 ? ui.text(spent(spend.total), { key: "usage", size: 12, lineHeight: 16, color: "text-muted", tabular: true, help: [...spendParts(spend.total), more].filter(Boolean).join(`
+`) }) : null;
+  const stateOf = (id) => snapshot.states.find((item) => item.id === id);
   const prsOf = (id) => snapshot.entries.filter((entry) => entry.task === id);
   const statusOf = (task2) => TASK_STATUSES.find((status) => status.id === task2.status)?.label ?? task2.status;
   const glyph = (task2) => {
-    const tone = taskTone2(task2.status);
-    const color = tone === undefined ? "icon-weak" : tone === "accent" ? "accent" : `status-${tone}`;
     const named = {
       waiting_human: "circle-exclamation",
-      blocked: "circle-ban-sign",
+      blocked: "lock",
       in_review: "eye",
       ready: "circle-check",
       verifying: "flask",
@@ -4326,92 +4337,86 @@ function drawPanel(ui, view, props, feed, state, act) {
       cancelled: "circle-x",
       paused: "clock"
     };
-    const icon = named[task2.status];
-    if (icon)
-      return ui.icon(icon, { size: 16, color });
+    const name = named[task2.status];
+    if (name)
+      return icon(name, taskTone2(task2.status));
     return ui.box({ w: 16, h: 16, pad: 2 }, [
-      ui.frame({ w: 12, h: 12, radius: 6, border: color, align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
+      ui.frame({ w: 12, h: 12, radius: 6, border: colorOf(taskTone2(task2.status), "icon-weak"), align: "center", justify: "center" }, [task2.status === "working" ? dot("accent") : null])
     ]);
   };
   const indent = (depth) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16);
-  const roadmapRow = (props, last, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}, ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
+  const roadmapRow = (props, fold, children) => ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 9, align: "start", ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)]);
   const foldButton = (key, folded, name) => ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
     ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" })
   ]);
-  const meterOf = ({ done, total }) => total === 0 ? null : ui.row({ gap: 8, align: "center", h: 16 }, [
-    narrow ? null : ui.progressBar({ w: 56, value: done, max: total, height: 4, tone: done === total ? "success" : "accent", label: "Completed" }),
-    ui.text(`${done}/${total}`, { size: 11, lineHeight: 14, color: "text-muted", tabular: true })
-  ]);
-  const taskRow = (row, last) => {
+  const issuesOf = (id) => {
+    const found = new Map((state.extras.acts?.actions ?? []).filter((action) => action.taskID === id && action.on === "issue" && action.number).map((action) => [action.url, action]));
+    return [...found.values()];
+  };
+  const taskRow = (row) => {
     const { task: task2 } = row;
     const key = `task:${task2.id}`;
-    const prs = prsOf(task2.id).map((entry) => entry.pr ? `#${entry.pr}` : "PR");
     const closed = isClosed(task2) || task2.archived;
     const urgent = task2.status === "waiting_human" || task2.status === "blocked";
-    const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task2.parent)?.agent : undefined;
-    const about = closed ? "" : dots(row.under, task2.agent === above ? undefined : task2.agent, prs.join(" "), task2.note);
     const used = spend?.tasks[task2.id];
     const work = snapshot.work?.find((item) => item.task === task2.id);
-    const line = work && workLine(work, now);
     const opened = state.toggled.has(`work:${task2.id}`);
-    const worded = !closed && task2.status !== "pending" && task2.status !== "working";
-    const tone = taskTone2(task2.status);
-    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, last, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
+    const told = work && workLine(work, now);
+    const line = told && (told.alert || opened || row.folded !== false && !told.text.startsWith("Nothing running")) ? told : undefined;
+    const chips = [
+      ...prsOf(task2.id).map((entry) => chip(`chip:${entry.url}`, entry.pr ? `PR #${entry.pr}` : "PR", colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"), { my: -2, ...pressable(`Review ${entry.title}`, () => act.review(entry)), help: entry.title })),
+      ...issuesOf(task2.id).map((action) => {
+        const item = state.extras.items?.issues.find((issue) => sameURL(issue.url, action.url));
+        return chip(`chip:${task2.id}:${action.url}`, `Issue #${action.number}`, item ? "status-success" : "icon-weak", {
+          my: -2,
+          ...pressable(`Open issue #${action.number}`, () => act.items.open(item ? issueTarget(item) : { on: "issue", number: action.number, url: action.url, title: action.title })),
+          help: action.title
+        });
+      })
+    ];
+    return roadmapRow({ pl: indent(row.depth), help: task2.note || undefined, ...opensMenu(key, `${task2.title}, ${statusOf(task2)}`, (place) => act.taskMenu(task2, place)) }, row.folded === undefined ? null : foldButton(task2.id, row.folded, task2.title), [
       glyph(task2),
-      ui.col({ ...grown, gap: 3 }, [
-        title(task2.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
-        about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+      ui.col({ ...grown, gap: 4 }, [
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, align: "center" }, [
+          title(task2.title, { maxLines: 2, shrink: true, minW: 0, color: closed ? "text-muted" : "text-strong" }),
+          row.progress?.total ? ui.text(`${row.progress.done}/${row.progress.total}`, { size: 11, lineHeight: 14, color: "text-faint", tabular: true }) : null,
+          ...chips
+        ]),
+        row.under ? small(row.under, { truncate: true, noWrap: true }) : null,
+        task2.note && (opened || urgent && !closed && !line?.text.includes(task2.note)) ? small(task2.note, { maxLines: opened ? 12 : 3, color: "text-muted" }) : null,
         line ? ui.box({ key: `work:${task2.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task2.id}`)) }, [
-          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-muted" })
+          small(line.text, { ...opened ? { maxLines: 4 } : { truncate: true, noWrap: true }, color: line.alert ? "status-warning" : "text-faint" })
         ]) : null,
         work && opened ? ui.col({ key: `progress:${task2.id}`, w: "full", gap: 8, pt: 4, pb: 2 }, workSections(work, now).map((section) => ui.col({ key: section.heading, w: "full", gap: 2 }, [
           small(section.heading, { weight: 500, color: "text-muted" }),
           ...section.lines.map((item) => small(item.text, { maxLines: 4, color: item.alert ? "status-warning" : "text-muted" }))
         ]))) : null,
-        used ? small(spent(used), { tabular: true, help: spendParts(used).join(`
+        used && opened ? small(spent(used), { tabular: true, help: spendParts(used).join(`
 `) }) : null
       ]),
-      worded ? ui.text(statusOf(task2), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
-      row.progress ? meterOf(row.progress) : null
+      ending(narrow ? "" : task2.agent ?? "", statusOf(task2), taskTone2(task2.status))
     ]);
   };
-  const closedRow = (row, last) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, last, ui.icon(row.folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }), [muted(`${row.count} ${row.completed ? "completed" : "closed"}`)]);
+  const closedRow = (row) => roadmapRow({ key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) }, icon(row.folded ? "chevron-right" : "chevron-down"), [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })]);
   const progress = () => {
     const parts = roadmapParts(snapshot.tasks);
     const total = parts.reduce((sum, part) => sum + part.count, 0);
     if (total === 0)
       return null;
     const done = parts.find((part) => part.tone === "success")?.count ?? 0;
-    const fill = (tone) => tone === "accent" ? "accent" : tone === "muted" ? "surface-press" : `status-${tone}`;
-    return strip({ key: "progress", direction: "col", gap: 10, pt: 14, pb: 8 }, [
-      ui.row({ w: "full", px: 16, justify: "between", align: "center" }, [
+    const fill = (tone) => colorOf(tone === "muted" ? undefined : tone, "icon-weak");
+    return strip({ key: "progress", direction: "col", gap: 10, px: 16, py: 14 }, [
+      ui.row({ w: "full", gap: 8, align: "center" }, [
         title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
-        title(`${Math.round(done / total * 100)}%`, { weight: "medium", tabular: true })
+        muted(`${Math.round(done / total * 100)}%`, { tabular: true }),
+        ui.spacer({ grow: 1 }),
+        usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined)
       ]),
-      ui.box({ w: "full", px: 16 }, [
-        ui.row({ w: "full", h: 8, gap: 2, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })))
-      ]),
-      ui.box({ w: "full", px: 8 }, [
-        ui.frame({ w: "full", direction: "row", wrap: true, gap: 2, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
-          const current = state.filter === part.tone;
-          return ui.frame({
-            key: `filter:${part.tone}`,
-            direction: "row",
-            gap: 6,
-            h: 24,
-            px: 8,
-            radius: 6,
-            align: "center",
-            fill: current ? "surface-selected" : undefined,
-            selected: current,
-            ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone))
-          }, [
-            ui.box({ w: 6, h: 6, radius: 3, fill: part.tone === "muted" ? "icon-weak" : fill(part.tone) }),
-            ui.text(part.label, { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-muted" }),
-            ui.text(String(part.count), { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-faint", tabular: true })
-          ]);
-        }))
-      ])
+      ui.row({ w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") }, parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 6, minW: 4, grow: part.count, fill: fill(part.tone) }))),
+      ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, role: "group", label: "Show only", focusGroup: true }, parts.map((part) => {
+        const current = state.filter === part.tone;
+        return chip(`filter:${part.tone}`, `${part.count} ${part.label.toLowerCase()}`, fill(part.tone), { ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)), selected: current }, current);
+      }))
     ]);
   };
   const roadmap = () => {
@@ -4429,8 +4434,8 @@ function drawPanel(ui, view, props, feed, state, act) {
       grow: 1,
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 44,
-      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      estimatedRowHeight: 34,
+      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       rowKey: (index) => {
         if (index === divider)
           return "archived";
@@ -4440,14 +4445,11 @@ function drawPanel(ui, view, props, feed, state, act) {
       renderRow: (index) => {
         if (index === divider)
           return listHeading("Archived", archived.length, { key: "archived", ...pressable(`Archived, ${archived.length}`, act.toggleArchived) }, null, ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }));
-        const at = index > divider && divider >= 0 ? index - 1 : index;
-        const row = rows[at];
-        const last = !rows[at + 1] || rows[at + 1].depth === 0;
-        return row.kind === "closed" ? closedRow(row, last) : taskRow(row, last);
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index];
+        return row.kind === "closed" ? closedRow(row) : taskRow(row);
       }
     });
   };
-  const stateOf = (id) => snapshot.states.find((item) => item.id === id);
   const context = (key, open) => ({
     onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y }))
   });
@@ -4457,7 +4459,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       title(entry.title, { maxLines: 2 }),
       small(dots(entry.pr ? `#${entry.pr}` : null, entry.agent, ago(entry.updatedAt, now))),
       entry.note ? small(entry.note, { maxLines: 3, color: "text-muted" }) : null
-    ], { ...act.items, open: () => act.review(entry) }, !!item);
+    ], { ...act.items, open: () => act.review(entry) }, !!item, colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"));
   };
   const prs = () => {
     const others = drawOtherPulls({ ...kit, context }, state.extras, snapshot.entries, act.items);
@@ -4471,71 +4473,101 @@ function drawPanel(ui, view, props, feed, state, act) {
   };
   const agents = () => {
     const scope = drawScope(kit, view, state.projects, act.projects);
+    const head = (children) => strip({ key: "agents-head", direction: "col", gap: 10, px: 16, py: 10 }, children);
     if (showsAll(state.projects))
-      return [scope, ...drawProjects(kit, state.projects, act.projects, (tone) => mark(icon("brain"), tone), act.retry)];
+      return [head([scope]), ...drawProjects(kit, state.projects, act.projects, act.retry)];
     const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) });
     if (snapshot.agents.length === 0)
-      return [scope, message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
+      return [scope && head([scope]), message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)];
     const working = snapshot.agents.filter((agent) => isActive(agent)).length;
-    const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button]);
-    const origin = ({ role, startedBy }) => {
-      const line = dots(role, startedBy && `${role ? "started" : "Started"} by ${startedBy}`);
-      return line ? small(line, { maxLines: 2 }) : null;
-    };
-    const share = (used) => {
-      const all = tokenCount(spend.total);
-      return ui.col({ key: "share", w: narrow ? 96 : 152, gap: 6, mt: 1, help: spendParts(used).join(`
-`) }, [
-        ui.row({ w: "full", justify: narrow ? "end" : "between", gap: 8 }, [
-          narrow ? null : ui.text(spendWords(used).tokens, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
-          ui.text(spendWords(used).cost, { size: 11, lineHeight: 14, color: "text-muted", tabular: true })
-        ]),
-        ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" })
-      ]);
-    };
+    const counted = muted(`${working} of ${snapshot.agents.length} working`);
+    const line = (children) => ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, children);
+    const start = head(scope ? [line([scope, button]), line([counted, usage()])] : [line([ui.row({ gap: 12, align: "center" }, [counted, usage()]), button])]);
+    const left = snapshot.agents.filter((agent) => shownStops(agent).some((row) => row.state === "stopped")).length;
+    const failures = left ? strip({ key: "failures", direction: "col", gap: 4, px: 16, py: 12, fill: "status-danger-bg", role: "status" }, [
+      ui.row({ gap: 8, align: "center" }, [dot("danger"), title(`${left} ${left === 1 ? "agent" : "agents"} stopped on an error`, { weight: "medium", color: "text-strong" })]),
+      muted("Try now continues an agent where it stopped.")
+    ]) : null;
     const stopRow = (row) => {
       const open = state.toggled.has(`error:${row.sessionID}`);
+      const stopped = row.state === "stopped";
       const choose = (key, label, variant, run) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) });
-      return strip({ key: `resume:${row.sessionID}`, direction: "col", gap: 6, pl: 40, pr: 16, py: 8 }, [
-        muted(resumeLine(row, now), { color: "status-warning" }),
-        open ? small(row.error, { color: "text-muted", selectable: true }) : null,
-        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
-          row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now")),
-          row.state === "stopped" ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
-          choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`))
-        ])
+      const buttons = ui.frame({ direction: "row", wrap: true, gap: 4, align: "center" }, [
+        choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
+        stopped ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
+        row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now"))
+      ]);
+      return ui.frame({ key: `resume:${row.sessionID}`, w: "full", direction: narrow ? "col" : "row", gap: 8, px: 10, py: 8, radius: 6, align: narrow ? "start" : "center", fill: stopped ? "status-danger-bg" : "status-warning-bg" }, [
+        ui.col({ ...narrow ? { w: "full" } : grown, gap: 2 }, [
+          muted(resumeLine(row, now), { color: stopped ? "status-danger" : "status-warning" }),
+          open ? small(row.error, { color: "text-muted", selectable: true }) : null
+        ]),
+        buttons
       ]);
     };
-    return [scope, start, usage(), ...snapshot.agents.map((agent) => ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-      listRow(opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)), mark(icon("brain"), agent.stuck || shownStops(agent).length ? "warning" : isActive(agent) ? "success" : undefined), [
-        title(markedName(agent.name, agent.role), { weight: "medium" }),
-        origin(agent),
-        small(lastSeen(agent, now)),
-        agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null
-      ], [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]) : null]),
-      ...shownStops(agent).map(stopRow),
-      ...agent.tasks.map((item) => {
-        const key = `agent:${agent.sessionID}:task:${item.id}`;
-        const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
-        return listRow({ pl: 40, py: 8, ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, icon("checklist"), [title(item.title, { maxLines: 2 })], [status(statusOf(item), taskTone2(item.status))]);
-      }),
-      ...agent.prs.map((item) => {
-        const key = `agent:${agent.sessionID}:pr:${item.url}`;
-        const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url));
-        const group = stateOf(item.state);
-        return listRow({ key, pl: 40, py: 8, ...pressable(item.title, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)) }, icon("branch"), [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })], [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))]);
+    const stateOfAgent = (agent) => {
+      const stops = shownStops(agent);
+      if (snapshot.questions.some((question) => question.status === "pending" && question.sessionID === agent.sessionID))
+        return ["Needs your answer", "warning"];
+      if (stops.some((row) => row.state === "stopped"))
+        return ["Stopped on an error", "danger"];
+      if (stops.length)
+        return ["Trying again", "warning"];
+      if (agent.stuck)
+        return ["Looks stuck", "warning"];
+      return isActive(agent) ? ["Working", "accent"] : ["Idle"];
+    };
+    return [
+      failures,
+      start,
+      ...snapshot.agents.map((agent) => {
+        const used = spend?.agents[agent.sessionID];
+        const [label, tone] = stateOfAgent(agent);
+        const row = `agent-row:${agent.sessionID}`;
+        const origin = dots(agent.role, agent.startedBy && `by ${agent.startedBy}`);
+        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...opensMenu(row, agent.name, (place) => act.agentMenu(agent, place)) }, [
+          roleMark(agent.role),
+          ui.col({ ...grown, gap: 6 }, [
+            ui.row({ w: "full", gap: 8, align: "start" }, [
+              ui.frame({ ...grown, direction: "row", wrap: true, gap: 6, align: "center" }, [title(agent.name, { weight: "medium", color: "text-strong" }), origin ? muted(origin, { color: "text-faint" }) : null]),
+              chip(`state:${agent.sessionID}`, label, colorOf(tone, "icon-weak"), { mt: -2 })
+            ]),
+            small(dots(lastSeen(agent, now), used && spent(used)), { tabular: true, help: used && spendParts(used).join(`
+`) }),
+            agent.stuck ? muted(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
+            ...shownStops(agent).map(stopRow),
+            agent.tasks.length ? ui.col({ key: "tasks", w: "full" }, agent.tasks.map((item) => {
+              const key = `agent:${agent.sessionID}:task:${item.id}`;
+              const task2 = snapshot.tasks.find((candidate) => candidate.id === item.id);
+              return ui.frame({ w: "full", direction: "row", gap: 8, py: 3, radius: 4, align: "start", ...task2 ? opensMenu(key, item.title, (place) => act.taskMenu(task2, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) } }, [
+                ui.box({ w: 6, h: 6, radius: 3, mt: 5, fill: colorOf(taskTone2(item.status), "icon-weak") }),
+                ui.frame({ ...grown, direction: "row", wrap: true, gap: 6 }, [muted(item.title, { maxLines: 2, color: "text-chrome", shrink: true, minW: 0 }), muted(statusOf(item), { color: "text-faint" })]),
+                menuMark(key)
+              ]);
+            })) : null,
+            agent.prs.length ? ui.frame({ key: "prs", w: "full", direction: "row", wrap: true, gap: 6 }, agent.prs.map((item) => {
+              const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url));
+              const group = stateOf(item.state);
+              return chip(`agent:${agent.sessionID}:pr:${item.url}`, item.pr ? `#${item.pr}` : "PR", colorOf(stateTone(group?.urgency ?? 1), "icon-weak"), {
+                ...pressable(`${item.title}, ${group?.label ?? item.state}`, () => entry ? act.review(entry) : act.session(agent.sessionID, agent.name)),
+                help: `${item.title} · ${group?.label ?? item.state}`
+              });
+            })) : null
+          ]),
+          menuMark(row)
+        ]);
       })
-    ]))];
+    ];
   };
   const queue = () => {
     const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue;
     const running = jobs.filter((job) => job.state === "running");
     const waiting = jobs.filter((job) => job.state !== "running");
-    const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })]);
+    const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), narrow ? small(meta, { maxLines: 2 }) : null], [narrow ? null : ending(meta)]);
     const section = (name, rows) => rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null;
-    const meter = (name, percent) => ui.col({ ...grown, gap: 12 }, [
-      ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
-      ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name })
+    const meter = (name, percent) => ui.col({ ...grown, gap: 8 }, [
+      ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { color: "text-chrome", tabular: true })]),
+      ui.progressBar({ value: percent, max: 100, height: 6, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name })
     ]);
     const { restart: hold } = snapshot.queue;
     const link = (key, name, action, variant = "neutral") => ui.button({ key, text: name, size: "small", variant, onPress: on(() => act.restart(action)) });
@@ -4588,9 +4620,9 @@ function drawPanel(ui, view, props, feed, state, act) {
       ]);
     };
     return [
-      strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
+      strip({ key: "load", direction: "col", gap: 10, px: 16, py: 14 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
-        title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
+        muted(`${used} of ${capacity} slots in use`),
         error ? small(error, { color: "status-danger" }) : null
       ]),
       newVersion(),
@@ -4600,7 +4632,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       section("Waiting", waiting.map((job) => row(`job:${job.id}`, icon("clock"), job.description, dots(job.agent, job.weight, `queued ${ago(job.queuedAt, now)}`), job.sessionID))),
       section("Finished", recent.map((job) => {
         const result = outcome2(job);
-        return row(`job:${job.id}`, mark(icon("console"), result.ok ? undefined : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID);
+        return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID);
       }))
     ];
   };
@@ -4625,7 +4657,7 @@ function drawPanel(ui, view, props, feed, state, act) {
       grow: 1,
       minH: 0,
       count: rows.length,
-      estimatedRowHeight: 57,
+      estimatedRowHeight: 34,
       version: `${menuVersion}|${narrow}|${items[0].id}|${rows.length}|${Math.floor(now / 30000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index];
@@ -4636,14 +4668,14 @@ function drawPanel(ui, view, props, feed, state, act) {
         if ("span" in row)
           return listHeading(row.span, row.count);
         const key = `activity:${row.id}`;
-        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, mark(icon(KINDS[row.kind]), row.tone), [
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, icon(KINDS[row.kind], row.tone), [
           title(row.text, { maxLines: 2 }),
-          small(dots(row.agent, ago(row.at, now)))
-        ]);
+          narrow ? small(dots(row.agent, ago(row.at, now))) : null
+        ], [narrow ? null : ending(dots(row.agent, ago(row.at, now)))]);
       }
     });
   };
-  const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph };
+  const kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark };
   const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry });
   const counts = snapshot.counts ?? countsOf(snapshot);
   const numbers = {
@@ -4659,7 +4691,7 @@ function drawPanel(ui, view, props, feed, state, act) {
   const offered = TABS.filter((item) => (item.id !== "goals" || state.tab === "goals" || !!state.extras.goals || !!state.extras.goalsProblem) && (item.id !== "issues" || !state.extras.noIssues));
   const tabs = ui.box({ ...grown, scrollX: true, pl: narrow ? 8 : 12, py: 8 }, [
     ui.frame({ key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true }, offered.map((item) => {
-      const current = item.id === state.tab;
+      const current = item.id === state.tab && !state.settings;
       const iconOnly = narrow && !current;
       const amount = numbers[item.id] && (!narrow || item.id === "questions" || item.id === "goals") ? String(numbers[item.id]) : "";
       return ui.frame({
@@ -4700,10 +4732,10 @@ function drawPanel(ui, view, props, feed, state, act) {
     text(`${loaded === "offline" ? "Can't reach this server" : loaded === "missing" ? "The board plugin stopped" : "The board did not load"} · showing the board from ${ago(feed.loadedAt(), now)}`, { size: 12, lineHeight: 16, color: "text-muted", ...grown }),
     retry()
   ]);
-  const body = !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : state.tab === "goals" ? goals() : state.tab === "issues" ? drawIssues({ ...kit, context }, state.extras, act.items) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
+  const body = state.settings ? ui.col({ key: "body:settings", w: "full", grow: 1, minH: 0, scrollY: true, px: narrow ? 8 : 16, pt: 16, pb: 24 }, [state.settings]) : !NEEDS[state.tab].every((part) => feed.has(part)) ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })]) : state.tab === "roadmap" ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()]) : state.tab === "activity" ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()]) : state.tab === "goals" ? goals() : state.tab === "issues" ? drawIssues({ ...kit, context }, state.extras, act.items) : ui.col({ key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {} }, state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue());
   const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
     tabs,
-    ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
+    props.width >= 820 ? ui.button({ key: "settings", icon: "settings-gear", text: "Settings", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", onPress: on(() => act.settings()) }) : ui.iconButton({ key: "settings", icon: "settings-gear", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) })
   ]);
   return root([header, ui.divider(), banner, body]);
 }
@@ -4746,6 +4778,11 @@ function setup(ctx, ui) {
   const notify = Store.Value("notify", true);
   const watch = createQuestionWatch(System.Now());
   const merges = createMergeWatch(System.Now());
+  let inSettings = false;
+  const showTab = (next) => {
+    inSettings = false;
+    savedTab.Set(next);
+  };
   const tab = () => TABS.some((item) => item.id === savedTab.Get()) ? savedTab.Get() : "questions";
   let focused = true;
   let openQuestion;
@@ -4885,7 +4922,7 @@ function setup(ctx, ui) {
   const looking = (id) => focused && !!shown && isShown(shown.feed) && tabOf(shown.feed) === "questions" && openQuestions(shown.feed.snapshot()).some((question) => question.id === id);
   const reveal = (feed, question) => {
     choose(question.id);
-    savedTab.Set("questions");
+    showTab("questions");
     leaveWindow();
     Tabs.Open({ server: feed.server, sessionId: question.sessionID });
     Layout.OpenPanel(PANEL, { sessionId: question.sessionID });
@@ -5012,7 +5049,7 @@ function setup(ctx, ui) {
     if (!agent.goal)
       return;
     goals.actions(feed).show(agent.goal);
-    savedTab.Set("goals");
+    showTab("goals");
     Layout.OpenPanel(PANEL, { sessionId: agent.sessionID });
     changed.Fire();
   };
@@ -5056,11 +5093,11 @@ function setup(ctx, ui) {
     const prs = entries.filter((entry) => entry.task === item.id);
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? [];
     const about = worked[0];
-    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id);
+    const detailed = !!item.note || !!extras.of(feed).spend?.tasks[item.id] || feed.snapshot().work?.some((entry) => entry.task === item.id);
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
-        ...progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" }] : [],
+        ...detailed && tab() === "roadmap" ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide details" : "Show details", icon: "checklist" }] : [],
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...about ? [aboutItem(about)] : [],
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" })),
@@ -5235,7 +5272,7 @@ function setup(ctx, ui) {
     browser: openUrl,
     task: (feed) => {
       leaveWindow();
-      savedTab.Set("roadmap");
+      showTab("roadmap");
       Layout.OpenPanel(PANEL);
       changed.Fire();
       load(feed);
@@ -5257,7 +5294,7 @@ function setup(ctx, ui) {
     session: (feed, sessionID, agent) => openSession(feed, sessionID, agent),
     task: (feed) => {
       leaveWindow();
-      savedTab.Set("roadmap");
+      showTab("roadmap");
       Layout.OpenPanel(PANEL);
       changed.Fire();
       load(feed);
@@ -5325,7 +5362,7 @@ function setup(ctx, ui) {
   };
   const actionsFor = (feed) => ({
     tab(next) {
-      savedTab.Set(next);
+      showTab(next);
       changed.Fire();
       load(feed);
     },
@@ -5386,8 +5423,8 @@ function setup(ctx, ui) {
     },
     retry: () => void load(feed),
     settings() {
-      leaveWindow();
-      Layout.OpenSettings(SETTINGS);
+      inSettings = !inSettings;
+      changed.Fire();
     },
     output: (job) => output(feed, job),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
@@ -5417,7 +5454,7 @@ function setup(ctx, ui) {
     }
     if (item.sessionID)
       return openSession(feed, item.sessionID, item.name);
-    savedTab.Set("goals");
+    showTab("goals");
     Layout.OpenPanel(PANEL);
     changed.Fire();
   };
@@ -5448,9 +5485,9 @@ function setup(ctx, ui) {
         hold();
         changed.Fire();
       });
-    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|");
+    const version = [mine, inSettings && settings.version(), changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|");
     return view.Memo("board", version, () => {
-      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side };
+      const state = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, settings: inSettings ? settings.draw(view) : undefined };
       return drawPanel(ui, view, props, feed, state, actionsFor(feed));
     });
   };
@@ -5502,7 +5539,7 @@ function setup(ctx, ui) {
       if (!oldest)
         return void Toast.Info("No open questions");
       choose(oldest.id);
-      savedTab.Set("questions");
+      showTab("questions");
       if (Sessions.Routed())
         Layout.OpenPanel(PANEL);
       else
@@ -5528,7 +5565,7 @@ function setup(ctx, ui) {
     run: () => {
       const feed = nearFeed();
       if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible")
-        savedTab.Set("questions");
+        showTab("questions");
       toggle();
     }
   });
@@ -5540,7 +5577,7 @@ function setup(ctx, ui) {
     group: "Board",
     run: () => Layout.OpenSettings(SETTINGS)
   });
-  addSettings(ctx, ui, {
+  const settings = addSettings(ctx, ui, {
     notify,
     feed: nearFeed,
     session: openSession
