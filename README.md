@@ -76,6 +76,8 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
 - **Activity feed and stuck agents.** The board keeps a timeline of the newest 500 things the agents did. It marks an
   agent as stuck when it has been quiet for 15 minutes with a task that is working or verifying and nothing left to wake
   it, or when the same command failed three times in a row. The mark is for you: nothing is sent to the agent.
+- **Resume after an error.** The board continues agents and subagents that a passing provider error stopped, once the
+  provider answers again. See [Resume agents after an error](#resume-agents-after-an-error).
 - **Restart when idle.** The board holds new commands and messages until no agent is in a turn and no command runs,
   restarts OpenCode, and then the held work goes on.
 - **Update when idle.** The board shows when its own branch has a newer version, loads it once no agent is in a turn,
@@ -498,6 +500,25 @@ it may do.
 
 The **Board** page in Settings keeps your [standing wishes](#standing-wishes), adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
+
+### Resume agents after an error
+
+**Settings > Board > Resume agents after an error** has the board continue an agent or a subagent whose turn a passing
+provider error stopped: a network failure or timeout, 408, 429, 5xx, an overloaded provider, a proxy or tunnel error, or
+"model unavailable" while OpenCode still lists the model. It is off until you turn it on.
+
+- The board waits 1, 2, 4, 8, 15 and then 30 minutes, each give or take a fifth, and lets one agent per provider try. The
+  others of that provider go on once it gets an answer.
+- A usage limit that says when it resets is waited out.
+- The agent gets a message of the board: a provider error stopped its turn, and it checks what is already done before it
+  goes on. A subagent is continued itself, and its main agent is told to leave that work to it.
+- A waiting agent's row says so, such as **Provider error, trying again in 4 min**, with **Show error**, **Try now** and
+  **Stop trying**.
+- After 10 tries or 6 hours the board stops and asks you, which sends the notification for a new question.
+- Errors that stay, such as refused credentials, no credit, a conversation that is too long or a refused request, show on
+  the agent's row with the reason.
+- Your message to the session, a new turn, stopping the turn and archiving end the waiting. What waits is kept across
+  restarts, and a goal waits for it before it counts a step as failed.
 
 ### Restart when idle
 

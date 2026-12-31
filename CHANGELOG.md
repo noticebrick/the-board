@@ -4,6 +4,10 @@
 
 First public release.
 
+- Resume agents after an error, a setting on the Board page that is off until you turn it on. The board continues the
+  agents and subagents that a passing provider error stopped: it waits, longer each time, lets one agent per provider try,
+  waits out a usage limit that says when it resets, and asks you after 10 tries or 6 hours. A waiting agent's row has
+  **Show error**, **Try now** and **Stop trying**.
 - Codebase audit. **Audit** on the Issues tab, or a rule on a schedule, has a Reviewer read the whole repository and hand
   in findings, with an optional spending limit. Each finding can become an issue, be fixed by a Worker or be dismissed, and
   a later audit knows what was reported.
