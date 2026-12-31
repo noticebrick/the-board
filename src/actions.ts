@@ -5,7 +5,7 @@ import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, iss
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput } from "./copies.js"
-import { loadedChanges } from "./loaded.js"
+import { diskConfigs, loadedChanges } from "./loaded.js"
 import type { Stop } from "./dispatches.js"
 import { login, parsePr, prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
@@ -198,15 +198,16 @@ export function createActions({ store, services, directory, waits, record, holdi
 
   /** The files of a pull request's commit that would be loaded or run, see loaded.ts. `ci` counts CI definitions too. */
   const loaded = async (repo: Repo, pull: { number: number; head: string; base?: string }, ci: boolean) => {
-    const key = `${pull.head} ${pull.base} ${ci}`
+    const from = directory()
+    const configs = await diskConfigs(from)
+    const key = `${pull.head} ${pull.base} ${ci} ${digest(JSON.stringify(configs))}`
     const known = looked.get(key)
     if (known) return known
-    const from = directory()
     await fetchCommit(from, repo.remote, repo.headRef(pull.number), pull.head)
     const tips = [await repo.branch()]
     if (pull.base && pull.base !== tips[0]!.name) tips.push(await repo.branch(pull.base))
     for (const tip of tips) await fetchCommit(from, repo.remote, `refs/heads/${tip.name}`, tip.sha)
-    const files = await loadedChanges(from, tips.map((tip) => tip.sha), pull.head, ci)
+    const files = await loadedChanges(from, tips.map((tip) => tip.sha), pull.head, ci, configs)
     looked.set(key, files)
     if (looked.size > 50) looked.delete(looked.keys().next().value!)
     return files

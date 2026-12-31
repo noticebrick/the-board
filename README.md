@@ -249,9 +249,13 @@ these files is refused, and the board merges no such pull request by itself:
 - `.husky/`, `.githooks/` and the folder `core.hooksPath` names, `.envrc`, `flake.nix`, `flake.lock`, `shell.nix`,
   `default.nix`
 - what those name, link to or, for a plugin, import
+- what a configuration of OpenCode, the project's or yours, matches with `instructions` or reads with `{file:...}`
+
+When a configuration names something through `{env:...}`, or cannot be read, every change of a pull request counts.
 
 For merging, the CI definitions count too: `.github/`, `.gitea/`, `.forgejo/`, `.gitlab/`, `.gitlab-ci.yml`,
-`.circleci/`, `.woodpecker`, `azure-pipelines.yml`, `Jenkinsfile` and what they include.
+`.circleci/`, `.woodpecker`, `.drone.yml`, `.travis.yml`, `.buildkite/`, `azure-pipelines.yml`, `Jenkinsfile` and what
+they include.
 
 A commit that has another board's review posted on it is left to that board. A board sees another by the review it posts,
 so two boards with **Post the results** off can both work on a pull request. A host that does not answer is asked again,
