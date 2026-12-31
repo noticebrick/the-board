@@ -169,6 +169,8 @@ export type ActionDeps = {
   waits: (sessionID: string) => Promise<boolean>
   record: (item: NewItem) => unknown
   holding: () => boolean
+  /** Nothing is to continue the session, or a subagent of it. */
+  halt: (sessionID: string) => Promise<void>
   /** Whether posted text says what it was made with. */
   madeWith: () => boolean
   /** What a session and its subagents have cost, in dollars. */
@@ -194,7 +196,7 @@ async function fetchCommit(directory: string, remote: string, ref: string, commi
   if (!(await has(directory, commit))) throw new Error(`The commit ${commit.slice(0, 7)} could not be fetched from ${remote}.`)
 }
 
-export function createActions({ store, services, directory, waits, record, holding, madeWith, spend = async () => 0, now = Date.now }: ActionDeps) {
+export function createActions({ store, services, directory, waits, record, holding, halt, madeWith, spend = async () => 0, now = Date.now }: ActionDeps) {
   const { projectID, forge, options, queue, names, roles, agentRoles, sessionInfo, tasks, notify } = services
   const posting = globalState(`action-posts:${projectID}`, () => new Serial(2 * 60_000))
   const repository = () => issueRepo(forge, directory(), options.gitlabHosts)
@@ -629,6 +631,8 @@ export function createActions({ store, services, directory, waits, record, holdi
       const spent = await spend(action.sessionID)
       if (spent >= limit * OVER_LIMIT) {
         await finish(action, "stopped", `The spending limit of ${dollars(limit)} was reached: ${dollars(spent)} used.`)
+        // A try that waits after a provider error would take it past the limit.
+        await halt(action.sessionID).catch(() => undefined)
         await services.ctx.session.interrupt({ sessionID: action.sessionID }).catch(() => undefined)
       } else if (spent >= limit && !action.limited) {
         await store.update(action.id, { limited: true })

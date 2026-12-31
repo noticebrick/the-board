@@ -145,6 +145,25 @@ describe("a codebase audit", () => {
     expect(w.prompts.filter((item) => item.text.includes("spending limit"))).toHaveLength(1)
   }, 30_000)
 
+  test("is not continued past its limit by a try that was waiting", async () => {
+    const w = await world({ auditTickMs: 40 })
+    await w.rpc("saveSettings", { autoResume: true })
+    try {
+      const { sessionID } = await w.rpc("startAction", { kind: "audit", budget: 2 })
+      w.sessions.get(sessionID).time = { created: 1, updated: Date.now(), busy: Date.now() - 100, idle: Date.now() }
+      w.announce("session.execution.failed", { sessionID, error: { type: "provider.internal", message: "Upstream failed: error code: 1033", status: 530 } })
+      const waiting = async () => (await w.rpc("list")).agents.find((agent: { sessionID: string }) => agent.sessionID === sessionID)?.resume
+      for (let i = 0; i < 100 && !(await waiting()); i++) await sleep(30)
+      expect(await waiting()).toMatchObject([{ state: "waiting" }])
+      w.used(sessionID, 3.5)
+      for (let i = 0; i < 100 && (await view(w)).working; i++) await sleep(30)
+      await sleep(100)
+      expect(await waiting()).toBeUndefined()
+    } finally {
+      await w.rpc("saveSettings", { autoResume: false })
+    }
+  }, 30_000)
+
   test("runs from a schedule, with its instruction and limit", async () => {
     const w = await world()
     const { id } = await w.rpc("saveRule", { name: "Weekly audit", trigger: { type: "hours", hours: 168 }, role: "", task: "Mind the parser.", perDay: 1, anyone: false, audit: true, budget: 4 })

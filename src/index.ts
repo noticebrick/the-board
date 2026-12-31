@@ -1154,6 +1154,7 @@ export default Plugin.define({
       waits: waitsForOthers,
       record: (item) => activityLog.record(item),
       holding: () => restart.holding,
+      halt: (sessionID) => resume.gone(sessionID),
       madeWith,
       spend: async (sessionID) => (await usage.answer(undefined)).data!.agents[sessionID]?.cost ?? 0,
     })
