@@ -29,8 +29,14 @@ describe("usage in the panel", () => {
   })
 
   test("of each task, and what belongs to none", async () => {
-    const text = words((await open({ tasks: [task()] }, "roadmap", { spend })).draw())
-    for (const part of ["1.0k tokens \u00b7 $0.25", "2.0M tokens \u00b7 500k tokens not tied to a task"]) expect(text).toContain(part)
+    const host = await open({ tasks: [task()] }, "roadmap", { spend })
+    expect(words(host.draw())).toContain("2.0M tokens \u00b7 $4.00")
+    expect(byKey(host.draw(), "usage")!.props.help).toContain("500k tokens not tied to a task")
+    expect(words(host.draw())).not.toContain("$0.25")
+    host.reply.menu = "work"
+    byKey(host.draw(), "task:t1")!.props.onPress()
+    await host.pass(100)
+    expect(words(host.draw())).toContain("1.0k tokens \u00b7 $0.25")
   })
 
   test("is left out when the server has none", async () => {

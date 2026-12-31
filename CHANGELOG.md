@@ -4,6 +4,8 @@
 
 First public release.
 
+- The panel in OpenCode Desktop and Web has a calmer look: colored status icons, chips for pull requests, issues and states,
+  one line for each entry, a red box with **Try now** on an agent that an error stopped, and the settings in the panel.
 - A pill above an agent's chat in OpenCode Desktop and Web says what the agent waits for, during its turn too, such as
   a queued command, a subagent, CI or a retry after a provider error, and **Needs your answer** for an open question. Its
   menu leads to each thing, with the Board panel closed too.

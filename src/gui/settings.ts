@@ -452,7 +452,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
 
   const more = (key: string, label: string, run: () => void) => ui.iconButton({ key, icon: "dot-grid", label, variant: "ghost", menuTrigger: true, onPress: run })
 
-  ctx.AddSettingsPage({
+  const page: Parameters<typeof ctx.AddSettingsPage>[0] = {
     id: SETTINGS,
     title: "Board",
     description: "Git accounts, notifications, standing wishes, agents, roles, task templates and rules",
@@ -542,11 +542,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
             ])
           : null,
         options
-          ? ui.settingsList({ key: "agents", title: "Agents and queue" }, [
-              ui.settingsRow(
-                { key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` },
-                numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed!, { capacity })),
-              ),
+          ? ui.settingsList({ key: "agents", title: "Agents" }, [
               options.maxAgents === undefined
                 ? null
                 : ui.settingsRow(
@@ -563,6 +559,18 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                     { key: "row:resume", id: "resume", title: "Resume agents after an error", description: "After a passing provider error or a usage limit, continues the agents and subagents it stopped once the provider answers" },
                     ui.switch({ key: "resume", label: "Resume agents after an error", checked: options.autoResume, onChange: (event) => void set(feed!, { autoResume: !!event.checked }) }),
                   ),
+            ])
+          : null,
+        options
+          ? ui.settingsList({ key: "queue", title: "Command queue" }, [
+              ui.settingsRow(
+                { key: "row:capacity", id: "capacity", title: "Commands at once", description: `A heavy command counts as ${options.heavyCost}` },
+                numbers("capacity", "Commands at once", [1, 2, 3, 4, 5, 6, 8, 10, 12], options.capacity, String, (capacity) => set(feed!, { capacity })),
+              ),
+            ])
+          : null,
+        options
+          ? ui.settingsList({ key: "host", title: "On the git host" }, [
               ui.settingsRow(
                 { key: "row:review", id: "review", title: "Comment on new PRs", description: options.reviewRequest || "None" },
                 ui.button({ key: "review", text: "Edit", label: "Edit the comment on new PRs", variant: "neutral", onPress: () => void editReview(feed!, options!.reviewRequest) }),
@@ -573,9 +581,11 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
                     { key: "row:made-with", id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host" },
                     ui.switch({ key: "made-with", label: "Say it was made with OpenCode and The Board", checked: options.madeWith, onChange: () => set(feed!, { madeWith: !options!.madeWith }) }),
                   ),
-              options.autoUpdate === undefined
-                ? null
-                : ui.settingsRow(
+            ])
+          : null,
+        options?.autoUpdate !== undefined
+          ? ui.settingsList({ key: "updates", title: "Updates" }, [
+                  ui.settingsRow(
                     { key: "row:update", id: "update", title: "Update the board by itself", description: "Loads a new version once its checks pass and no agent has been in a turn for 20 seconds, then restarts OpenCode" },
                     ui.switch({ key: "update", label: "Update the board by itself", checked: options.autoUpdate, onChange: (event) => void set(feed!, { autoUpdate: !!event.checked }) }),
                   ),
@@ -626,5 +636,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
         rules.section(feed),
       ])
     },
-  })
+  }
+  ctx.AddSettingsPage(page)
+
+  return { draw: (view: View) => page.render(view, {}), version: () => changed.Version() }
 }

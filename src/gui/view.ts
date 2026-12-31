@@ -2,7 +2,7 @@ import { sameURL } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
 import { isActive, lastSeen, type AgentInfo } from "../agents.js"
 import { resumeLine, shownStops, type ResumeRow } from "../resume-text.js"
-import { markedName } from "../role-marks.js"
+import { markOf } from "../role-marks.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
 import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
@@ -17,7 +17,7 @@ import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
 import { spotKey, type MenuPlace, type Menus } from "./menu.js"
-import { drawIssues, drawOtherPulls, entryTarget, itemRow, pullOf, pullTarget, type RowActions } from "./items.js"
+import { drawIssues, drawOtherPulls, entryTarget, issueTarget, itemRow, pullOf, pullTarget, type RowActions } from "./items.js"
 import type { OutputJob } from "./output.js"
 import { drawProjects, drawScope, showsAll, type ProjectsActions, type ProjectsState } from "./projects.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
@@ -70,6 +70,8 @@ export type PanelState = {
   projects: ProjectsState
   answer: Editor
   side: Editor
+  /** The settings, while they are shown in place of a tab. */
+  settings?: UiNode | null
 }
 
 export type Actions = {
@@ -178,24 +180,40 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const dot = (tone: Tone, more: UiBoxProps = {}) => ui.box({ w: 6, h: 6, radius: 3, fill: tone === "accent" ? "accent" : `status-${tone}`, ...more })
 
-  /** A row's icon, with the small dot the app puts on its corner. */
-  const mark = (icon: UiNode, tone?: Tone) => ui.box({ w: 16, h: 16 }, [icon, tone ? dot(tone, { pin: { right: -2, top: -1 }, outline: "bg-base" }) : null])
-  const icon = (name: IconName) => ui.icon(name, { size: 16, color: "icon-weak" })
+  const colorOf = (tone: Tone | undefined, none: Color): Color => (tone === undefined ? none : tone === "accent" ? "accent" : `status-${tone}`)
+  /** A row's icon, in the color of its state. */
+  const icon = (name: IconName, tone?: Tone) => ui.icon(name, { size: 16, color: colorOf(tone, "icon-weak") })
 
-  /** A row of a list, as the app's Automations: an icon, a title, quiet lines under it, and what stands at its end. */
+  /** A row of a list: an icon, a title, quiet lines under it, and what stands at its end. Space alone parts the rows. */
   const listRow = (props: UiFrameProps & { key: string }, lead: Child, lines: Child[], end: Child[] = []) =>
-    strip({ direction: "row", gap: 8, px: 16, py: 11, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)])
+    ui.frame({ w: "full", direction: "row", gap: 10, px: 16, py: 9, align: "start", ...props }, [lead, ui.col({ ...grown, gap: 4 }, lines), ...end, menuMark(props.key)])
 
   /** The heading of a part of a list, with its count. */
   const listHeading = (name: string, amount: number, more: UiFrameProps = {}, lead?: Child, end?: Child) =>
-    strip({ direction: "row", gap: 6, px: 16, py: 8, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
+    ui.frame({ w: "full", direction: "row", gap: 6, px: 16, pt: 14, pb: 6, align: "center", role: "heading", label: `${name}, ${amount}`, ...more }, [
       lead,
       ui.text(name, { size: 12, lineHeight: 16, weight: 500, color: "text-muted" }),
       ui.text(String(amount), { size: 11, lineHeight: 14, color: "text-faint" }),
       end,
     ])
 
-  const status = (label: string, tone?: Tone) => ui.row({ gap: 6, align: "center", mt: 1 }, [tone ? dot(tone) : null, ui.text(label, { size: 11, lineHeight: 14, color: "text-muted" })])
+  /** What stands at the end of a row: quiet words, and its state in the color of the state. */
+  const ending = (about: string, label = "", tone?: Tone) =>
+    ui.row({ gap: 4 }, [
+      about ? ui.text(label ? `${about} ·` : about, { size: 12, lineHeight: 16, color: "text-faint", tabular: true }) : null,
+      label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null,
+    ])
+
+  /** The symbol of an agent's role, where a list has its icon. */
+  const roleMark = (role: string | undefined) =>
+    role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain")
+
+  /** A small label with a dot, such as a pull request beside its task. */
+  const chip = (key: string, label: string, fill: Color, press: UiFrameProps, current = false) =>
+    ui.frame({ key, direction: "row", gap: 6, h: 20, px: 7, radius: 5, align: "center", fill: current ? "surface-selected" : "surface-1", ...press }, [
+      ui.box({ w: 6, h: 6, radius: 3, fill }),
+      ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true }),
+    ])
 
   const message = (name: IconName, head: string, body?: string, action?: UiNode) =>
     ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
@@ -375,27 +393,23 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const { spend } = state.extras
   const spent = (used: Totals) => dots(spendWords(used).tokens, spendWords(used).cost)
-  /** What the whole project used, over the tab that splits it up. */
+  /** What the whole project used, at the end of the line that sums up a tab. */
   const usage = (more?: string) =>
     spend && tokenCount(spend.total) > 0
-      ? strip({ key: "usage", direction: "row", gap: 12, px: 16, py: 12, align: "center", help: spendParts(spend.total).join("\n") }, [
-          ui.col({ ...grown, gap: 4 }, [title("Usage", { weight: "medium", color: "text-strong" }), small(dots(spendWords(spend.total).tokens, more), { color: "text-muted" })]),
-          title(spendWords(spend.total).cost, { weight: "medium", tabular: true, noWrap: true }),
-        ])
+      ? ui.text(spent(spend.total), { key: "usage", size: 12, lineHeight: 16, color: "text-muted", tabular: true, help: [...spendParts(spend.total), more].filter(Boolean).join("\n") })
       : null
 
   // Roadmap
 
+  const stateOf = (id: string) => snapshot.states.find((item) => item.id === id)
   const prsOf = (id: string) => snapshot.entries.filter((entry) => entry.task === id)
   const statusOf = (task: Pick<Task, "status">) => TASK_STATUSES.find((status) => status.id === task.status)?.label ?? task.status
 
   /** A task's status as a shape and a color, so a list can be read without its words. */
   const glyph = (task: Pick<Task, "status">) => {
-    const tone = taskTone(task.status)
-    const color: Color = tone === undefined ? "icon-weak" : tone === "accent" ? "accent" : `status-${tone}`
     const named: Partial<Record<Task["status"], IconName>> = {
       waiting_human: "circle-exclamation",
-      blocked: "circle-ban-sign",
+      blocked: "lock",
       in_review: "eye",
       ready: "circle-check",
       verifying: "flask",
@@ -403,61 +417,71 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       cancelled: "circle-x",
       paused: "clock",
     }
-    const icon = named[task.status]
-    if (icon) return ui.icon(icon, { size: 16, color })
+    const name = named[task.status]
+    if (name) return icon(name, taskTone(task.status))
     // Not started is an empty ring, and being worked on a filled one.
     return ui.box({ w: 16, h: 16, pad: 2 }, [
-      ui.frame({ w: 12, h: 12, radius: 6, border: color, align: "center", justify: "center" }, [task.status === "working" ? dot("accent") : null]),
+      ui.frame({ w: 12, h: 12, radius: 6, border: colorOf(taskTone(task.status), "icon-weak"), align: "center", justify: "center" }, [task.status === "working" ? dot("accent") : null]),
     ])
   }
 
   const indent = (depth: number) => 8 + Math.min(depth, narrow ? 3 : 8) * (narrow ? 12 : 16)
 
-  /** The roadmap's rows stand close together, with a hairline only where the next top-level task starts. */
-  const roadmapRow = (props: UiFrameProps & { key: string }, last: boolean, fold: Child, children: Child[]) =>
-    ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 7, align: "start", ...(last ? { border: "border-weak", borderSides: [0, 0, 0.5, 0] } : {}), ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)])
+  const roadmapRow = (props: UiFrameProps & { key: string }, fold: Child, children: Child[]) =>
+    ui.frame({ w: "full", direction: "row", gap: 8, pr: 16, py: 9, align: "start", ...props }, [ui.box({ w: 16, h: 16 }, [fold]), ...children, menuMark(props.key)])
 
   const foldButton = (key: string, folded: boolean, name: string) =>
     ui.box({ key: `fold:${key}`, w: 16, h: 16, radius: 4, ...pressable(folded ? `Show tasks of ${name}` : `Hide tasks of ${name}`, () => act.fold(key)) }, [
       ui.icon(folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }),
     ])
 
-  const meterOf = ({ done, total }: { done: number; total: number }) =>
-    total === 0
-      ? null
-      : ui.row({ gap: 8, align: "center", h: 16 }, [
-          narrow ? null : ui.progressBar({ w: 56, value: done, max: total, height: 4, tone: done === total ? "success" : "accent", label: "Completed" }),
-          ui.text(`${done}/${total}`, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
-        ])
+  /** The issues an agent was started on for a task. */
+  const issuesOf = (id: string) => {
+    const found = new Map((state.extras.acts?.actions ?? []).filter((action) => action.taskID === id && action.on === "issue" && action.number).map((action) => [action.url, action]))
+    return [...found.values()]
+  }
 
-  const taskRow = (row: Extract<OutlineRow, { kind: "task" }>, last: boolean) => {
+  const taskRow = (row: Extract<OutlineRow, { kind: "task" }>) => {
     const { task } = row
     const key = `task:${task.id}`
-    const prs = prsOf(task.id).map((entry) => (entry.pr ? `#${entry.pr}` : "PR"))
     const closed = isClosed(task) || task.archived
     const urgent = task.status === "waiting_human" || task.status === "blocked"
-    // A subtask names its agent only when it is not the one of the task above it.
-    const above = row.depth > 0 ? snapshot.tasks.find((other) => other.id === task.parent)?.agent : undefined
-    const about = closed ? "" : dots(row.under, task.agent === above ? undefined : task.agent, prs.join(" "), task.note)
     const used = spend?.tasks[task.id]
     const work = snapshot.work?.find((item) => item.task === task.id)
-    const line = work && workLine(work, now)
     const opened = state.toggled.has(`work:${task.id}`)
-    // The icon says it for the common ones; a word is for what is out of the ordinary.
-    const worded = !closed && task.status !== "pending" && task.status !== "working"
-    const tone = taskTone(task.status)
+    const told = work && workLine(work, now)
+    // Its tasks, when they show, say themselves what they are on, and that nothing runs is no news.
+    const line = told && (told.alert || opened || (row.folded !== false && !told.text.startsWith("Nothing running"))) ? told : undefined
+    const chips = [
+      ...prsOf(task.id).map((entry) =>
+        chip(`chip:${entry.url}`, entry.pr ? `PR #${entry.pr}` : "PR", colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"), { my: -2, ...pressable(`Review ${entry.title}`, () => act.review(entry)), help: entry.title }),
+      ),
+      ...issuesOf(task.id).map((action) => {
+        const item = state.extras.items?.issues.find((issue) => sameURL(issue.url, action.url!))
+        return chip(`chip:${task.id}:${action.url}`, `Issue #${action.number}`, item ? "status-success" : "icon-weak", {
+          my: -2,
+          ...pressable(`Open issue #${action.number}`, () => act.items.open(item ? issueTarget(item) : { on: "issue", number: action.number!, url: action.url!, title: action.title })),
+          help: action.title,
+        })
+      }),
+    ]
     return roadmapRow(
       { pl: indent(row.depth), help: task.note || undefined, ...opensMenu(key, `${task.title}, ${statusOf(task)}`, (place) => act.taskMenu(task, place)) },
-      last,
       row.folded === undefined ? null : foldButton(task.id, row.folded, task.title),
       [
         glyph(task),
-        ui.col({ ...grown, gap: 3 }, [
-          title(task.title, { maxLines: 2, weight: row.depth === 0 && !closed ? "medium" : undefined, color: closed ? "text-muted" : "text-chrome" }),
-          about ? small(about, urgent ? { maxLines: 3, color: "text-muted" } : { truncate: true, noWrap: true }) : null,
+        ui.col({ ...grown, gap: 4 }, [
+          ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, align: "center" }, [
+            title(task.title, { maxLines: 2, shrink: true, minW: 0, color: closed ? "text-muted" : "text-strong" }),
+            row.progress?.total ? ui.text(`${row.progress.done}/${row.progress.total}`, { size: 11, lineHeight: 14, color: "text-faint", tabular: true }) : null,
+            ...chips,
+          ]),
+          row.under ? small(row.under, { truncate: true, noWrap: true }) : null,
+          // What the human or something else has to do is worth a line. Other notes are among the details.
+          task.note && (opened || (urgent && !closed && !line?.text.includes(task.note))) ? small(task.note, { maxLines: opened ? 12 : 3, color: "text-muted" }) : null,
           line
             ? ui.box({ key: `work:${task.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task.id}`)) }, [
-                small(line.text, { ...(opened ? { maxLines: 4 } : { truncate: true, noWrap: true }), color: line.alert ? "status-warning" : "text-muted" }),
+                small(line.text, { ...(opened ? { maxLines: 4 } : { truncate: true, noWrap: true }), color: line.alert ? "status-warning" : "text-faint" }),
               ])
             : null,
           work && opened
@@ -471,20 +495,18 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
                 ),
               )
             : null,
-          used ? small(spent(used), { tabular: true, help: spendParts(used).join("\n") }) : null,
+          used && opened ? small(spent(used), { tabular: true, help: spendParts(used).join("\n") }) : null,
         ]),
-        worded ? ui.text(statusOf(task), { size: 11, lineHeight: 16, color: tone === undefined ? "text-muted" : tone === "accent" ? "accent" : `status-${tone}` }) : null,
-        row.progress ? meterOf(row.progress) : null,
+        ending(narrow ? "" : (task.agent ?? ""), statusOf(task), taskTone(task.status)),
       ],
     )
   }
 
-  const closedRow = (row: Extract<OutlineRow, { kind: "closed" }>, last: boolean) =>
+  const closedRow = (row: Extract<OutlineRow, { kind: "closed" }>) =>
     roadmapRow(
       { key: row.key, pl: indent(row.depth), ...pressable(`${row.count} ${row.completed ? "completed" : "closed"}`, () => act.fold(row.key)) },
-      last,
-      ui.icon(row.folded ? "chevron-right" : "chevron-down", { size: 16, color: "icon-weak" }),
-      [muted(`${row.count} ${row.completed ? "completed" : "closed"}`)],
+      icon(row.folded ? "chevron-right" : "chevron-down"),
+      [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })],
     )
 
   /** How far the project is: a bar with a part for each kind of status, and the counts, which cut the list down to one kind. */
@@ -493,45 +515,31 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const total = parts.reduce((sum, part) => sum + part.count, 0)
     if (total === 0) return null
     const done = parts.find((part) => part.tone === "success")?.count ?? 0
-    const fill = (tone: TaskTone): Color => (tone === "accent" ? "accent" : tone === "muted" ? "surface-press" : `status-${tone}`)
-    return strip({ key: "progress", direction: "col", gap: 10, pt: 14, pb: 8 }, [
-      ui.row({ w: "full", px: 16, justify: "between", align: "center" }, [
+    const fill = (tone: TaskTone) => colorOf(tone === "muted" ? undefined : tone, "icon-weak")
+    return strip({ key: "progress", direction: "col", gap: 10, px: 16, py: 14 }, [
+      ui.row({ w: "full", gap: 8, align: "center" }, [
         title(`${done} of ${total} completed`, { weight: "medium", color: "text-strong" }),
-        title(`${Math.round((done / total) * 100)}%`, { weight: "medium", tabular: true }),
+        muted(`${Math.round((done / total) * 100)}%`, { tabular: true }),
+        ui.spacer({ grow: 1 }),
+        usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined),
       ]),
-      ui.box({ w: "full", px: 16 }, [
-        ui.row(
-          { w: "full", h: 8, gap: 2, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") },
-          parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 8, minW: 4, grow: part.count, radius: 2, fill: fill(part.tone) })),
-        ),
-      ]),
-      ui.box({ w: "full", px: 8 }, [
-        ui.frame(
-          { w: "full", direction: "row", wrap: true, gap: 2, role: "group", label: "Show only", focusGroup: true },
-          parts.map((part) => {
-            const current = state.filter === part.tone
-            return ui.frame(
-              {
-                key: `filter:${part.tone}`,
-                direction: "row",
-                gap: 6,
-                h: 24,
-                px: 8,
-                radius: 6,
-                align: "center",
-                fill: current ? "surface-selected" : undefined,
-                selected: current,
-                ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)),
-              },
-              [
-                ui.box({ w: 6, h: 6, radius: 3, fill: part.tone === "muted" ? "icon-weak" : fill(part.tone) }),
-                ui.text(part.label, { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-muted" }),
-                ui.text(String(part.count), { size: 12, lineHeight: 16, color: current ? "text-strong" : "text-faint", tabular: true }),
-              ],
-            )
-          }),
-        ),
-      ]),
+      ui.row(
+        { w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") },
+        parts.map((part) => ui.box({ key: `part:${part.tone}`, h: 6, minW: 4, grow: part.count, fill: fill(part.tone) })),
+      ),
+      ui.frame(
+        { w: "full", direction: "row", wrap: true, gap: 6, role: "group", label: "Show only", focusGroup: true },
+        parts.map((part) => {
+          const current = state.filter === part.tone
+          return chip(
+            `filter:${part.tone}`,
+            `${part.count} ${part.label.toLowerCase()}`,
+            fill(part.tone),
+            { ...pressable(`${part.label}, ${part.count}`, () => act.filter(current ? undefined : part.tone)), selected: current },
+            current,
+          )
+        }),
+      ),
     ])
   }
 
@@ -549,8 +557,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       grow: 1,
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
-      estimatedRowHeight: 44,
-      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      estimatedRowHeight: 34,
+      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       // The list gives each row this key in place of the row's own, and a menu finds its row by it.
       rowKey: (index) => {
         if (index === divider) return "archived"
@@ -566,17 +574,13 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             null,
             ui.icon(state.showArchived ? "chevron-down" : "chevron-right", { size: 14, color: "icon-weak" }),
           )
-        const at = index > divider && divider >= 0 ? index - 1 : index
-        const row = rows[at]!
-        const last = !rows[at + 1] || rows[at + 1]!.depth === 0
-        return row.kind === "closed" ? closedRow(row, last) : taskRow(row, last)
+        const row = rows[index > divider && divider >= 0 ? index - 1 : index]!
+        return row.kind === "closed" ? closedRow(row) : taskRow(row)
       },
     })
   }
 
   // PRs
-
-  const stateOf = (id: string) => snapshot.states.find((item) => item.id === id)
 
   const context = (key: string, open: (place: MenuPlace) => void): UiFrameProps => ({
     onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
@@ -596,6 +600,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       ],
       { ...act.items, open: () => act.review(entry) },
       !!item,
+      colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"),
     )
   }
 
@@ -618,78 +623,99 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const agents = () => {
     const scope = drawScope(kit, view, state.projects, act.projects)
-    if (showsAll(state.projects)) return [scope, ...drawProjects(kit, state.projects, act.projects, (tone) => mark(icon("brain"), tone), act.retry)]
+    const head = (children: Child[]) => strip({ key: "agents-head", direction: "col", gap: 10, px: 16, py: 10 }, children)
+    if (showsAll(state.projects)) return [head([scope]), ...drawProjects(kit, state.projects, act.projects, act.retry)]
     const button = ui.button({ key: "start-agent", text: "Start agent", icon: "plus-small", size: "small", variant: "neutral", onPress: on(() => act.startAgent()) })
-    if (snapshot.agents.length === 0) return [scope, message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
+    if (snapshot.agents.length === 0) return [scope && head([scope]), message("brain", "No agents yet", "Agents that worked in the last day or have open work appear here", button)]
     const working = snapshot.agents.filter((agent) => isActive(agent)).length
-    const start = strip({ key: "agents-head", direction: "row", gap: 8, px: 16, py: 8, align: "center", justify: "between" }, [muted(`${working} of ${snapshot.agents.length} working`), button])
-    /** Its role and who started it, for an agent that has either. */
-    const origin = ({ role, startedBy }: AgentInfo) => {
-      const line = dots(role, startedBy && `${role ? "started" : "Started"} by ${startedBy}`)
-      return line ? small(line, { maxLines: 2 }) : null
-    }
-    /** An agent's part of what the project used. */
-    const share = (used: Totals) => {
-      const all = tokenCount(spend!.total)
-      return ui.col({ key: "share", w: narrow ? 96 : 152, gap: 6, mt: 1, help: spendParts(used).join("\n") }, [
-        ui.row({ w: "full", justify: narrow ? "end" : "between", gap: 8 }, [
-          narrow ? null : ui.text(spendWords(used).tokens, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
-          ui.text(spendWords(used).cost, { size: 11, lineHeight: 14, color: "text-muted", tabular: true }),
-        ]),
-        ui.progressBar({ w: "full", value: tokenCount(used), max: Math.max(1, all), height: 4, tone: "neutral", label: "Part of the project's tokens" }),
-      ])
-    }
+    const counted = muted(`${working} of ${snapshot.agents.length} working`)
+    const line = (children: Child[]) => ui.row({ w: "full", gap: 8, align: "center", justify: "between" }, children)
+    const start = head(scope ? [line([scope, button]), line([counted, usage()])] : [line([ui.row({ gap: 12, align: "center" }, [counted, usage()]), button])])
+
+    const left = snapshot.agents.filter((agent) => shownStops(agent).some((row) => row.state === "stopped")).length
+    const failures = left
+      ? strip({ key: "failures", direction: "col", gap: 4, px: 16, py: 12, fill: "status-danger-bg", role: "status" }, [
+          ui.row({ gap: 8, align: "center" }, [dot("danger"), title(`${left} ${left === 1 ? "agent" : "agents"} stopped on an error`, { weight: "medium", color: "text-strong" })]),
+          muted("Try now continues an agent where it stopped."),
+        ])
+      : null
+
     /** What an error stopped, the agent or a subagent: what the board does about it, and the ways to change that. */
     const stopRow = (row: ResumeRow) => {
       const open = state.toggled.has(`error:${row.sessionID}`)
+      const stopped = row.state === "stopped"
       const choose = (key: string, label: string, variant: ButtonVariant, run: () => void) => ui.button({ key: `${key}:${row.sessionID}`, text: label, size: "small", variant, onPress: on(run) })
-      return strip({ key: `resume:${row.sessionID}`, direction: "col", gap: 6, pl: 40, pr: 16, py: 8 }, [
-        muted(resumeLine(row, now), { color: "status-warning" }),
-        open ? small(row.error, { color: "text-muted", selectable: true }) : null,
-        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
-          row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now")),
-          row.state === "stopped" ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
-          choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
+      const buttons = ui.frame({ direction: "row", wrap: true, gap: 4, align: "center" }, [
+        choose("resume-error", open ? "Hide error" : "Show error", "ghost", () => act.fold(`error:${row.sessionID}`)),
+        stopped ? null : choose("resume-stop", "Stop trying", "ghost", () => act.resume(row.sessionID, "stop")),
+        row.state === "trying" ? null : choose("resume-now", "Try now", "neutral", () => act.resume(row.sessionID, "now")),
+      ])
+      return ui.frame({ key: `resume:${row.sessionID}`, w: "full", direction: narrow ? "col" : "row", gap: 8, px: 10, py: 8, radius: 6, align: narrow ? "start" : "center", fill: stopped ? "status-danger-bg" : "status-warning-bg" }, [
+        ui.col({ ...(narrow ? { w: "full" as const } : grown), gap: 2 }, [
+          muted(resumeLine(row, now), { color: stopped ? "status-danger" : "status-warning" }),
+          open ? small(row.error, { color: "text-muted", selectable: true }) : null,
         ]),
+        buttons,
       ])
     }
-    return [scope, start, usage(), ...snapshot.agents.map((agent) =>
-      ui.col({ key: `agent:${agent.sessionID}`, w: "full" }, [
-        listRow(
-          opensMenu(`agent-row:${agent.sessionID}`, agent.name, (place) => act.agentMenu(agent, place)),
-          mark(icon("brain"), agent.stuck || shownStops(agent).length ? "warning" : isActive(agent) ? "success" : undefined),
-          [
-            title(markedName(agent.name, agent.role), { weight: "medium" }),
-            origin(agent),
-            small(lastSeen(agent, now)),
-            agent.stuck ? small(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
-          ],
-          [spend?.agents[agent.sessionID] ? share(spend.agents[agent.sessionID]!) : null],
-        ),
-        ...shownStops(agent).map(stopRow),
-        ...agent.tasks.map((item) => {
-          const key = `agent:${agent.sessionID}:task:${item.id}`
-          const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
-          return listRow(
-            { pl: 40, py: 8, ...(task ? opensMenu(key, item.title, (place) => act.taskMenu(task, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) }) },
-            icon("checklist"),
-            [title(item.title, { maxLines: 2 })],
-            [status(statusOf(item), taskTone(item.status))],
-          )
-        }),
-        ...agent.prs.map((item) => {
-          const key = `agent:${agent.sessionID}:pr:${item.url}`
-          const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url))
-          const group = stateOf(item.state)
-          return listRow(
-            { key, pl: 40, py: 8, ...pressable(item.title, () => (entry ? act.review(entry) : act.session(agent.sessionID, agent.name))) },
-            icon("branch"),
-            [title(`${item.pr ? `#${item.pr} ` : ""}${item.title}`, { maxLines: 2 })],
-            [status(group?.label ?? item.state, stateTone(group?.urgency ?? 1))],
-          )
-        }),
-      ]),
-    )]
+
+    /** The one thing to know about an agent. */
+    const stateOfAgent = (agent: AgentInfo): [string, Tone?] => {
+      const stops = shownStops(agent)
+      if (snapshot.questions.some((question) => question.status === "pending" && question.sessionID === agent.sessionID)) return ["Needs your answer", "warning"]
+      if (stops.some((row) => row.state === "stopped")) return ["Stopped on an error", "danger"]
+      if (stops.length) return ["Trying again", "warning"]
+      if (agent.stuck) return ["Looks stuck", "warning"]
+      return isActive(agent) ? ["Working", "accent"] : ["Idle"]
+    }
+
+    return [
+      failures,
+      start,
+      ...snapshot.agents.map((agent) => {
+        const used = spend?.agents[agent.sessionID]
+        const [label, tone] = stateOfAgent(agent)
+        const row = `agent-row:${agent.sessionID}`
+        const origin = dots(agent.role, agent.startedBy && `by ${agent.startedBy}`)
+        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...opensMenu(row, agent.name, (place) => act.agentMenu(agent, place)) }, [
+          roleMark(agent.role),
+          ui.col({ ...grown, gap: 6 }, [
+            ui.row({ w: "full", gap: 8, align: "start" }, [
+              ui.frame({ ...grown, direction: "row", wrap: true, gap: 6, align: "center" }, [title(agent.name, { weight: "medium", color: "text-strong" }), origin ? muted(origin, { color: "text-faint" }) : null]),
+              chip(`state:${agent.sessionID}`, label, colorOf(tone, "icon-weak"), { mt: -2 }),
+            ]),
+            small(dots(lastSeen(agent, now), used && spent(used)), { tabular: true, help: used && spendParts(used).join("\n") }),
+            agent.stuck ? muted(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
+            ...shownStops(agent).map(stopRow),
+            agent.tasks.length
+              ? ui.col({ key: "tasks", w: "full" }, agent.tasks.map((item) => {
+                  const key = `agent:${agent.sessionID}:task:${item.id}`
+                  const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
+                  return ui.frame(
+                    { w: "full", direction: "row", gap: 8, py: 3, radius: 4, align: "start", ...(task ? opensMenu(key, item.title, (place) => act.taskMenu(task, place)) : { key, ...pressable(item.title, () => act.session(agent.sessionID, agent.name)) }) },
+                    [
+                      ui.box({ w: 6, h: 6, radius: 3, mt: 5, fill: colorOf(taskTone(item.status), "icon-weak") }),
+                      ui.frame({ ...grown, direction: "row", wrap: true, gap: 6 }, [muted(item.title, { maxLines: 2, color: "text-chrome", shrink: true, minW: 0 }), muted(statusOf(item), { color: "text-faint" })]),
+                      menuMark(key),
+                    ],
+                  )
+                }))
+              : null,
+            agent.prs.length
+              ? ui.frame({ key: "prs", w: "full", direction: "row", wrap: true, gap: 6 }, agent.prs.map((item) => {
+                  const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url))
+                  const group = stateOf(item.state)
+                  return chip(`agent:${agent.sessionID}:pr:${item.url}`, item.pr ? `#${item.pr}` : "PR", colorOf(stateTone(group?.urgency ?? 1), "icon-weak"), {
+                    ...pressable(`${item.title}, ${group?.label ?? item.state}`, () => (entry ? act.review(entry) : act.session(agent.sessionID, agent.name))),
+                    help: `${item.title} · ${group?.label ?? item.state}`,
+                  })
+                }))
+              : null,
+          ]),
+          menuMark(row),
+        ])
+      }),
+    ]
   }
 
   // Queue
@@ -699,12 +725,17 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
     const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
-      listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })])
+      listRow(
+        { key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) },
+        lead,
+        [title(label, { maxLines: 2 }), narrow ? small(meta, { maxLines: 2 }) : null],
+        [narrow ? null : ending(meta)],
+      )
     const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null)
     const meter = (name: string, percent: number) =>
-      ui.col({ ...grown, gap: 12 }, [
-        ui.row({ w: "full", justify: "between" }, [title(name, { weight: "medium" }), title(`${percent}%`, { weight: "medium", tabular: true })]),
-        ui.progressBar({ value: percent, max: 100, height: 8, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name }),
+      ui.col({ ...grown, gap: 8 }, [
+        ui.row({ w: "full", justify: "between" }, [muted(name), muted(`${percent}%`, { color: "text-chrome", tabular: true })]),
+        ui.progressBar({ value: percent, max: 100, height: 6, tone: percent >= 90 ? "danger" : percent >= 75 ? "warning" : "neutral", label: name }),
       ])
     const { restart: hold } = snapshot.queue
     const link = (key: string, name: string, action: "idle" | "cancel" | "now", variant: ButtonVariant = "neutral") =>
@@ -758,9 +789,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       ])
     }
     return [
-      strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
+      strip({ key: "load", direction: "col", gap: 10, px: 16, py: 14 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
-        title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
+        muted(`${used} of ${capacity} slots in use`),
         error ? small(error, { color: "status-danger" }) : null,
       ]),
       newVersion(),
@@ -780,7 +811,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         "Finished",
         recent.map((job) => {
           const result = outcome(job)
-          return row(`job:${job.id}`, mark(icon("console"), result.ok ? undefined : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID)
+          return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID)
         }),
       ),
     ]
@@ -807,7 +838,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       grow: 1,
       minH: 0,
       count: rows.length,
-      estimatedRowHeight: 57,
+      estimatedRowHeight: 34,
       version: `${menuVersion}|${narrow}|${items[0]!.id}|${rows.length}|${Math.floor(now / 30_000)}|${feed.loadedAt()}`,
       rowKey: (index) => {
         const row = rows[index]!
@@ -817,10 +848,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         const row = rows[index]!
         if ("span" in row) return listHeading(row.span, row.count)
         const key = `activity:${row.id}`
-        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, mark(icon(KINDS[row.kind]), row.tone), [
+        return listRow(row.kind === "task" || row.kind === "agent" ? opensMenu(key, row.text, (place) => act.item(row, place)) : { key, ...pressable(row.text, () => act.item(row, key)) }, icon(KINDS[row.kind], row.tone), [
           title(row.text, { maxLines: 2 }),
-          small(dots(row.agent, ago(row.at, now))),
-        ])
+          narrow ? small(dots(row.agent, ago(row.at, now))) : null,
+        ], [narrow ? null : ending(dots(row.agent, ago(row.at, now)))])
       },
     })
   }
@@ -828,7 +859,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Goals
 
   /** The panel's building blocks, for the parts that are drawn in files of their own. */
-  const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph }
+  const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark }
   const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry })
 
   // The panel
@@ -851,7 +882,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     ui.frame(
       { key: "tabs", direction: "row", gap: narrow ? 2 : 6, role: "group", label: "Board", focusGroup: true },
       offered.map((item) => {
-        const current = item.id === state.tab
+        const current = item.id === state.tab && !state.settings
         // All the names do not fit a narrow panel: the open tab keeps its name.
         const iconOnly = narrow && !current
         // What waits for the human shows its count there too.
@@ -904,10 +935,12 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           retry(),
         ])
 
-  const body = !NEEDS[state.tab].every((part) => feed.has(part))
+  const body = state.settings
+    ? ui.col({ key: "body:settings", w: "full", grow: 1, minH: 0, scrollY: true, px: narrow ? 8 : 16, pt: 16, pb: 24 }, [state.settings])
+    : !NEEDS[state.tab].every((part) => feed.has(part))
     ? ui.col({ w: "full", grow: 1, center: true }, [ui.loader({ size: 16 })])
     : state.tab === "roadmap"
-      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined), roadmap()])
+      ? ui.col({ key: "body:roadmap", w: "full", grow: 1, minH: 0 }, [progress(), roadmap()])
       : state.tab === "activity"
         ? ui.col({ key: "body:activity", w: "full", grow: 1, minH: 0 }, [activity()])
         : state.tab === "goals"
@@ -921,7 +954,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
     tabs,
-    ui.iconButton({ key: "settings", icon: "settings-gear", variant: "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) }),
+    props.width >= 820
+      ? ui.button({ key: "settings", icon: "settings-gear", text: "Settings", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", onPress: on(() => act.settings()) })
+      : ui.iconButton({ key: "settings", icon: "settings-gear", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) }),
   ])
 
   return root([header, ui.divider(), banner, body])

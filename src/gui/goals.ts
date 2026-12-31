@@ -369,6 +369,8 @@ export type Kit = {
   small(content: string, more?: UiTextProps): UiNode
   pressable(label: string, run: () => void): UiBoxProps
   strip(props: UiFrameProps, children: Child[]): UiNode
+  chip(key: string, label: string, fill: Color, press: UiFrameProps, current?: boolean): UiNode
+  roleMark(role: string | undefined): UiNode
   listRow(props: UiFrameProps & { key: string }, lead: Child, lines: Child[], end?: Child[]): UiNode
   listHeading(name: string, amount: number, more?: UiFrameProps, lead?: Child, end?: Child): UiNode
   message(name: IconName, head: string, body?: string, action?: UiNode): UiNode

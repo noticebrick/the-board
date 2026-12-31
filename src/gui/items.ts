@@ -54,9 +54,9 @@ const mainButton = (kit: ListKit, target: Target, kind: ActionKind | undefined, 
 
 /**
  * A row of an issue or a pull request, as the rows of the PRs tab.
- * `offered`: the board can act on it, which it cannot for another repository's.
+ * `offered`: the board can act on it, which it cannot for another repository's. `color`: of its icon, green for what is open.
  */
-export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, key: string, lines: (UiNode | null)[], act: RowActions, offered = true) {
+export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, key: string, lines: (UiNode | null)[], act: RowActions, offered = true, color: Color = target.item?.draft ? "icon-weak" : "status-success") {
   const { ui, narrow, on } = kit
   const work = workFor(acts, target.url)
   const latest = work.working[0] ?? work.latest
@@ -64,7 +64,7 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
   const what = target.on === "issue" ? "issue" : "PR"
   return kit.listRow(
     { key, ...kit.pressable(target.title, () => act.open(target)), ...(offered ? kit.context(key, (place) => act.menu(target, place)) : {}) },
-    ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color: "icon-weak" }),
+    ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }),
     [
       ...lines,
       latest ? statusRow(ui, latest, work.findings, 11) : null,

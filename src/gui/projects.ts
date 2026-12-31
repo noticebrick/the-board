@@ -1,5 +1,4 @@
 import { lastSeen } from "../agents.js"
-import { markedName } from "../role-marks.js"
 import type { ProjectAgent, ProjectBoard, Projects } from "../projects.js"
 import { failureOfError, type Feed } from "./feed.js"
 import { ago, count, dots } from "./format.js"
@@ -71,24 +70,24 @@ const needsYou = (data: Projects | undefined) =>
 export function drawScope(kit: Kit, view: View, state: ProjectsState, act: ProjectsActions): UiNode | null {
   if (!offered(state)) return null
   const waiting = needsYou(state.data).length
-  return kit.strip({ key: "scope", direction: "row", px: 16, py: 8 }, [
-    kit.ui.segmented({
-      key: "scope-switch",
-      w: "full",
-      showLabels: true,
-      label: "Agents shown",
-      value: state.all ? "all" : "this",
-      items: [
-        { id: "this", label: "This project" },
-        { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" },
-      ],
-      onChange: view.Handler((event) => act.scope(event.value === "all")),
-    }),
-  ])
+  return kit.ui.segmented({
+    key: "scope-switch",
+    showLabels: true,
+    label: "Agents shown",
+    value: state.all ? "all" : "this",
+    items: [
+      { id: "this", label: "This project" },
+      { id: "all", label: waiting ? `All projects ${waiting}` : "All projects" },
+    ],
+    onChange: view.Handler((event) => act.scope(event.value === "all")),
+  })
 }
 
-export function drawProjects(kit: Kit, state: ProjectsState, act: ProjectsActions, lead: (tone?: Tone) => UiNode, retry: () => void): UiNode[] {
-  const { ui, now, on, title, muted, small, pressable, strip, listRow, listHeading, message } = kit
+const stateWords = (state: ProjectAgent["state"]): [string, Color] =>
+  state === "waiting" ? ["Needs you", "status-warning"] : state === "stuck" ? ["Looks stuck", "status-warning"] : state === "working" ? ["Working", "accent"] : ["Idle", "icon-weak"]
+
+export function drawProjects(kit: Kit, state: ProjectsState, act: ProjectsActions, retry: () => void): UiNode[] {
+  const { ui, now, on, title, muted, small, pressable, listRow, listHeading, message, chip, roleMark } = kit
   const fit = (content: string) => fitted(content, kit.narrow ? 28 : 40)
   const { data } = state
   if (!data)
@@ -101,8 +100,9 @@ export function drawProjects(kit: Kit, state: ProjectsState, act: ProjectsAction
   const row = (project: ProjectBoard, agent: ProjectAgent, lines: (UiNode | null)[]) =>
     listRow(
       { key: `project-agent:${project.id}:${agent.sessionID}`, ...pressable(`${agent.name}, ${project.name}`, () => act.agent(project, agent)) },
-      lead(agent.state === "waiting" || agent.state === "stuck" ? "warning" : agent.state === "working" ? "success" : undefined),
-      [title(markedName(agent.name, agent.role), { weight: "medium" }), ...lines],
+      roleMark(agent.role),
+      [title(agent.name, { weight: "medium", color: "text-strong" }), ...lines],
+      [chip(`state:${project.id}:${agent.sessionID}`, ...stateWords(agent.state), {})],
     )
 
   const waiting = needsYou(data)
@@ -130,7 +130,7 @@ export function drawProjects(kit: Kit, state: ProjectsState, act: ProjectsAction
 
   const group = (project: ProjectBoard) =>
     ui.col({ key: `project:${project.id}`, w: "full" }, [
-      strip({ key: `project-head:${project.id}`, direction: "col", gap: 2, px: 16, py: 8, fill: "surface-1", role: "heading", label: project.name, help: project.directory }, [
+      ui.frame({ key: `project-head:${project.id}`, w: "full", direction: "col", gap: 2, px: 16, pt: 14, pb: 6, role: "heading", label: project.name, help: project.directory }, [
         title(fit(project.name), { weight: "medium", color: "text-strong" }),
         summary(project) ? small(summary(project)) : null,
         project.error ? small(fit(`This board could not be read: ${project.error}`), { color: "status-danger", maxLines: 3 }) : null,

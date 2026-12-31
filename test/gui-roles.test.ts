@@ -67,10 +67,10 @@ describe.each(Object.entries(WIDTHS))("roles in the %s panel", (_, width) => {
     const agents = [agent({ role: "Worker", startedBy: "Alma" }), agent({ sessionID: "ses_b", name: "Bo", startedBy: "Alma" }), agent({ sessionID: "ses_c", name: "Cy", role: "Reviewer" }), agent({ sessionID: "ses_d", name: "Di" })]
     const { draw } = await panel(width, (host) => host.server.boards.set("/app", { ...emptySnapshot, agents }))
     const node = draw()
-    expect(said(node, "agent-row:ses_cleo")).toContain("■ Cleo\nWorker · started by Alma\n")
-    expect(said(node, "agent-row:ses_b")).toContain("Bo\nStarted by Alma\n")
-    expect(said(node, "agent-row:ses_c")).toContain("◎ Cy\nReviewer\n")
-    expect(said(node, "agent-row:ses_d")).not.toMatch(/started|Started/)
+    expect(said(node, "agent-row:ses_cleo")).toContain("■\nCleo\nWorker · by Alma\n")
+    expect(said(node, "agent-row:ses_b")).toContain("Bo\nby Alma\n")
+    expect(said(node, "agent-row:ses_c")).toContain("◎\nCy\nReviewer\n")
+    expect(said(node, "agent-row:ses_d")).not.toMatch(/\bby\b/)
   })
 
   test("starts an agent with the picked role", async () => {

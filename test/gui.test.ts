@@ -40,8 +40,22 @@ describe("what a task is waiting for", () => {
     host.reply.menu = "work"
     byKey(host.draw(), "task:t1")!.props.onPress()
     await host.pass(10)
-    expect(host.done.menus.at(-1).items[0]).toMatchObject({ id: "work", title: "Hide progress" })
+    expect(host.done.menus.at(-1).items[0]).toMatchObject({ id: "work", title: "Hide details" })
     expect(words(host.draw())).not.toContain('"Build" finished')
+  })
+
+  test("is left out where it is no news, and a note waits among the details", async () => {
+    const tasks = [task({ note: "Uses the new lexer." }), task({ id: "t2", title: "Lexer", parent: "t1" })]
+    const work = [
+      { task: "t1", waits: [{ text: 'Waiting for the subtask "Lexer"' }], now: [], done: [] },
+      { task: "t2", waits: [], now: [], done: [], idle: 940_000 },
+    ] as any
+    const host = await open(board({ tasks, work }), "roadmap")
+    for (const part of ["Waiting for the subtask", "Nothing running", "Uses the new lexer."]) expect(words(host.draw())).not.toContain(part)
+    host.reply.menu = "work"
+    byKey(host.draw(), "task:t1")!.props.onPress()
+    await host.pass(10)
+    for (const part of ["Waiting for the subtask", "Uses the new lexer."]) expect(words(host.draw())).toContain(part)
   })
 })
 
@@ -289,7 +303,7 @@ describe("roadmap and PRs", () => {
     const host = await open(work, "roadmap")
     const text = words(host.draw())
     expect(text).toContain("Build the parser")
-    expect(text).toContain("Alma · #12 #9")
+    expect(text).toContain("Build the parser\nPR #12\nPR #9\nAlma ·\nWorking")
     expect(byKey(host.draw(), "archived")!.props.label).toBe("Archived, 1")
     expect(text).not.toContain("Old work")
     byKey(host.draw(), "archived")!.props.onPress()
@@ -308,10 +322,18 @@ describe("roadmap and PRs", () => {
     byKey(host.draw(), "fold:t1")!.props.onPress()
     expect(words(host.draw())).not.toContain("Errors")
     byKey(host.draw(), "filter:danger")!.props.onPress()
-    expect(words(host.draw())).toContain("Build the parser · Alma · Needs a spec.")
+    expect(words(host.draw())).toContain("Errors\nBuild the parser\nNeeds a spec.\nAlma ·\nBlocked")
     expect(byKey(host.draw(), "task:c")).toBeUndefined()
     byKey(host.draw(), "filter:danger")!.props.onPress()
     expect(byKey(host.draw(), "task:c")).toBeDefined()
+  })
+
+  test("a chip beside a task opens its pull request", async () => {
+    const host = await open(work, "roadmap")
+    byKey(host.draw(), "chip:https://github.com/a/b/pull/12")!.props.onPress()
+    await host.pass(100)
+    expect(host.done.dialogs.length).toBe(1)
+    expect(host.done.menus).toEqual([])
   })
 
   test("deletes a task after saying what goes with it", async () => {

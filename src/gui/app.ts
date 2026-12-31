@@ -79,6 +79,12 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const watch = createQuestionWatch(System.Now())
   const merges = createMergeWatch(System.Now())
 
+  /** The settings are shown in place of the tab. */
+  let inSettings = false
+  const showTab = (next: Tab) => {
+    inSettings = false
+    savedTab.Set(next)
+  }
   const tab = (): Tab => (TABS.some((item) => item.id === savedTab.Get()) ? (savedTab.Get() as Tab) : "questions")
   let focused = true
   let openQuestion: string | undefined
@@ -223,7 +229,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const reveal = (feed: Feed, question: Pick<Question, "id" | "sessionID">) => {
     choose(question.id)
-    savedTab.Set("questions")
+    showTab("questions")
     leaveWindow()
     Tabs.Open({ server: feed.server, sessionId: question.sessionID })
     Layout.OpenPanel(PANEL, { sessionId: question.sessionID })
@@ -351,7 +357,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     openSession(feed, agent.sessionID, agent.name)
     if (!agent.goal) return
     goals.actions(feed).show(agent.goal)
-    savedTab.Set("goals")
+    showTab("goals")
     Layout.OpenPanel(PANEL, { sessionId: agent.sessionID })
     changed.Fire()
   }
@@ -398,11 +404,11 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     const prs = entries.filter((entry) => entry.task === item.id)
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? []
     const about = worked[0]
-    const progress = feed.snapshot().work?.some((entry) => entry.task === item.id)
+    const detailed = !!item.note || !!extras.of(feed).spend?.tasks[item.id] || feed.snapshot().work?.some((entry) => entry.task === item.id)
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
-        ...(progress ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide progress" : "Show progress", icon: "checklist" as const }] : []),
+        ...(detailed && tab() === "roadmap" ? [{ id: "work", title: toggled.has(`work:${item.id}`) ? "Hide details" : "Show details", icon: "checklist" as const }] : []),
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...(about ? [aboutItem(about)] : []),
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
@@ -580,7 +586,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     browser: openUrl,
     task: (feed) => {
       leaveWindow()
-      savedTab.Set("roadmap")
+      showTab("roadmap")
       Layout.OpenPanel(PANEL)
       changed.Fire()
       void load(feed)
@@ -602,7 +608,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     session: (feed, sessionID, agent) => openSession(feed, sessionID, agent),
     task: (feed) => {
       leaveWindow()
-      savedTab.Set("roadmap")
+      showTab("roadmap")
       Layout.OpenPanel(PANEL)
       changed.Fire()
       void load(feed)
@@ -680,7 +686,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   const actionsFor = (feed: Feed): Actions => ({
     tab(next) {
-      savedTab.Set(next)
+      showTab(next)
       changed.Fire()
       void load(feed)
     },
@@ -738,8 +744,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     retry: () => void load(feed),
     settings() {
-      leaveWindow()
-      Layout.OpenSettings(SETTINGS)
+      inSettings = !inSettings
+      changed.Fire()
     },
     output: (job) => output(feed, job),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
@@ -770,7 +776,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       return void feed.refresh(["entries", "tasks"]).then(() => openPull(feed, { on: "pr", number: item.pr!, url: item.url!, title: item.name }))
     }
     if (item.sessionID) return openSession(feed, item.sessionID, item.name)
-    savedTab.Set("goals")
+    showTab("goals")
     Layout.OpenPanel(PANEL)
     changed.Fire()
   }
@@ -804,9 +810,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         hold()
         changed.Fire()
       })
-    const version = [mine, changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|")
+    const version = [mine, inSettings && settings.version(), changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|")
     return view.Memo("board", version, () => {
-      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side }
+      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, settings: inSettings ? settings.draw(view) : undefined }
       return drawPanel(ui, view, props, feed, state, actionsFor(feed))
     })
   }
@@ -861,7 +867,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       const oldest = feed && openQuestions(feed.snapshot())[0]
       if (!oldest) return void Toast.Info("No open questions")
       choose(oldest.id)
-      savedTab.Set("questions")
+      showTab("questions")
       if (Sessions.Routed()) Layout.OpenPanel(PANEL)
       else openWindow()
       changed.Fire()
@@ -884,7 +890,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
     run: () => {
       const feed = nearFeed()
-      if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible") savedTab.Set("questions")
+      if (feed && openQuestions(feed.snapshot()).length && Layout.PanelState(PANEL) !== "visible") showTab("questions")
       toggle()
     },
   })
@@ -899,7 +905,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   })
 
   // Settings are not in a session: they show the project that was on screen last.
-  addSettings(ctx, ui, {
+  const settings = addSettings(ctx, ui, {
     notify,
     feed: nearFeed,
     session: openSession,

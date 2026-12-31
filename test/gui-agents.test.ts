@@ -25,6 +25,22 @@ describe("agents in the panel", () => {
     expect(words(host.draw())).toContain("Looks stuck: quiet for 20 minutes")
   })
 
+  test("one word says how each is, what waits for the human first", async () => {
+    const stopped = { sessionID: "ses_dora", state: "stopped", error: "400 bad request", why: "The provider refused the request." }
+    const agents = [agent(), agent({ sessionID: "ses_bo", name: "Bo", busy: false }), agent({ sessionID: "ses_dora", name: "Dora", busy: false, resume: [stopped] }), agent({ sessionID: "ses_eve", name: "Eve", busy: true })]
+    const questions = [{ id: "q1", question: "Ship it?", context: "", options: [], status: "pending", sessionID: "ses_eve", agent: "Eve", askedAt: 1, thread: [] }] as any
+    const { host, called } = await open({ agents, questions }, "agents")
+    const state = (id: string) => words(byKey(host.draw(), `state:${id}`)!)
+    expect(["ses_cleo", "ses_bo", "ses_dora", "ses_eve"].map(state)).toEqual(["Working", "Idle", "Stopped on an error", "Needs your answer"])
+    expect(words(byKey(host.draw(), "failures")!)).toContain("1 agent stopped on an error")
+    expect(words(host.draw())).not.toContain("400 bad request")
+    byKey(host.draw(), "resume-error:ses_dora")!.props.onPress()
+    expect(words(host.draw())).toContain("400 bad request")
+    byKey(host.draw(), "resume-now:ses_dora")!.props.onPress()
+    await host.pass(100)
+    expect(called("resumeAgent")).toEqual([{ sessionID: "ses_dora", action: "now" }])
+  })
+
   test("sends a message, and stops one that works", async () => {
     const { host, called, dialog } = await open({ agents: [agent()] }, "agents")
     host.reply.menu = "message"

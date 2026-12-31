@@ -515,8 +515,13 @@ A symbol before an agent's name shows its role, here and in the list of sessions
 **Show as** in an agent's menu gives the symbol to an agent you started without a role. It changes how the agent is shown, not what
 it may do.
 
-The **Board** page in Settings keeps your [standing wishes](#standing-wishes), adds and edits agent roles, hides the built-in ones, sets how many agents started by
+The panel's **Settings** button shows the **Board** page of the app's Settings in the panel. It keeps your
+[standing wishes](#standing-wishes), adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
+
+On the Roadmap a chip beside a task opens its pull request or issue. **Show details** in a task's menu shows its note,
+usage and progress. A task that is blocked or needs you shows why without that. On the Agents tab a chip says how each agent
+is, and one that an error stopped has **Try now** in place.
 
 While an agent waits for something, a pill above its chat says what, during its turn too and with the panel open or
 closed: **Waiting for Test everything · 3m**, **Waiting for 2 commands · 3m**, a subagent, an agent it started, a step of
