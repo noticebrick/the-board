@@ -41,6 +41,8 @@ const KEEP = 200
 export const AUTO_FIX_ROUNDS = 2
 /** A started agent has this long to begin its turn before the board takes it for stopped. */
 const START_GRACE_MS = 2 * 60_000
+/** How long it is remembered whether an audit needs a folder named. */
+const FOLDER_MS = 30_000
 const MAX_TEXT = 20_000
 /** An issue made before a restart is looked for this far back before it, for a host whose clock is behind. */
 const CLOCK_MS = 10 * 60_000
@@ -850,6 +852,9 @@ export function createActions({ store, services, directory, waits, record, holdi
     ].join("\n\n")
   }
 
+  // Every load of the board asks, and the answer for a project that wide takes a git process.
+  let folder: { of: string; at: number; asks: Promise<boolean> } | undefined
+
   return {
     /** Something arrived in a session, as OpenCode announces it. */
     async heard(sessionID: string, message: Heard) {
@@ -870,7 +875,11 @@ export function createActions({ store, services, directory, waits, record, holdi
 
     /** Whether an audit needs a folder named: the project is too wide, and no repository an audit would copy. */
     async asksFolder() {
-      return tooWide(directory()) && !(await headOf(directory()))
+      const of = directory()
+      if (!tooWide(of)) return false
+      // A repository that git refuses to read must not fail the board with it.
+      if (folder?.of !== of || now() - folder.at >= FOLDER_MS) folder = { of, at: now(), asks: headOf(of).then((head) => !head, () => false) }
+      return folder.asks
     },
 
     /** What is still being worked on, as stored. */

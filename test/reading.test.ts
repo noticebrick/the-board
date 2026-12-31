@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, test, setSystemTime } from "bun:test"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, parse } from "node:path"
@@ -278,6 +278,34 @@ describe("an audit of a project that is the home folder or above it", () => {
     expect(tooWide(top, own)).toBe(true)
     expect(() => auditFolder(undefined, top, own)).toThrow("Give a folder below it")
     expect(() => auditFolder(top, top, own)).toThrow("is not a folder below")
+  })
+
+  test("loads the board where git refuses to read the folder", async () => {
+    const { w } = await atHome()
+    git(w.root, "init", "-q")
+    // As git sees a folder of another owner, with no list of safe ones.
+    const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+    const before = Object.keys(env).map((key) => [key, process.env[key]] as const)
+    Object.assign(process.env, env)
+    try {
+      expect((await w.rpc("actions")).asksFolder).toBeUndefined()
+    } finally {
+      for (const [key, value] of before) value === undefined ? delete process.env[key] : (process.env[key] = value)
+    }
+  })
+
+  test("remembers for a short time whether it has to ask", async () => {
+    const { w } = await atHome()
+    expect((await w.rpc("actions")).asksFolder).toBe(true)
+    git(w.root, "init", "-q")
+    git(w.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-qm", "start")
+    expect((await w.rpc("actions")).asksFolder).toBe(true)
+    try {
+      setSystemTime(new Date(Date.now() + 60_000))
+      expect((await w.rpc("actions")).asksFolder).toBeUndefined()
+    } finally {
+      setSystemTime()
+    }
   })
 
   test("is not asked for a folder where the project is narrower", async () => {
