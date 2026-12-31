@@ -94,8 +94,10 @@ type Memo = {
   refused?: { head: string; tries: number; next: number }
   /** The heads before this one. */
   heads?: string[]
-  /** The checks of the commit, since when no other has appeared, and those that earlier commits had. */
-  ci?: { head: string; names: string; at: number; known?: string[] }
+  /** The checks of the commit, since when no other has appeared, those that earlier commits had, and which of them are missing. */
+  ci?: { head: string; names: string; at: number; known?: string[]; missing?: string[] }
+  /** The checks a person said the merge of this commit does not wait for. */
+  skip?: { head: string; names: string[] }
   /** What the merge of this commit waits for, shown on its row. */
   waiting?: { head: string; why: string }
 }
@@ -305,7 +307,12 @@ export class Automation {
   async rows() {
     const data = await this.deps.store.read()
     const waiting = !data.settings.merge ? [] : Object.entries(data.prs).flatMap(([url, memo]) => (memo.waiting && memo.key.startsWith(memo.waiting.head) ? [[url, memo.waiting.why] as const] : []))
-    return { merges: data.settings.merge, holds: data.holds, waiting: Object.fromEntries(waiting) }
+    // Offered to be done without only while the row waits, and for the commit it was found missing on.
+    const skips = waiting.flatMap(([url]) => {
+      const { ci, key } = data.prs[url]!
+      return ci?.missing && key.startsWith(ci.head) ? [[url, ci.missing] as const] : []
+    })
+    return { merges: data.settings.merge, holds: data.holds, waiting: Object.fromEntries(waiting), skips: Object.fromEntries(skips) }
   }
 
   /** The merges of the last day, to be told about. */
@@ -318,6 +325,18 @@ export class Automation {
     await this.deps.store.change((data) => void (data.holds = [...data.holds.filter((item) => item.toLowerCase() !== clean.toLowerCase()), ...(held ? [clean] : [])]))
     this.deps.changed()
     if (!held) this.kick()
+  }
+
+  /** A person says that a check which has not reported is not coming for the commit the pull request is at. */
+  async skip(url: string, check: string) {
+    const clean = parsePr(url).url.toLowerCase()
+    await this.deps.store.change((data) => {
+      const memo = Object.entries(data.prs).find(([item]) => item.toLowerCase() === clean)?.[1]
+      if (!memo?.ci?.missing?.includes(check) || !memo.key.startsWith(memo.ci.head)) throw new Error(`The merge of this pull request does not wait for the check ${check}.`)
+      memo.skip = { head: memo.ci.head, names: [...(memo.skip?.head === memo.ci.head ? memo.skip.names : []), check] }
+    })
+    this.deps.changed()
+    this.kick()
   }
 
   /** Looks now, or right after the round that is under way. */
@@ -620,10 +639,15 @@ export class Automation {
     const known = required.length ? before?.known : (before?.known ?? (await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)))
     const names = [...new Set(header.checks.map((check) => check.name))].sort().join("\n")
     const at = before?.names === names ? before.at : this.now()
-    if (before?.names !== names) await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, names, at, ...(known ? { known } : {}) }))
-
     const reported = (matches: (name: string) => boolean) => header.checks.some((check) => matches(check.name))
-    const missing = required.length ? required.filter((item) => !reported(item.matches)).map((item) => item.name) : known!.filter((name) => !reported((check) => check === name))
+    const skipped = memo.skip?.head === header.head ? memo.skip.names : []
+    // What the branch requires cannot be done without.
+    const missing = required.length
+      ? required.filter((item) => !reported(item.matches)).map((item) => item.name)
+      : known!.filter((name) => !skipped.includes(name) && !reported((check) => check === name))
+    const skippable = required.length ? [] : missing
+    if (before?.names !== names || (before.missing ?? []).join("\n") !== skippable.join("\n"))
+      await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, names, at, ...(known ? { known } : {}), ...(skippable.length ? { missing: skippable } : {}) }))
     if (missing.length) return `Merge waits for ${checks(missing)} to report`
     const running = header.checks.filter((check) => check.state !== "pass")
     if (running.length) return `Merge waits for ${checks(running.map((check) => check.name))}`

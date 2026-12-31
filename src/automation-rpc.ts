@@ -34,4 +34,6 @@ export const automationMethods = {
   saveAutomation: { input: { type: "object", properties: settings, additionalProperties: false }, output: none },
   /** Keeps the board from merging one pull request by itself, or lets it again. */
   holdPr: { input: { type: "object", properties: { url: { type: "string" }, held: { type: "boolean" } }, required: ["url", "held"], additionalProperties: false }, output: none },
+  /** Lets the board's merge of one commit do without a check that has not reported. */
+  skipCheck: { input: { type: "object", properties: { url: { type: "string" }, check: { type: "string" } }, required: ["url", "check"], additionalProperties: false }, output: none },
 } as const

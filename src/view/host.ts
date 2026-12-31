@@ -84,6 +84,8 @@ export interface BoardApi {
   closeItem?(input: { on: On; number: number; comment?: string }): Promise<unknown>
   /** Keeps the board from merging a pull request by itself, or lets it again. */
   holdPr?(input: { url: string; held: boolean }): Promise<unknown>
+  /** Lets the board's merge of this commit do without a check that has not reported. */
+  skipCheck?(input: { url: string; check: string }): Promise<unknown>
   resultText?(input: { id: string }): Promise<{ text: string }>
   postResult?(input: { id: string; text?: string }): Promise<unknown>
   /** Calls `listener` when the server says the board changed. Returns the unsubscribe function. */

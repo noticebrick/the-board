@@ -320,6 +320,11 @@ export default Plugin.define({
         await automation!.hold(url, held)
         return {}
       },
+      skipCheck: async (input) => {
+        const { url, check } = input as { url: string; check: string }
+        await automation!.skip(url, check)
+        return {}
+      },
       goals: async () => ({ goals: await goals.views() }),
       startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),
       approveGoal: async (input) => {

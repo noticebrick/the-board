@@ -7,7 +7,11 @@ import { ForgeError, type ForgeApi } from "./http.js"
 /** A check the base branch requires, and whether a reported check is it. */
 export type Required = { name: string; matches: (check: string) => boolean }
 
-/** How far back checks are looked for: the newest commits of the base branch, and those of the pull request from both ends. */
+/**
+ * How far back checks are looked for: the pull requests last merged into the base branch, the commits of this one from both
+ * ends, and where neither shows a check, the newest commits of the base branch.
+ */
+const OTHERS = 5
 const BASE = 3
 const EARLIER = 5
 
@@ -51,23 +55,41 @@ async function checkNames(api: ForgeApi, url: string, sha: string): Promise<stri
   return [...((runs.check_runs ?? []) as Raw[]).map((run) => String(run.name)), ...((statuses.statuses ?? []) as Raw[]).map((status) => String(status.context))]
 }
 
-/** The names of the checks of the base branch's newest commits, and of the pull request's commits before `head`. */
+/**
+ * The names of the checks that pull requests had: those last merged into `base`, and this one before `head`. A check that
+ * runs only for the base branch, such as a deployment, is not among them. Where they had none, the base branch's.
+ */
 export async function knownChecks(context: Context, url: string, base: string, head: string, seen: string[] = []): Promise<string[]> {
   const ref = parsePr(url)
   const api = apiOf(context, ref)
   const repo = `repos/${ref.owner}/${ref.repo}`
-  const [bases, pulls] =
+  const [bases, pulls, merged] =
     ref.kind === "gitlab"
-      ? [`${project(ref.owner, ref.repo)}/repository/commits?ref_name=${encodeURIComponent(base)}&per_page=${BASE}`, `${project(ref.owner, ref.repo)}/merge_requests/${ref.number}/commits?per_page=100`]
+      ? [
+          `${project(ref.owner, ref.repo)}/repository/commits?ref_name=${encodeURIComponent(base)}&per_page=${BASE}`,
+          `${project(ref.owner, ref.repo)}/merge_requests/${ref.number}/commits?per_page=100`,
+          `${project(ref.owner, ref.repo)}/merge_requests?state=merged&target_branch=${encodeURIComponent(base)}&order_by=updated_at&per_page=${OTHERS + 1}`,
+        ]
       : ref.kind === "gitea"
-        ? [`${repo}/commits?sha=${encodeURIComponent(base)}&limit=${BASE}`, `${repo}/pulls/${ref.number}/commits?limit=50`]
-        : [`${repo}/commits?sha=${encodeURIComponent(base)}&per_page=${BASE}`, `${repo}/pulls/${ref.number}/commits?per_page=100`]
-  const shas = async (from: string) => ((await api.rest("GET", from)) as Raw[]).map((row) => String(row.sha ?? row.id))
+        ? [`${repo}/commits?sha=${encodeURIComponent(base)}&limit=${BASE}`, `${repo}/pulls/${ref.number}/commits?limit=50`, `${repo}/pulls?state=closed&sort=recentupdate&limit=30`]
+        : [`${repo}/commits?sha=${encodeURIComponent(base)}&per_page=${BASE}`, `${repo}/pulls/${ref.number}/commits?per_page=100`, `${repo}/pulls?state=closed&base=${encodeURIComponent(base)}&sort=updated&direction=desc&per_page=30`]
+  const rows = async (from: string) => (await api.rest("GET", from)) as Raw[]
+  const shas = async (from: string) => (await rows(from)).map((row) => String(row.sha ?? row.id))
   const own = (await shas(pulls)).filter((sha) => sha !== head)
-  const commits = new Set([...(await shas(bases)).slice(0, BASE), ...(own.length > 2 * EARLIER ? [...own.slice(0, EARLIER), ...own.slice(-EARLIER)] : own), ...seen])
-  commits.delete(head)
+  // GitLab lists only what was asked for; the others list every closed one.
+  const others = (await rows(merged))
+    .filter((row) => ref.kind === "gitlab" || ((row.merged === true || !!row.merged_at) && row.base?.ref === base))
+    .filter((row) => Number(row.iid ?? row.number) !== ref.number)
+    .slice(0, OTHERS)
+    .map((row) => String(row.head?.sha ?? row.sha))
   const names = new Set<string>()
-  // A head that was pushed over may be gone from the host.
-  for (const sha of commits) for (const name of (await checkNames(api, url, sha).catch(none)) ?? []) names.add(name)
+  const read = async (commits: string[]) => {
+    for (const sha of new Set(commits)) {
+      // A head that was pushed over may be gone from the host.
+      if (sha !== head) for (const name of (await checkNames(api, url, sha).catch(none)) ?? []) names.add(name)
+    }
+  }
+  await read([...others, ...(own.length > 2 * EARLIER ? [...own.slice(0, EARLIER), ...own.slice(-EARLIER)] : own), ...seen])
+  if (!names.size) await read((await shas(bases)).slice(0, BASE))
   return [...names].sort()
 }

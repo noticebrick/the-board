@@ -114,6 +114,7 @@ export const issueMethods = {
         roles: { type: "array", items: role },
         merges: bool,
         holds: strings,
+        skips: { type: "object", additionalProperties: strings },
         waiting: { type: "object", additionalProperties: str },
       },
       ["actions", "findings", "post", "roles"],

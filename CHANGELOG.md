@@ -35,6 +35,8 @@ First public release.
   settles no finding and merges nothing, and its pull request's row says so. Reviewers start no subagents.
 - Files that a configuration of OpenCode names with `instructions` or `{file:...}` count as loaded, as do a submodule or
   linked folder that leads to a named path, and `.drone.yml`, `.travis.yml` and `.buildkite/` as CI.
+- A merge expects the checks that pull requests had, not those that only run on the base branch. **Do not wait for** a
+  check, in the row's menu, lets the merge of one commit go without it.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of

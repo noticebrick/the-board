@@ -742,7 +742,7 @@ describe("merging by itself", () => {
   })
 
   test("is reached by no command of an agent", () => {
-    for (const method of ["saveAutomation", "holdPr", "mergePr"]) {
+    for (const method of ["saveAutomation", "holdPr", "skipCheck", "mergePr"]) {
       expect(personsCall(`curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method} -d '{}'`)).toBeTruthy()
       expect(refusalFor("execute", { code: `curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method}` })).toBeTruthy()
     }
@@ -1007,17 +1007,51 @@ describe("CI a merge waits for", () => {
     await merged(w)
   })
 
-  test("holds every check that earlier commits had", async () => {
+  test("holds every check that pull requests had, and none that only the base branch gets", async () => {
     const { w, sha } = await candidate()
+    w.forge.pull(5, "Earlier", { head: "earlier" })
+    Object.assign(w.forge.pulls.find((row) => row.number === 5)!, { state: "closed", merged: true })
     w.forge.history.set("main", ["base1"])
     w.forge.history.set("#7", ["first"])
-    w.forge.checks.set("base1", [ok(1, "ci"), ok(2, "lint")])
+    w.forge.checks.set("base1", [ok(1, "deploy")])
+    w.forge.checks.set("earlier", [ok(1, "ci"), ok(2, "lint")])
     w.forge.checks.set("first", [ok(1, "e2e")])
     await judged(w)
     await waits(w, "Merge waits for the checks e2e, lint to report")
     await quiet()
     expect(merges(w)).toEqual([])
     w.forge.checks.set(sha, [ok(1, "ci"), ok(2, "lint"), ok(3, "e2e")])
+    await merged(w)
+  })
+
+  test("is what the base branch had, where no pull request has had a check", async () => {
+    const { w } = await candidate()
+    w.forge.history.set("main", ["base1"])
+    w.forge.checks.set("base1", [ok(1, "deploy")])
+    await judged(w)
+    await waits(w, "Merge waits for the check deploy to report")
+  })
+
+  test("is done without only where a person says so, for that commit", async () => {
+    const { w } = await candidate()
+    w.forge.history.set("#7", ["first"])
+    w.forge.checks.set("first", [ok(1, "deploy"), ok(2, "pages")])
+    await judged(w)
+    await waits(w, "Merge waits for the checks deploy, pages to report")
+    const url = w.url("pulls/7")
+    expect((await w.rpc("actions")).skips).toEqual({ [url]: ["deploy", "pages"] })
+    await expect(w.rpc("skipCheck", { url, check: "ci" })).rejects.toThrow("does not wait for the check ci")
+    await w.rpc("skipCheck", { url, check: "deploy" })
+    await waits(w, "Merge waits for the check pages to report")
+    await quiet()
+    expect(merges(w)).toEqual([])
+
+    green(w, w.push(7, "five"))
+    const again = await w.rpc("startAction", { kind: "review", number: 7 })
+    await handIn(w, again.sessionID)
+    await waits(w, "Merge waits for the checks deploy, pages to report")
+    await w.rpc("skipCheck", { url, check: "deploy" })
+    await w.rpc("skipCheck", { url, check: "pages" })
     await merged(w)
   })
 

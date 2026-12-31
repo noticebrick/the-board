@@ -23,6 +23,8 @@ import {
   type HostItems,
   findingState,
   holding,
+  skipLabel,
+  skipQuestion,
 } from "../action-text.js"
 import type { Item, On } from "../forge/issues.js"
 import { errorText as message } from "../refusal.js"
@@ -350,6 +352,19 @@ export function createItems(input: {
     back()
   }
 
+  const skip = async (target: Target, check: string, back: () => void) => {
+    const asked = skipQuestion(target.number, check)
+    const choice = await host.dialogs.select<string>({
+      title: asked.title,
+      options: [
+        { title: "Cancel", value: "cancel" },
+        { title: "Do not wait", value: "skip", description: asked.body },
+      ],
+    })
+    if (choice === "skip") await change(() => api.skipCheck!({ url: target.url, check }), `Not waiting for ${check}`, "Could not change what the merge waits for")
+    back()
+  }
+
   /** What is not a button. */
   const menu = async (target: Target, back: () => void) => {
     shut()
@@ -361,6 +376,7 @@ export function createItems(input: {
         ...buttons(target).more.map((kind) => ({ title: KINDS[kind].label, value: kind as string })),
         { title: "Comment", value: "comment" },
         ...(merging?.offer ? [{ title: merging.offer, value: "hold" }] : []),
+        ...(merging?.skips ?? []).map((check) => ({ title: skipLabel(check), value: `skip:${check}` })),
         ...(target.sessionID ? [{ title: "Go to session", value: "session" }] : []),
         { title: `Close ${name}`, value: "close" },
       ],
@@ -368,7 +384,8 @@ export function createItems(input: {
     if (choice === "hold") {
       await change(() => api.holdPr!({ url: target.url, held: !merging!.held }), merging!.held ? "Released" : "On hold", "Could not change the hold")
       back()
-    } else if (choice === "comment") await comment(target, back)
+    } else if (choice?.startsWith("skip:")) await skip(target, choice.slice(5), back)
+    else if (choice === "comment") await comment(target, back)
     else if (choice === "close") await close(target, back)
     else if (choice === "session") input.openSession(target.sessionID!, `${name} #${target.number}`)
     else if (choice && choice in KINDS) start(target, choice as ActionKind, back)
