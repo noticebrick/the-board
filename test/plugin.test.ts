@@ -626,22 +626,47 @@ describe("what a task is waiting for", () => {
   })
 })
 
-describe("a rule that starts agents", () => {
-  const nightly = { name: "Nightly", trigger: { type: "hours", hours: 24 }, role: "builtin:coordinator", task: "Tidy up", perDay: 5, anyone: false }
-
-  /** OpenCode refuses an answer with a field its schema does not name, or without one it requires. */
-  const fits = (schema: any, value: any) => {
-    if (schema.enum) expect(schema.enum).toContain(value)
-    else if (schema.type === "array") for (const item of value) fits(schema.items, item)
-    else if (schema.type !== "object") expect(typeof value).toBe(schema.type)
-    else {
-      expect(Object.keys(value)).toEqual(expect.arrayContaining(schema.required ?? []))
-      for (const [key, item] of Object.entries(value)) {
-        expect(Object.keys(schema.properties)).toContain(key)
-        fits(schema.properties[key], item)
-      }
+/** OpenCode refuses an answer with a field its schema does not name, or without one it requires. */
+const fits = (schema: any, value: any) => {
+  if (schema.enum) expect(schema.enum).toContain(value)
+  else if ("const" in schema) expect(value).toBe(schema.const)
+  else if (schema.type === "array") for (const item of value) fits(schema.items, item)
+  else if (schema.type !== "object") expect(typeof value).toBe(schema.type)
+  else {
+    expect(Object.keys(value)).toEqual(expect.arrayContaining(schema.required ?? []))
+    for (const [key, item] of Object.entries(value)) {
+      const field = schema.properties?.[key] ?? schema.additionalProperties
+      expect([key, !!field]).toEqual([key, true])
+      fits(field, item)
     }
   }
+}
+
+describe("what a session waits for", () => {
+  test("is its commands, subagents and questions, in its own session and in a subagent's", async () => {
+    const w = world()
+    const alma = w.session("alma", { ended: true })
+    const board = await w.boot()
+    await board.request(alma)
+    await board.call("board_run_queued", alma, { command: "sleep 5", description: "Test everything", weight: "light" })
+    const sub = w.session("sub", { parentID: alma, title: "Read the docs", time: { created: 1, updated: Date.now(), busy: Date.now() } })
+    // Known by its turn alone, before it calls any tool.
+    w.emit("session.execution.started", { sessionID: sub })
+    await board.call("board_ask", sub, { question: "Which one?", context: "", options: [{ label: "A", recommended: true }] })
+    await sleep(100)
+    const answer = await board.rpc("waits", { sessionIDs: [alma, sub, "gone"] })
+    expect(answer.waits[alma].map((item: any) => [item.kind, item.name])).toEqual([["question", "Which one?"], ["command", "Test everything"], ["subagent", "Read the docs"]])
+    expect(answer.waits[sub].map((item: any) => item.kind)).toEqual(["question"])
+    expect(Object.keys(answer.waits)).toEqual([alma, sub])
+    fits(TheBoard.methods.waits.output, JSON.parse(JSON.stringify(answer)))
+    // Whose own turn runs, which the app cannot tell from a session with a subagent at work.
+    expect(answer.turns).toEqual([sub])
+    await board.rpc("cancelJob", { id: answer.waits[alma][1].job })
+  })
+})
+
+describe("a rule that starts agents", () => {
+  const nightly = { name: "Nightly", trigger: { type: "hours", hours: 24 }, role: "builtin:coordinator", task: "Tidy up", perDay: 5, anyone: false }
 
   test("is run from the board, and its agent and result show there", async () => {
     const w = world()

@@ -131,10 +131,11 @@ export function fakeHost(server = fakeServer(), remote = false) {
   const changedServers = signal()
   const connected = signal()
   const routedChanged = signal()
+  const sessionChanged = signal()
   let dialog: string | undefined
   const values = new Map<string, any>()
   const servers = [{ key: "local", state: "ready" }] as any[]
-  const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, dialogs: new Map<string, any>(), commands: new Map<string, any>() }
+  const added = { panel: undefined as any, titlebar: undefined as any, settings: undefined as any, dialog: undefined as any, dialogs: new Map<string, any>(), commands: new Map<string, any>(), pill: undefined as any }
   const toast = (variant: string) => (title: string, description?: string) => void done.toasts.push({ variant, title, description })
   const services: Record<string, any> = {
     Server: { RpcAsync: (_id: string, method: string, input: any, options: any) => server.rpc(method, input, options), OnEvent: (_name: string, options?: any) => {
@@ -143,7 +144,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
       }, Connected: connected },
     App: { Route: () => (routed ? { kind: "session", server: routed.serverId, sessionId: routed.id, directory: routed.directory } : { kind: "home" }), RouteChanged: signal() },
     Servers: { Current: () => "local", List: () => servers, Changed: changedServers },
-    Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, List: () => sessions, RoutedChanged: routedChanged },
+    Sessions: { Get: (id: string) => sessions.find((item) => item.id === id) ?? null, Routed: () => routed, Open: () => sessions, List: () => sessions, Changed: sessionChanged, RoutedChanged: routedChanged },
     Tabs: { Open: (spec: any) => (done.opened.push(spec), "tab"), Changed: signal() },
     Layout: { OpenPanel: (id: string, options?: any) => done.panels.push({ id, ...options }), TogglePanel: (id: string) => done.panels.push({ id, toggle: true }), PanelState: () => "closed", Narrow: () => false, OpenSettings: (id?: string) => done.settings.push(id) },
     Dialog: {
@@ -178,6 +179,7 @@ export function fakeHost(server = fakeServer(), remote = false) {
     AddDialog: (spec: any) => (added.dialogs.set(spec.id, spec), spec.id === "template" && (added.dialog = spec)),
     AddCommand: (spec: any) => added.commands.set(spec.id, spec),
     AddTitlebarItem: (spec: any) => ((added.titlebar = spec), { Refresh() {}, Withdraw() {} }),
+    AddComposerPill: (spec: any) => ((added.pill = spec), { Refresh() {}, Withdraw() {} }),
   }
   const later = (seconds: number, run: () => unknown) => timers.push({ at: clock.now + seconds * 1000, run })
   const globals = { task: { delay: later, defer: (run: () => unknown) => later(0, run), wait: (seconds = 0) => new Promise<void>((resolve) => later(seconds, resolve)) }, setInterval: (run: () => unknown, ms: number) => timers.push({ at: clock.now + ms, run, every: ms }) }
@@ -226,5 +228,13 @@ export function fakeHost(server = fakeServer(), remote = false) {
     focus: (on: boolean) => focus.Fire(on),
     route: (session: any) => ((routed = session), routedChanged.Fire(session)),
     serversChanged: () => changedServers.Fire(),
+    /** A turn of a session begins or ends. */
+    busy: (id: string, busy: boolean) => {
+      const session = sessions.find((item) => item.id === id)
+      session.busy = busy
+      sessionChanged.Fire(session)
+    },
+    /** What the composer of a session draws. */
+    pill: (id = "ses_alma") => added.pill.show({ sessionId: id, directory: "/app" }),
   }
 }

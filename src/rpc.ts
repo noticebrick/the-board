@@ -238,6 +238,44 @@ const recent = {
   additionalProperties: false,
 } as const
 
+const resumeRow = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    subagent: { type: "string" },
+    state: { enum: ["waiting", "trying", "stopped"] },
+    at: { type: "number" },
+    limit: { const: true },
+    error: { type: "string" },
+    why: { type: "string" },
+  },
+  required: ["sessionID", "state", "error"],
+  additionalProperties: false,
+} as const
+
+// One thing a session waits for (see work.ts).
+const waiting = {
+  type: "object",
+  properties: {
+    kind: { enum: ["question", "resume", "command", "subagent", "agent", "goal", "pr"] },
+    name: { type: "string" },
+    text: { type: "string" },
+    since: { type: "number" },
+    seen: { type: "number" },
+    you: { const: true },
+    running: { const: true },
+    note: { enum: ["queued", "paused"] },
+    job: { type: "string" },
+    sessionID: { type: "string" },
+    question: { type: "string" },
+    url: { type: "string" },
+    pr: { type: "number" },
+    resume: resumeRow,
+  },
+  required: ["kind", "name", "text"],
+  additionalProperties: false,
+} as const
+
 const agent = {
   type: "object",
   properties: {
@@ -275,23 +313,7 @@ const agent = {
       additionalProperties: false,
     },
     // What the board does about an error that stopped it or a subagent (see resume-text.ts).
-    resume: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          sessionID: { type: "string" },
-          subagent: { type: "string" },
-          state: { enum: ["waiting", "trying", "stopped"] },
-          at: { type: "number" },
-          limit: { const: true },
-          error: { type: "string" },
-          why: { type: "string" },
-        },
-        required: ["sessionID", "state", "error"],
-        additionalProperties: false,
-      },
-    },
+    resume: { type: "array", items: resumeRow },
   },
   required: ["sessionID", "name", "busy", "running", "lastActive", "tasks", "prs"],
   additionalProperties: false,
@@ -817,6 +839,11 @@ export const TheBoard = Rpc.define({
       },
     },
     cancelJob: { input: idOnly, output: none },
+    // What each of these sessions waits for, for the pill above its chat. One that is no agent of the board is left out.
+    waits: {
+      input: { type: "object", properties: { sessionIDs: { type: "array", items: { type: "string" }, maxItems: 20 } }, required: ["sessionIDs"], additionalProperties: false },
+      output: { type: "object", properties: { waits: { type: "object", additionalProperties: { type: "array", items: waiting } }, turns: { type: "array", items: { type: "string" } } }, required: ["waits", "turns"], additionalProperties: false },
+    },
     // The activity feed, newest first. `items` is left out when `have` is the hash of what there is.
     activity: {
       input: { type: "object", properties: { have: { type: "string" } }, additionalProperties: false },

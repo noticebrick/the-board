@@ -21,6 +21,8 @@ import { createItems, entryTarget, pullOf, pullTarget, workFor, type Target } fr
 import { claim, createMergeWatch, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
 import { createOutput } from "./output.js"
+import { createPill } from "./pill.js"
+import type { Item } from "../work.js"
 import { createProjects } from "./projects.js"
 import { createReview } from "./review.js"
 import { ACCESS_WORDS, addSettings, SETTINGS } from "./settings.js"
@@ -756,6 +758,29 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     },
   })
 
+  // The composer pill
+
+  /** Goes to what a row of the composer pill is about. */
+  const openWaiting = (feed: Feed, item: Item) => {
+    if (item.kind === "question") return reveal(feed, { id: item.question!, sessionID: item.sessionID! })
+    if (item.kind === "command") return output(feed, { id: item.job!, description: item.name, sessionID: item.sessionID })
+    if (item.kind === "pr") {
+      if (!item.pr) return openUrl(item.url!)
+      // The review window reads the row's task and agent from the board, which may not have been loaded yet.
+      return void feed.refresh(["entries", "tasks"]).then(() => openPull(feed, { on: "pr", number: item.pr!, url: item.url!, title: item.name }))
+    }
+    if (item.sessionID) return openSession(feed, item.sessionID, item.name)
+    savedTab.Set("goals")
+    Layout.OpenPanel(PANEL)
+    changed.Fire()
+  }
+  const pill = createPill(ctx, {
+    feed: feedFor,
+    open: openWaiting,
+    resume: (feed, sessionID, action) => actionsFor(feed).resume(sessionID, action),
+    board: (sessionId) => Layout.OpenPanel(PANEL, { sessionId }),
+  })
+
   // Enter sends, as in the app's question prompt, and Shift+Enter starts a new line. The field keeps the focus when the next question opens,
   // so a second Enter must not send that one's recommended answer: only what the human typed or picked goes.
   answer.KeyPressed.Connect((key) => {
@@ -892,6 +917,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   }
   updates().Connect((event) => {
     const server = event.server ?? event.serverId
+    pill?.changed(server)
     if (event.directory) loadSoon(feedFor(server, event.directory))
     // The folders of one project (its worktrees) share a board, but an event names only one of them.
     const routed = routedFeed()
@@ -904,7 +930,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   const reconnect = () => {
     for (const info of Servers.List()) {
       const up = info.state === "ready"
-      if (up && ready.get(info.key) === false) for (const feed of feeds.values()) if (feed.server === info.key) loadSoon(feed)
+      if (up && ready.get(info.key) === false) {
+        for (const feed of feeds.values()) if (feed.server === info.key) loadSoon(feed)
+        pill?.reconnected(info.key)
+      }
       ready.set(info.key, up)
     }
   }
@@ -912,6 +941,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   Server.Connected.Connect((up) => {
     const current = Servers.Current()
     if (up) for (const feed of feeds.values()) if (feed.server === current) loadSoon(feed)
+    if (up && current) pill?.reconnected(current)
   })
   Sessions.RoutedChanged.Connect(follow)
   App.RouteChanged.Connect(follow)
@@ -921,6 +951,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
   })
 
   setInterval(() => {
+    pill?.tick()
     const near = nearFeed()
     if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS) void load(near)
     if (!shown || !isShown(shown.feed)) return

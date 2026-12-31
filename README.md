@@ -518,6 +518,13 @@ it may do.
 The **Board** page in Settings keeps your [standing wishes](#standing-wishes), adds and edits agent roles, hides the built-in ones, sets how many agents started by
 agents work at once, and holds the [rules that start agents on events](#start-agents-on-events).
 
+When an agent's turn has ended and it still waits for something, a pill above its chat says what, with the panel open or
+closed: **Waiting for Test everything · 3m**, **Waiting for 2 commands · 3m**, a subagent, an agent it started, a step of
+a goal, CI or a review of its pull request, or **Provider error, trying again in 4 min**. An open question shows as
+**Needs your answer**, also while the agent works. Its menu lists each thing with how long it has run or waited and leads
+there: a command's output, the question, the agent's session or the pull request. A retry has **Try now** and **Stop
+trying**, and the last row opens the board. A subagent's session shows what that subagent waits for.
+
 ### Resume agents after an error
 
 **Settings > Board > Resume agents after an error** has the board continue an agent or a subagent whose turn a passing

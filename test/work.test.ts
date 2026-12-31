@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { emptySnapshot } from "../src/board.ts"
 import { mergeParts, splitSnapshot } from "../src/sync.ts"
 import { TaskStore, type Task } from "../src/tasks.ts"
-import { taskWork, workLine, workSections, type TaskWork, type WorkInput } from "../src/work.ts"
+import { agentWaits, taskWork, workLine, workSections, type AgentWaitInput, type TaskWork, type WorkInput } from "../src/work.ts"
 
 const NOW = 10_000_000
 const ago = (s: number) => NOW - s * 1000
@@ -86,6 +86,62 @@ describe("what a task is waiting for", () => {
 
   test("a finished task and one not started have nothing to say", () => {
     expect(work({ tasks: [task("a", { status: "completed" }), task("b", { status: "pending" })] })).toEqual([])
+  })
+})
+
+describe("what a session waits for", () => {
+  const waits = (over: Partial<AgentWaitInput> = {}, session = "alma", subagent = false) =>
+    agentWaits({ entries: [], questions: [], jobs: [], agents: [], names: { alma: "Alma", bram: "Bram" }, reporting: {}, turns: {}, subagents: [], resume: [], ...over }, session, subagent)
+  const said = (over: Partial<AgentWaitInput> = {}, session = "alma", subagent = false) => waits(over, session, subagent).map((item) => `${item.kind}: ${item.name}`)
+  const row = (over: object = {}) => ({ sessionID: "alma", state: "waiting", at: NOW + 240_000, error: "529", ...over }) as AgentWaitInput["resume"][number]
+
+  test("the question first, then an error the board retries, what needs you, and what runs", () => {
+    const items = said({
+      questions: [question()],
+      resume: [row()],
+      jobs: [job(), job({ id: "q2", description: "Build", state: "queued", startedAt: null }), job({ id: "q3", sessionID: "bram" })],
+      subagents: [{ title: "Read the docs", sessionID: "sub", since: ago(60) }],
+      entries: [entry(), entry({ url: "v", pr: 13, state: "ready_to_merge" }), entry({ url: "w", pr: 14, state: "fixing_ci" }), entry({ url: "x", pr: 15, sessionID: "bram" })],
+    })
+    expect(items).toEqual(["question: Which license?", "resume: the provider", "pr: you to merge #13", "command: Run tests", "command: Build", "subagent: Read the docs", "pr: CI on #12"])
+  })
+
+  test("an agent it started, while that one works or still has a command", () => {
+    const reporting = { bram: "alma" }
+    expect(said({ reporting, agents: [agent("bram", "Bram", { busy: true })] })).toEqual(["agent: Bram"])
+    expect(said({ reporting, agents: [agent("bram", "Bram")], jobs: [job({ sessionID: "bram", weight: "watch" })] })).toEqual(["agent: Bram"])
+    expect(said({ reporting, agents: [agent("bram", "Bram", { resume: [row({ sessionID: "bram" })] })] })).toEqual(["agent: Bram"])
+    expect(said({ reporting, agents: [agent("bram", "Bram")] })).toEqual([])
+  })
+
+  test("nothing for an error the board gave up on, an answered question or a PR in progress", () => {
+    expect(said({ resume: [row({ state: "stopped" })], questions: [question({ status: "answered" })], entries: [entry({ state: "addressing_review" })] })).toEqual([])
+  })
+
+  test("a subagent's session: its own question, subagents and retries, not the commands that report to the main agent", () => {
+    const over = {
+      questions: [question({ subagent: { sessionID: "sub", title: "Read" } }), question({ id: "y" })],
+      resume: [row({ sessionID: "sub", subagent: "Read" }), row()],
+      jobs: [job()],
+      subagents: [{ title: "Deeper", sessionID: "sub2" }],
+      entries: [entry()],
+    }
+    expect(said(over, "sub", true)).toEqual(["question: Which license?", "resume: Read", "subagent: Deeper"])
+  })
+
+  test("the agent that leads a goal waits for the plan's approval, then the steps at work", () => {
+    const goal = (status: string, steps: object[] = []) => ({ member: { role: "coordinator" as const, goal: { status, steps } as never } })
+    expect(said(goal("awaiting_approval"))).toEqual(["goal: your approval"])
+    expect(said({ ...goal("awaiting_approval"), questions: [question()] })).toEqual(["question: Which license?"])
+    expect(said(goal("running", [{ title: "Parser", state: "working", worker: "bram" }, { title: "Docs", state: "waiting" }]))).toEqual(["goal: Parser"])
+    expect(said(goal("running", [{ title: "Docs", state: "ready" }]))).toEqual(["goal: a free agent"])
+    expect(said(goal("done"))).toEqual([])
+  })
+
+  test("a step's agent waits for its review", () => {
+    const step = { id: "one", title: "Parser", after: [], state: "reviewing", reviewer: "bram" }
+    const items = waits({ member: { role: "worker", step: "one", goal: { steps: [step] } as never } })
+    expect(items.map((item) => [item.name, item.sessionID])).toEqual([["the review by Bram", "bram"]])
   })
 })
 

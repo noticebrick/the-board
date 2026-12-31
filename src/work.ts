@@ -1,15 +1,17 @@
 import { KINDS, sameURL, type Action } from "./action-text.js"
 import type { ActivityItem } from "./activity.js"
 import { isActive, type AgentInfo } from "./agents.js"
-import type { Goal } from "./goals.js"
+import type { Goal, GoalStep } from "./goals.js"
 import type { JobInfo, Recent } from "./queue.js"
 import type { Question } from "./questions.js"
+import type { ResumeRow } from "./resume-text.js"
 import type { Entry } from "./store.js"
 import { isClosed, type Task } from "./tasks.js"
 
 /**
  * What each task that is not finished is waiting for, what runs for it now and what was done, from what the board already
  * knows: nothing is asked of an agent. The server works it out, and the panel, the web board and the terminal view draw it.
+ * What a session waits for (`agentWaits`, the pill above its chat) comes from the same rules.
  */
 
 export type Wait = { text: string; since?: number; /** The human is the one it waits for. */ you?: true }
@@ -29,7 +31,29 @@ export type TaskWork = {
 }
 
 export type Sign = { since?: number; seen?: number }
-export type Helper = { title: string } & Sign
+export type Helper = { title: string; sessionID?: string } & Sign
+
+/** One thing a session waits for, or that runs for it. */
+export type Item = {
+  kind: "question" | "resume" | "command" | "subagent" | "agent" | "goal" | "pr"
+  /** In a few words, what follows "Waiting for". */
+  name: string
+  /** The roadmap's line. */
+  text: string
+  since?: number
+  seen?: number
+  you?: true
+  /** It goes on by itself: a running command, a subagent at work, a pull request being fixed. */
+  running?: true
+  note?: "queued" | "paused"
+  /** What it leads to. */
+  job?: string
+  sessionID?: string
+  question?: string
+  url?: string
+  pr?: number
+  resume?: ResumeRow
+}
 
 export type WorkInput = {
   tasks: Task[]
@@ -62,6 +86,125 @@ const short = (text: string, max = 90) => {
 }
 const since = (task: Task) => task.statusAt ?? task.updatedAt
 const recentFirst = (tasks: Task[]) => tasks.toSorted((a, b) => b.updatedAt - a.updatedAt)
+
+// Nothing is left in it as `undefined`, which the schema of `waits` refuses.
+const waitFor = (kind: Item["kind"], name: string, rest: Partial<Item> = {}) =>
+  Object.fromEntries(Object.entries({ kind, name, text: `Waiting for ${name}`, ...rest }).filter(([, value]) => value !== undefined)) as Item
+
+const questionItem = (q: Question): Item =>
+  waitFor("question", short(q.question), { text: `Waiting for your answer: ${short(q.question)}`, since: q.askedAt, you: true, question: q.id, sessionID: q.sessionID })
+
+const commandsOf = (jobs: WorkInput["jobs"], session: string) =>
+  jobs
+    .filter((job) => job.sessionID === session)
+    .map((job): Item => {
+      const name = short(job.description, 50)
+      const base = { job: job.id, sessionID: session, since: job.startedAt ?? job.queuedAt }
+      if (job.paused) return waitFor("command", name, { ...base, text: `Waiting for the paused command "${name}"`, you: true, note: "paused" })
+      if (job.state === "queued") return waitFor("command", name, { ...base, since: job.queuedAt, text: `Waiting for "${name}" to start in the queue`, note: "queued" })
+      if (job.weight === "watch") return waitFor("command", name, { ...base, text: `Waiting for the watcher "${name}"` })
+      return waitFor("command", name, { ...base, text: `Running "${name}"`, running: true })
+    })
+
+const subagentsOf = (helpers: Helper[]) =>
+  helpers.map((helper) => {
+    const name = short(helper.title, 50)
+    return waitFor("subagent", name, { text: `Subagent "${name}"`, since: helper.since, seen: helper.seen, sessionID: helper.sessionID, running: true })
+  })
+
+/** The agents this session started that will still report to it. */
+const reportersOf = (input: Pick<WorkInput, "reporting" | "agents" | "jobs" | "turns">, session: string) =>
+  Object.entries(input.reporting).flatMap(([child, by]) => {
+    const other = by === session ? input.agents.find((agent) => agent.sessionID === child) : undefined
+    // One that is between turns reports once its command has finished, or the board has continued it after an error.
+    if (!other || !(isActive(other) || input.jobs.some((job) => job.sessionID === child) || other.resume?.some((row) => row.state !== "stopped"))) return []
+    const text = `Waiting for ${other.name}${other.tasks[0] ? ` to finish "${short(other.tasks[0].title, 50)}"` : " to report"}`
+    return [waitFor("agent", other.name, { text, since: input.turns[child]?.since, sessionID: child })]
+  })
+
+/** What a pull request of the session waits for, or what is being done about it. */
+function prItems(entry: Entry, session: string | undefined, actions: WorkInput["actions"]): Item[] {
+  const name = entry.pr ? `#${entry.pr}` : "the PR"
+  const at = entry.updatedAt
+  const about = { url: entry.url, ...(entry.pr ? { pr: entry.pr } : {}) }
+  const wait = (what: string, rest: Partial<Item> = {}) => waitFor("pr", what, { since: at, ...about, ...rest })
+  const doing = (text: string) => wait(name, { text: `${text} ${name}`, running: true })
+  // Another agent the board started on it, say to review it.
+  const others = (actions ?? []).filter((a) => a.sessionID !== session && sameURL(a.url, entry.url))
+  const items = others.map((other) =>
+    wait(`${other.agent} on ${name}`, { text: `Waiting for ${other.agent}, who is ${KINDS[other.kind].doing} ${name}`, since: other.startedAt, sessionID: other.sessionID }),
+  )
+  if (entry.state === "waiting_review" && others.length) return items
+  const note = entry.note ? `: ${short(entry.note)}` : ""
+  if (entry.state === "waiting_ci") items.push(wait(`CI on ${name}`))
+  else if (entry.state === "waiting_review") items.push(wait(`a review of ${name}`))
+  else if (entry.state === "ready_to_merge") items.push(wait(`you to merge ${name}`, { you: true }))
+  else if (entry.state === "waiting_human") items.push(wait(`you on ${name}`, { text: `Waiting for you on ${name}${note}`, you: true }))
+  else if (entry.state === "blocked") items.push(wait(`blocked ${name}`, { text: `${name} is blocked${note}` }))
+  else if (entry.state === "fixing_ci") items.push(doing("Fixing CI on"))
+  else if (entry.state === "addressing_review") items.push(doing("Answering the review of"))
+  else if (entry.state === "resolving_conflicts") items.push(doing("Resolving conflicts on"))
+  return items
+}
+
+/** What a step of a goal waits for. */
+function stepItems(goal: Pick<Goal, "steps">, step: GoalStep, nameOf: (session: string) => string): Item[] {
+  const items: Item[] = []
+  if (step.state === "waiting")
+    for (const before of goal.steps.filter((s) => step.after.includes(s.id) && s.state !== "done" && s.state !== "cancelled"))
+      items.push(waitFor("goal", short(before.title, 50), { text: `Waiting for the step "${short(before.title, 50)}"` }))
+  else if (step.state === "ready") items.push(waitFor("goal", "a free agent"))
+  else if (step.state === "reviewing") items.push(waitFor("goal", `the review by ${nameOf(step.reviewer ?? "")}`, { sessionID: step.reviewer }))
+  else if (step.ask) items.push(waitFor("goal", "your decision", { text: `Waiting for your decision: ${short(step.ask)}`, you: true }))
+  else if ((step.state === "failed" || step.state === "blocked") && step.reason) items.push(waitFor("goal", `the ${step.state} step`, { text: `Step ${step.state}: ${short(step.reason)}` }))
+  return items
+}
+
+/** What the agent that leads a goal waits for, once its turn is over. */
+function leadItems(goal: Goal): Item[] {
+  if (goal.status === "awaiting_approval") return [waitFor("goal", "your approval", { you: true })]
+  if (goal.status === "paused") return [waitFor("goal", "the paused goal", { you: true })]
+  if (goal.status !== "running") return []
+  const atWork = goal.steps.filter((step) => step.state === "working" || step.state === "reviewing")
+  if (atWork.length) return atWork.map((step) => waitFor("goal", short(step.title, 50), { sessionID: step.state === "reviewing" ? step.reviewer : step.worker }))
+  if (goal.steps.some((step) => step.ask)) return [waitFor("goal", "your decision", { you: true })]
+  return goal.steps.some((step) => step.state === "ready" || step.state === "waiting") ? [waitFor("goal", "a free agent")] : []
+}
+
+export type AgentWaitInput = Pick<WorkInput, "entries" | "questions" | "jobs" | "agents" | "names" | "reporting" | "turns" | "actions"> & {
+  /** The subagents in a turn now that work for this session. */
+  subagents: Helper[]
+  /** What the board means to continue after an error: of the agent and its subagents. */
+  resume: ResumeRow[]
+  member?: { goal: Goal; role: "coordinator" | "worker" | "reviewer" | "former"; step?: string }
+}
+
+const KIND_ORDER: Item["kind"][] = ["command", "subagent", "agent", "goal", "pr"]
+const rank = (item: Item) => (item.kind === "question" ? 0 : item.kind === "resume" ? 1 : item.you ? 2 : 3 + KIND_ORDER.indexOf(item.kind))
+
+/**
+ * What one session waits for, the thing that matters most first. A subagent's session gets only what is its own: the results
+ * of its commands and the answers to its questions go to its main agent.
+ */
+export function agentWaits(input: AgentWaitInput, session: string, subagent = false): Item[] {
+  const questions = input.questions.filter((q) => q.status === "pending" && (subagent ? q.subagent?.sessionID : q.sessionID) === session)
+  const stopped = input.resume
+    .filter((row) => row.state !== "stopped" && (!subagent || row.sessionID === session))
+    .map((row) => waitFor("resume", row.subagent ?? "the provider", { sessionID: row.sessionID, resume: row }))
+  const items = [...questions.toSorted((a, b) => a.askedAt - b.askedAt).map(questionItem), ...stopped, ...subagentsOf(input.subagents)]
+  if (!subagent) {
+    const step = input.member?.role === "worker" ? input.member.goal.steps.find((s) => s.id === input.member!.step) : undefined
+    const goal = input.member?.role === "coordinator" ? leadItems(input.member.goal) : step ? stepItems(input.member!.goal, step, (id) => input.names[id] ?? "The agent") : []
+    items.push(
+      ...commandsOf(input.jobs, session),
+      ...reportersOf(input, session),
+      // What the goal asks the human is asked as a question too, which says it better.
+      ...goal.filter((item) => !(item.you && questions.length)),
+      ...input.entries.filter((entry) => entry.sessionID === session).flatMap((entry) => prItems(entry, session, input.actions).filter((item) => !item.running)),
+    )
+  }
+  return items.toSorted((a, b) => rank(a) - rank(b))
+}
 
 /**
  * The one task of a session that its turn, commands and subagents are shown on. An agent with several tasks is on one of
@@ -102,56 +245,25 @@ export function taskWork(input: WorkInput): TaskWork[] {
     const waits: Wait[] = []
     const now: Running[] = []
     const done: Done[] = []
-
-    for (const q of pending)
-      if (askedOn(q.sessionID)?.id === task.id) waits.push({ text: `Waiting for your answer: ${short(q.question)}`, since: q.askedAt, you: true })
-
-    for (const entry of input.entries) {
-      if (entry.task !== task.id) continue
-      const name = entry.pr ? `#${entry.pr}` : "the PR"
-      const at = entry.updatedAt
-      // Another agent the board started on it, say to review it.
-      const others = (input.actions ?? []).filter((a) => a.sessionID !== session && sameURL(a.url, entry.url))
-      for (const other of others) waits.push({ text: `Waiting for ${other.agent}, who is ${KINDS[other.kind].doing} ${name}`, since: other.startedAt })
-      if (entry.state === "waiting_review" && others.length) continue
-      if (entry.state === "waiting_ci") waits.push({ text: `Waiting for CI on ${name}`, since: at })
-      else if (entry.state === "waiting_review") waits.push({ text: `Waiting for a review of ${name}`, since: at })
-      else if (entry.state === "ready_to_merge") waits.push({ text: `Waiting for you to merge ${name}`, since: at, you: true })
-      else if (entry.state === "waiting_human") waits.push({ text: `Waiting for you on ${name}${entry.note ? `: ${short(entry.note)}` : ""}`, since: at, you: true })
-      else if (entry.state === "blocked") waits.push({ text: `${name} is blocked${entry.note ? `: ${short(entry.note)}` : ""}`, since: at })
-      else if (entry.state === "fixing_ci") now.push({ kind: "pr", text: `Fixing CI on ${name}`, since: at })
-      else if (entry.state === "addressing_review") now.push({ kind: "pr", text: `Answering the review of ${name}`, since: at })
-      else if (entry.state === "resolving_conflicts") now.push({ kind: "pr", text: `Resolving conflicts on ${name}`, since: at })
+    const add = (items: Item[]) => {
+      for (const { kind, text, since, seen, you, running } of items)
+        if (running) now.push({ kind: kind as Running["kind"], text, since, ...(seen === undefined ? {} : { seen }) })
+        else waits.push({ text, ...(since === undefined ? {} : { since }), ...(you ? { you } : {}) })
     }
 
+    add(pending.filter((q) => askedOn(q.sessionID)?.id === task.id).map(questionItem))
+    for (const entry of input.entries) if (entry.task === task.id) add(prItems(entry, session, input.actions))
+
     if (mine) {
-      const jobs = input.jobs.filter((job) => job.sessionID === session)
-      for (const job of jobs) {
-        const name = `"${short(job.description, 50)}"`
-        if (job.paused) waits.push({ text: `Waiting for the paused command ${name}`, since: job.startedAt ?? job.queuedAt, you: true })
-        else if (job.state === "queued") waits.push({ text: `Waiting for ${name} to start in the queue`, since: job.queuedAt })
-        else if (job.weight === "watch") waits.push({ text: `Waiting for the watcher ${name}`, since: job.startedAt ?? job.queuedAt })
-        else now.push({ kind: "command", text: `Running ${name}`, since: job.startedAt ?? job.queuedAt })
-      }
+      add(commandsOf(input.jobs, session))
       if (agent?.busy) now.push({ kind: "turn", text: `${agent.name} is working`, ...input.turns[session] })
-      for (const helper of input.helpers[session] ?? []) now.push({ kind: "subagent", text: `Subagent "${short(helper.title, 50)}"`, since: helper.since, seen: helper.seen })
-      for (const [child, by] of Object.entries(input.reporting)) {
-        const other = agentOf.get(child)
-        if (by !== session || !other || !isActive(other)) continue
-        waits.push({ text: `Waiting for ${other.name}${other.tasks[0] ? ` to finish "${short(other.tasks[0].title, 50)}"` : " to report"}`, since: input.turns[child]?.since })
-      }
+      add(subagentsOf(input.helpers[session] ?? []))
+      add(reportersOf(input, session))
     }
 
     for (const goal of input.goals) {
       const step = goal.steps.find((s) => s.taskID === task.id)
-      if (!step) continue
-      if (step.state === "waiting")
-        for (const before of goal.steps.filter((s) => step.after.includes(s.id) && s.state !== "done" && s.state !== "cancelled"))
-          waits.push({ text: `Waiting for the step "${short(before.title, 50)}"` })
-      else if (step.state === "ready") waits.push({ text: "Waiting for a free agent" })
-      else if (step.state === "reviewing") waits.push({ text: `Waiting for the review by ${nameOf(step.reviewer ?? "")}` })
-      else if (step.ask) waits.push({ text: `Waiting for your decision: ${short(step.ask)}`, you: true })
-      else if ((step.state === "failed" || step.state === "blocked") && step.reason) waits.push({ text: `Step ${step.state}: ${short(step.reason)}` })
+      if (step) add(stepItems(goal, step, nameOf))
     }
 
     const named = task.waitsFor ? byID.get(task.waitsFor.toLowerCase()) : undefined

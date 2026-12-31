@@ -31,7 +31,7 @@ import { REVIEW_REQUEST } from "./tools/watcher.js"
 import { ownerOf, type BoardOptions, type Services } from "./tools/context.js"
 import { NameStore } from "./names.js"
 import { QuestionStore, wakeText, type Question } from "./questions.js"
-import { taskWork, type Helper, type Sign } from "./work.js"
+import { agentWaits, taskWork, type Helper, type Item, type Sign } from "./work.js"
 import { TheBoard } from "./rpc.js"
 import { restartControl } from "./restart.js"
 import { resumeControl } from "./resume.js"
@@ -269,6 +269,53 @@ export default Plugin.define({
       }
     }
 
+    // What the pill above a chat lists: what each of these sessions waits for. Only what concerns them is looked up.
+    // The last sessions a pill asked about: a turn of one that begins or ends is a change to tell the windows.
+    const pilled = new Set<string>()
+    const waitsOf = async (sessionIDs: string[]) => {
+      const [named, allTasks, entries, asked, reporting, started] = await Promise.all([names.all(), tasks.list(), store.list(), questions.list(), dispatches.reporting(), actions?.working()])
+      const { jobs } = queue.snapshot(projectID)
+      const resumes = resume.view(projectID)
+      const found: Record<string, Item[]> = {}
+      // Their own turns. The app counts a session as busy while its subagents are.
+      const inTurn: string[] = []
+      for (const sessionID of sessionIDs) {
+        const info = await sessionInfo(sessionID)
+        if (!info) continue
+        pilled.delete(sessionID)
+        pilled.add(sessionID)
+        if (pilled.size > 100) pilled.delete(pilled.values().next().value!)
+        if (activity(info.time, Date.now()).busy) inTurn.push(sessionID)
+        const { sessionID: main, subagent } = await ownerOf(sessionInfo, sessionID)
+        if (!named[main]) continue
+        let subagents = await workingSubagents(main, sessionInfo)
+        if (subagent) {
+          const own = await Promise.all(subagents.map(async (other) => (await sessionInfo(other.sessionID))?.parentID === sessionID))
+          subagents = subagents.filter((_, index) => own[index])
+        }
+        const children = Object.fromEntries(Object.entries(reporting).flatMap(([child, by]) => (by === sessionID && named[child] ? [[child, named[child]]] : [])))
+        const turns = Object.fromEntries(await Promise.all(Object.keys(children).map(async (child) => [child, { since: (await sessionTimes(child))?.busy }] as const)))
+        found[sessionID] = agentWaits(
+          {
+            entries,
+            questions: asked,
+            jobs,
+            agents: await agentsOf(children, allTasks, entries, jobs),
+            names: named,
+            reporting,
+            turns,
+            actions: started,
+            subagents,
+            resume: resumes[main] ?? [],
+            member: subagent ? undefined : await goalDeps.goals.memberOf(sessionID),
+          },
+          sessionID,
+          !!subagent,
+        )
+      }
+      return { waits: found, turns: inTurn.filter((id) => found[id]) }
+    }
+
     // The human's words to an agent. While a restart waits they are held in the queue like everything else.
     const prompt = async (sessionID: string, text: string) => {
       if (restart.holding) return queue.deliver({ id: `human:${sessionID}:${Date.now()}`, projectID, sessionID, text, human: true })
@@ -402,6 +449,7 @@ export default Plugin.define({
       }),
       ...projectHandlers(ctx, queue),
       list: () => board(),
+      waits: async (input) => waitsOf((input as { sessionIDs: string[] }).sessionIDs),
       activity: async (input) => {
         const items = await recorder.list()
         const hash = hashPart(items)
@@ -949,6 +997,14 @@ export default Plugin.define({
     const modelAsked = await ctx.session.hook("context", (event) => {
       if (event.model) resume.request(event.sessionID, event.model.providerID, event.model.id)
     })
+    // A subagent or a started agent that begins or ends a turn changes what another session waits for, and a session
+    // with a pill shows other things during its own turn.
+    const concernsOthers = async (sessionID: string) => {
+      const { sessionID: main, subagent } = await ownerOf(sessionInfo, sessionID)
+      // Known from its first turn on, not only from its first tool call.
+      if (subagent) rememberSubagent({ ...subagent, main })
+      if (subagent || pilled.has(sessionID) || (await dispatches.reporting())[sessionID]) changed()
+    }
     void (async () => {
       try {
         const types = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.step.ended"] as const
@@ -961,6 +1017,7 @@ export default Plugin.define({
           }
           if (event.type === "session.step.ended") void resume.answered(sessionID, created).catch(() => undefined)
           const stop = readStop(event)
+          if (stop || event.type === "session.execution.started") void concernsOthers(sessionID).catch(() => undefined)
           if (!stop) continue
           if (stop.how === "finished") void resume.answered(sessionID, created).catch(() => undefined)
           if (stop.how === "interrupted") void resume.interrupted(sessionID, reason === "user").catch(() => undefined)

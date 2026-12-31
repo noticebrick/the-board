@@ -4,6 +4,9 @@
 
 First public release.
 
+- A pill above an agent's chat in OpenCode Desktop and Web says what the agent waits for once its turn has ended, such as
+  a queued command, a subagent, CI or a retry after a provider error, and **Needs your answer** for an open question. Its
+  menu leads to each thing, with the Board panel closed too.
 - Resume agents after an error, a setting on the Board page that is off until you turn it on. The board continues the
   agents and subagents that a passing provider error stopped: it waits, longer each time, lets one agent per provider try,
   waits out a usage limit that says when it resets, and asks you after 15 tries or 6 hours. A waiting agent's row has
