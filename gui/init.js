@@ -177,6 +177,7 @@ var blanksOf = (task2) => [...new Set([...task2.matchAll(BLANK)].map((match) => 
 var fillBlanks = (task2, values) => task2.replace(BLANK, (whole, name) => Object.hasOwn(values, name) ? values[name] : whole);
 
 // src/action-text.ts
+var HUMAN = "human";
 var KINDS = {
   implement: { label: "Implement", doing: "implementing", done: "implemented", role: "builtin:worker", access: ["full"] },
   investigate: { label: "Investigate", doing: "investigating", done: "investigated", role: "builtin:reviewer", access: ["check", "plan"] },
@@ -201,7 +202,12 @@ function actionsFor(on, state = {}) {
 }
 var stands = (finding) => finding.state === "open" || finding.state === "rejected";
 var openFindings = (findings) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority));
-var findingState = (finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state];
+var findingState = (finding) => unchecked(finding) ? "fixed, not checked yet" : { open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" }[finding.state];
+var unchecked = (finding) => !!finding.audit && finding.state === "fixed" && !!finding.claimed;
+var findingNotes = ({ report, checkedBy }) => [
+  ...report ? [`Reported by ${report.by}: ${report.how}`] : [],
+  ...checkedBy ? [checkedBy === HUMAN ? "Marked as fixed by you" : `Checked by ${checkedBy}`] : []
+];
 var identity = (url) => url.replace(/^https?:\/\//i, "").replace("/-/", "/").replace(/\/+$/, "").toLowerCase();
 var sameURL = (a, b) => !!a && !!b && identity(a) === identity(b);
 var findingsOf = (findings, url) => Object.entries(findings).flatMap(([key, list]) => sameURL(key, url) ? list : []);
@@ -267,17 +273,22 @@ function auditOf(actions, findings) {
     handedIn: runs.find((action) => action.result),
     working: runs.find((action) => action.state === "working"),
     open: openFindings(found),
-    closed: found.filter((finding) => !stands(finding)),
+    claimed: found.filter(unchecked),
+    closed: found.filter((finding) => !stands(finding) && !unchecked(finding)),
     all: found,
     fix: (id) => actions.find((action) => action.finding === id)
   };
 }
 function auditLine(audit) {
   if (!audit.latest)
-    return "An agent reads the whole repository and reports what is wrong.";
+    return "An agent reads the code and reports what is wrong.";
   if (audit.latest.state !== "done")
     return standing(audit.latest, audit.all);
-  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings";
+  const open = audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "";
+  const waiting = audit.claimed.length;
+  const fixed = waiting + audit.closed.filter((finding) => finding.state === "fixed").length;
+  const done = !fixed ? "" : !waiting ? `${fixed} fixed` : waiting === fixed ? `${fixed} fixed, not checked yet` : `${fixed} fixed, ${waiting} not checked yet`;
+  return [open, done].filter(Boolean).join(" · ") || "No open findings";
 }
 var publicQuestion = (ids) => `${ids.join(", ")} ${ids.length === 1 ? "is a security finding" : "are security findings"} and the repository is public, so anyone can read the issue.`;
 function parseLimit(typed) {
@@ -287,9 +298,10 @@ function parseLimit(typed) {
   const amount = Number(text);
   return amount > 0 && Number.isFinite(amount) ? amount : NaN;
 }
+var FOLDER_LABEL = "Folder to audit, below your home folder";
 var FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request.";
-var startHint = (kind, owner) => ({
-  audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
+var startHint = (kind, owner, asksFolder) => ({
+  audit: asksFolder ? "An agent reads one folder, changes nothing and reports what is wrong here." : "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
   implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
   investigate: "A new agent looks for the cause and reports it here.",
   review: "A new agent checks the pull request and reports its findings here.",
@@ -1667,6 +1679,7 @@ function createItems(ctx, ui, host) {
   const changed = ctx.CreateSignal();
   const instruction = ctx.CreateEditor();
   const limit = ctx.CreateEditor();
+  const folder = ctx.CreateEditor();
   const { muted, heading, note, card } = fileParts(ui);
   const reason = (error) => error instanceof Error ? error.message : String(error);
   const details = new Map;
@@ -1693,6 +1706,7 @@ function createItems(ctx, ui, host) {
     starting = { ...next, role: acts?.roles.find((item) => item.kind === next.kind)?.standard ?? "", post: (next.target && acts?.post[next.kind]) ?? false, sending: false };
     instruction.SetText("");
     limit.SetText("");
+    folder.SetText("");
     Dialog.Open(START2);
     if (next.target)
       read(next.feed, next.target);
@@ -1720,6 +1734,7 @@ function createItems(ctx, ui, host) {
     mine.sending = true;
     changed.Fire();
     const typed = instruction.Text().trim();
+    const under = kind === "audit" ? folder.Text().trim() : "";
     const what = target ? `#${target.number}` : finding?.id ?? "the codebase";
     try {
       const { agent } = await feed.run("startAction", {
@@ -1729,6 +1744,7 @@ function createItems(ctx, ui, host) {
         ...mine.role ? { role: mine.role } : {},
         ...typed ? { instruction: typed } : {},
         ...budget === undefined ? {} : { budget },
+        ...under ? { folder: under } : {},
         ...target && kind !== "implement" ? { post: mine.post } : {}
       });
       Toast.Success(`${agent} is ${KINDS[kind].doing} ${what}`);
@@ -1766,7 +1782,7 @@ function createItems(ctx, ui, host) {
         ui.col({ w: "full", gap: 4 }, [
           ui.text(title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
           about ? ui.text(fitted(about, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }) : null,
-          ui.text(finding ? FINDING_HINT : startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
+          ui.text(finding ? FINDING_HINT : startHint(kind, owner, acts?.asksFolder), { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
         ]),
         detail?.writer === false ? note(noWriteAccess(detail.author), "warning") : null,
         roles.length && !owner ? ui.row({ w: "full", gap: 12, align: "center" }, [
@@ -1784,6 +1800,10 @@ function createItems(ctx, ui, host) {
           })
         ]) : null,
         ui.field({ key: "start-instruction", w: "full", minH: 72, maxH: 200, editor: instruction, multiline: true, placeholder: "Anything to add (optional)", label: "Instruction", onSubmit: view.Handler(() => void submit()) }),
+        kind === "audit" && acts?.asksFolder ? ui.col({ w: "full", gap: 6 }, [
+          ui.text(FOLDER_LABEL, { size: 12, lineHeight: 16, color: "text-muted", wrap: true }),
+          ui.field({ key: "start-folder", w: "full", editor: folder, placeholder: "projects/app", label: FOLDER_LABEL, onSubmit: view.Handler(() => void submit()) })
+        ]) : null,
         kind === "audit" ? ui.col({ w: "full", gap: 6 }, [
           ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
           ui.field({ key: "start-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: view.Handler(() => void submit()) })
@@ -2134,6 +2154,8 @@ function createAudit(ctx, ui, host) {
     if (typed?.trim())
       await change(feed, { id: finding.id, reason: typed.trim() }, `Dismissed ${finding.id}`, `Could not dismiss ${finding.id}`);
   };
+  const markFixed = (feed, id) => change(feed, { id, fixed: true }, `Marked ${id} as fixed`, `Could not mark ${id} as fixed`);
+  const reopen = (feed, id) => change(feed, { id, reopen: true }, `Reopened ${id}`, `Could not reopen ${id}`);
   const on = (view, run) => view.Handler(() => run());
   const link = (view, key, text, run, variant = "ghost") => ui.button({ key, text, size: "small", variant, onPress: on(view, run) });
   const ways = (view, { feed, leave }, action) => [
@@ -2161,6 +2183,7 @@ function createAudit(ctx, ui, host) {
   const finding = (view, where, item) => {
     const { feed, audit, back, leave } = where;
     const open = item.state === "open";
+    const idle = audit.fix(item.id)?.state !== "working";
     const unfolded = toggled.has(`finding:${item.id}`);
     const fix = audit.fix(item.id);
     const head = `${item.id} · ${item.priority}`;
@@ -2170,19 +2193,21 @@ function createAudit(ctx, ui, host) {
         ui.row({ w: "full", gap: 8, align: "center" }, [
           open && !item.issue ? ui.checkbox({ key: `pick:${item.id}`, text: head, checked: picked.has(item.id), onChange: on(view, () => toggle(picked, item.id)) }) : muted(head, { wrap: false }),
           item.security ? ui.badge({ text: "security", variant: "subtle" }) : null,
-          open ? null : muted(item.state)
+          open ? null : muted(findingState(item))
         ]),
         ui.text(fitted(item.title, 34), { size: 13, lineHeight: 18, weight: "medium", color: open ? "text-strong" : "text-muted", wrap: true, selectable: true }),
         place ? muted(fitted(place, 34), { selectable: true }) : null,
         item.dismissed ? muted(fitted(`Dismissed: ${item.dismissed}`, 34)) : null,
+        ...findingNotes(item).map((note) => muted(fitted(note, 34), { selectable: true })),
         ...unfolded ? [ui.markdown({ source: item.body, size: "normal" }), item.fix ? ui.markdown({ source: `Suggested fix: ${item.fix}`, size: "normal" }) : null] : [],
         fix ? statusRow(ui, fix, audit.all, 11) : null,
         ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
           link(view, `details:${item.id}`, unfolded ? "Hide details" : "Details", () => toggle(toggled, `finding:${item.id}`)),
           item.issue ? link(view, `issue:${item.id}`, `Open issue #${item.issue.number}`, () => (leave(), host.issue(feed, { ...item.issue, title: item.title }))) : open ? link(view, `create:${item.id}`, "Create issue", () => void createIssues(feed, [item.id], back), "neutral") : null,
-          open && fix?.state !== "working" ? link(view, `fix:${item.id}`, "Fix", () => host.start(feed, item, back), "neutral") : null,
-          open && fix?.state !== "working" ? link(view, `dismiss:${item.id}`, "Dismiss", () => void dismiss(feed, item, back)) : null,
-          item.state === "dismissed" ? link(view, `reopen:${item.id}`, "Reopen", () => void change(feed, { id: item.id, reopen: true }, `Reopened ${item.id}`, `Could not reopen ${item.id}`)) : null,
+          open && idle ? link(view, `fix:${item.id}`, "Fix", () => host.start(feed, item, back), "neutral") : null,
+          open && idle || item.claimed ? link(view, `fixed:${item.id}`, "Mark as fixed", () => void markFixed(feed, item.id)) : null,
+          open && idle ? link(view, `dismiss:${item.id}`, "Dismiss", () => void dismiss(feed, item, back)) : null,
+          item.state === "dismissed" || item.state === "fixed" ? link(view, `reopen:${item.id}`, "Reopen", () => void reopen(feed, item.id)) : null,
           ...fix ? ways(view, where, fix) : []
         ])
       ])
@@ -2227,6 +2252,8 @@ function createAudit(ctx, ui, host) {
           ...runs.map((action) => run(view, where, action)),
           audit.open.length ? heading(count(audit.open.length, "open finding")) : audit.handedIn ? muted("No open findings.") : null,
           ...audit.open.map((item) => finding(view, where, item)),
+          audit.claimed.length ? heading(`${audit.claimed.length} fixed, not checked yet`) : null,
+          ...audit.claimed.map((item) => finding(view, where, item)),
           audit.closed.length ? ui.row({ w: "full" }, [link(view, "closed-findings", `${older ? "Hide" : "Show"} ${audit.closed.length} fixed or dismissed`, () => toggle(toggled, "closed"))]) : null,
           ...older ? audit.closed.map((item) => finding(view, where, item)) : []
         ]),
@@ -2893,6 +2920,16 @@ function createPullSettings(ctx, ui, input) {
       onChange: (event) => void set(feed, { [key]: Number(event.value) })
     }));
   };
+  const waitFor = async (feed, base, check) => {
+    try {
+      await feed.run("waitForCheck", { base, check });
+      Toast.Success(`Waiting for ${check} again`);
+    } catch (error) {
+      Toast.Error("Could not change what the merge waits for", reason5(error));
+    }
+    await load(feed);
+  };
+  const dropped = (feed) => (loaded.unwaited ?? []).map(({ base, check }, i) => ui.settingsRow({ key: `row:pulls-unwaited:${base}:${check}`, id: `pulls-unwaited-${i}`, title: `Not waiting for ${check}`, description: `Pull requests into ${base}, until one reports it` }, ui.button({ key: `pulls-wait-${i}`, text: "Wait for it", variant: "neutral", onPress: () => void waitFor(feed, base, check) })));
   const section = (feed) => {
     if (!feed || !loaded && !failed)
       return null;
@@ -2907,6 +2944,7 @@ function createPullSettings(ctx, ui, input) {
       fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
       toggle(feed, "merge", "Merge when all is green", dots("Merges a pull request that a board review of its latest commit approved, with passing CI and nothing against it", merge && !starts && "Only what you have reviewed, while nothing is reviewed by itself")),
       merge ? toggle(feed, "mergeWithoutCI", "Also without CI", "Merges a commit on which no check ran") : null,
+      ...merge ? dropped(feed) : [],
       starts ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
       starts ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null
     ]);
