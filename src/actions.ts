@@ -394,8 +394,13 @@ export function createActions({ store, services, directory, waits, record, holdi
       // A reviewer gets the commit checked out only when a person pressed for it and the board's own account wrote it.
       const readOnly = kind === "review" && !(button && ours && !foreign)
 
+      // The folder's own `origin/<base>` can be old, so a reviewer with a checkout is given the commit the base is at.
+      const tip = kind === "review" && !readOnly && target.base ? await repo.branch(target.base) : undefined
+      if (tip) await fetchCommit(directory(), repo.remote, `refs/heads/${tip.name}`, tip.sha)
+
       let agent = owner
       let change: Brief["change"]
+      let omitted: number | undefined
       if (!agent) {
         let role = roleFor(kind, request.role)
         const from = directory()
@@ -404,6 +409,7 @@ export function createActions({ store, services, directory, waits, record, holdi
           const read = await readFiles(forge, target.url)
           if (read.head !== target.head) throw new Error(`#${number} was pushed to just now. Start the review again.`)
           change = read.files
+          omitted = read.omitted
           role = { ...role, instructions: READ_ONLY, starts: false }
         }
         // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
@@ -449,11 +455,13 @@ export function createActions({ store, services, directory, waits, record, holdi
         failing: info?.checks.failing,
         conflicts: info?.mergeable === "CONFLICTING",
         base: target.base,
+        baseSha: tip?.sha,
         branch: target.branch,
         remote: repo.remote,
         fork: foreign,
         reading: readOnly,
         change,
+        omitted,
       }
       const parent = entry?.task && entry.task !== taskID && (await tasks.get(entry.task)) ? { parent: entry.task } : {}
       return begin(action, { title: `${meta.label} ${on === "pr" ? "PR" : "issue"} #${number}`, note: oneLine(target.title, 160), ...parent }, promptFor(brief), (book) => {

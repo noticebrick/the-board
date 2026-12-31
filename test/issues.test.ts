@@ -484,6 +484,34 @@ describe("review", () => {
     expect(await w.call("board_result", started.sessionID, { summary: "Fine.", checked: "Read it.", findings: [] })).toContain("Handed in")
   })
 
+  test("is told when files of the change are left out", async () => {
+    const w = await world()
+    w.request(7)
+    w.forge.branches.delete("topic-7")
+    Object.assign(w.forge.pulls[0]!, { changed_files: 301 })
+    const started = await w.rpc("startAction", { kind: "review", number: 7 })
+    const prompt = await w.told(started.sessionID, "Review pull request #7")
+    expect(prompt).toContain("300 of the changed files are left out")
+    expect(prompt).toContain('`verdict` is "unread"')
+    expect(prompt).toContain("301 changed files, of which these 1:")
+  })
+
+  test("with a checkout is compared with the base where the host has it now", async () => {
+    const w = await world()
+    w.request(7, { author: "bot" })
+    // The base has moved since this folder last fetched it.
+    git(w.root, "checkout", "-q", "-b", "newer")
+    git(w.root, "commit", "-qm", "newer", "--allow-empty")
+    const tip = git(w.root, "rev-parse", "HEAD").trim()
+    git(w.root, "checkout", "-q", "-")
+    git(w.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    w.forge.branches.set("main", tip)
+    const started = await w.rpc("startAction", { kind: "review", number: 7 })
+    const prompt = await w.told(started.sessionID, "Review pull request #7")
+    expect(prompt).toContain(`git diff ${tip.slice(0, 12)}...HEAD`)
+    expect(prompt).not.toContain("origin/main")
+  })
+
   test("that stops without handing in posts nothing", async () => {
     const w = await world()
     w.request(7)

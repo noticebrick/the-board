@@ -38,6 +38,8 @@ First public release.
 - A merge expects the checks that pull requests had, not those that only run on the base branch. **Do not wait for** a
   check, in the row's menu, lets the merge of one commit go without it. The wait for further checks starts again when a
   result changes.
+- A Reviewer with a checkout compares with the base branch as the host has it. A Reviewer of more than 300 files is told
+  that some are left out.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
