@@ -1,5 +1,5 @@
 // The real setup against a stand-in for OpenCode (see plugin.test.ts) and a stand-in git host on this machine.
-import { mkdtempSync } from "node:fs"
+import { cpSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { accountStoreSingleton } from "../src/forge/accounts.ts"
@@ -21,6 +21,13 @@ export async function closeWorlds() {
 }
 
 let worlds = 0
+/** Made once and copied for each world, which takes fewer git processes. */
+let first: string | undefined
+const copied = () => {
+  const directory = join(mkdtempSync(join(tmpdir(), "board-repo-")), "app")
+  cpSync((first ??= repository()), directory, { recursive: true })
+  return directory
+}
 
 export async function world(options: object = {}) {
   const projectID = `issues-${++worlds}-${Date.now()}`
@@ -31,7 +38,7 @@ export async function world(options: object = {}) {
   servers.push(server)
   const name = `127.0.0.1:${server.port}`
   accountStoreSingleton().add({ kind: "gitea", host: name, login: "bot", token: "t", http: true })
-  const root = repository()
+  const root = copied()
   git(root, "remote", "add", "origin", `http://${name}/me/app.git`)
   forge.branches.set("main", git(root, "rev-parse", "HEAD"))
 

@@ -11,10 +11,10 @@ afterEach(closeWorlds)
 // Each test makes commits and worktrees, which takes several times as long on Windows.
 setDefaultTimeout(30_000)
 
-const SETTLE = 250
+const SETTLE = 120
 const QUICK = { autoPollMs: 40, autoSettleMs: SETTLE }
 /** Long enough for a head to settle and be looked at again. */
-const quiet = () => sleep(SETTLE + 400)
+const quiet = () => sleep(SETTLE + 280)
 /** A pull request opened from now on, by the owner of the repository. */
 const fresh = (author = "me") => ({ author, created: new Date(Date.now() + 1000).toISOString() })
 
@@ -69,11 +69,11 @@ describe("automatic reviews", () => {
   })
 
   test("wait until the pushes stop and skip drafts until they are ready", async () => {
-    const w = await world({ autoPollMs: 40, autoSettleMs: 800 })
+    const w = await world({ autoPollMs: 40, autoSettleMs: 500 })
     await on(w)
     w.request(7, fresh())
     for (const content of ["a", "b", "c"]) {
-      await sleep(400)
+      await sleep(200)
       w.push(7, content)
     }
     const head = w.forge.pulls[0]!.head.sha
@@ -82,7 +82,7 @@ describe("automatic reviews", () => {
 
     w.request(8, fresh())
     w.forge.pulls[1]!.draft = true
-    await sleep(1300)
+    await sleep(800)
     expect(await reviews(w)).toHaveLength(1)
     w.forge.pulls[1]!.draft = false
     expect((await review(w, 2)).number).toBe(8)
@@ -939,8 +939,8 @@ describe("CI a merge waits for", () => {
     const { w, sha } = await candidate()
     const list = [ok(1, "ci")]
     await judged(w)
-    for (let id = 2; id < 14; id++) {
-      await sleep(100)
+    for (let id = 2; id < 18; id++) {
+      await sleep(40)
       list.push(ok(id, `job ${id}`))
       w.forge.checks.set(sha, [...list])
     }

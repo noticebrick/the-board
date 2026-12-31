@@ -537,14 +537,14 @@ export class Automation {
    */
   private async merge(round: Round, pull: Item) {
     const why = await this.attempt(round, pull)
-    const changed = await this.deps.store.change((data) => {
-      const memo = data.prs[pull.url]!
-      const waiting = why && pull.head ? { head: pull.head, why } : undefined
-      if (memo.waiting?.head === waiting?.head && memo.waiting?.why === waiting?.why) return false
-      memo.waiting = waiting
-      return true
+    const waiting = why && pull.head ? { head: pull.head, why } : undefined
+    const before = (await this.deps.store.read()).prs[pull.url]?.waiting
+    if (before?.head === waiting?.head && before?.why === waiting?.why) return
+    await this.deps.store.change((data) => {
+      const memo = data.prs[pull.url]
+      if (memo) memo.waiting = waiting
     })
-    if (changed) this.deps.changed()
+    this.deps.changed()
   }
 
   private async attempt(round: Round, pull: Item): Promise<string | undefined> {
