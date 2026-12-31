@@ -935,9 +935,14 @@ var KINDS = {
   implement: { label: "Implement", doing: "implementing", done: "implemented", role: "builtin:worker", access: ["full"] },
   investigate: { label: "Investigate", doing: "investigating", done: "investigated", role: "builtin:reviewer", access: ["check", "plan"] },
   review: { label: "Review", doing: "reviewing", done: "reviewed", role: "builtin:reviewer", access: ["check"] },
-  fix: { label: "Fix", doing: "fixing", done: "fixed", role: "builtin:worker", access: ["full"] }
+  fix: { label: "Fix", doing: "fixing", done: "fixed", role: "builtin:worker", access: ["full"] },
+  audit: { label: "Audit", doing: "auditing", done: "audited", role: "builtin:reviewer", access: ["check"] }
 };
 var ACTION_KINDS = Object.keys(KINDS);
+var AUDIT = "audit";
+var ASK_KINDS = ["implement", "investigate", "review", "fix"];
+var ASK_ON = { implement: "issue", investigate: "issue", review: "pr", fix: "pr" };
+var ASK_LABELS = { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" };
 var PRIORITIES = ["P0", "P1", "P2", "P3"];
 function actionsFor(on, state = {}) {
   if (on === "issue")
@@ -948,7 +953,9 @@ function actionsFor(on, state = {}) {
     return { main: "review", more: ["fix"] };
   return { more: ["review", "fix"] };
 }
-var openFindings = (findings) => findings.filter((finding) => finding.state === "open").toSorted((a, b) => a.priority.localeCompare(b.priority));
+var stands = (finding) => finding.state === "open" || finding.state === "rejected";
+var openFindings = (findings) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority));
+var findingState = (finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state];
 var sameURL = (a, b) => !!a && a.toLowerCase() === b.toLowerCase();
 function workOn(url, actions, findings) {
   const own = actions.filter((action) => sameURL(action.url, url));
@@ -968,22 +975,59 @@ var BROKEN = ["resolving_conflicts", "fixing_ci"];
 var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
 var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
 var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
-var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => f.state === "open" && action.result?.findings.includes(f.id)) ? "findings" : "done";
+var toneOf = (action, findings = []) => action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
 function statusLine(action, findings = []) {
+  return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings);
+}
+function standing(action, findings) {
+  const which = action.finding ? ` ${action.finding}` : "";
+  const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : "";
   if (action.state === "working")
-    return `${action.agent} is ${KINDS[action.kind].doing}`;
+    return [`${action.agent} is ${KINDS[action.kind].doing}${which}`, round].filter(Boolean).join(" · ");
   if (action.state === "stopped")
     return `${action.agent} stopped: ${action.reason ?? "no result"}`;
-  const head = `${KINDS[action.kind].done[0].toUpperCase()}${KINDS[action.kind].done.slice(1)} by ${action.agent}`;
-  if (action.kind === "implement")
+  const head = `${KINDS[action.kind].done[0].toUpperCase()}${KINDS[action.kind].done.slice(1)}${which} by ${action.agent}`;
+  if (action.kind === "implement" || action.finding)
     return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head;
   const own = findings.filter((finding) => action.result?.findings.includes(finding.id));
+  if (action.kind === "audit")
+    return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`;
   const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
-  return [head, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
+  return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
 }
-var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR" };
-var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result" };
+var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" };
+var POST_BUTTON = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result", audit: "" };
+function auditOf(actions, findings) {
+  const found = findings[AUDIT] ?? [];
+  const runs = actions.filter((action) => action.kind === "audit");
+  return {
+    latest: runs[0],
+    handedIn: runs.find((action) => action.result),
+    working: runs.find((action) => action.state === "working"),
+    open: openFindings(found),
+    closed: found.filter((finding) => !stands(finding)),
+    all: found,
+    fix: (id) => actions.find((action) => action.finding === id)
+  };
+}
+function auditLine(audit) {
+  if (!audit.latest)
+    return "An agent reads the whole repository and reports what is wrong.";
+  if (audit.latest.state !== "done")
+    return standing(audit.latest, audit.all);
+  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings";
+}
+var publicQuestion = (ids) => `${ids.join(", ")} ${ids.length === 1 ? "is a security finding" : "are security findings"} and the repository is public, so anyone can read the issue.`;
+function parseLimit(typed) {
+  const text = typed.trim().replace(/^\$/, "").trim();
+  if (!text)
+    return;
+  const amount = Number(text);
+  return amount > 0 && Number.isFinite(amount) ? amount : NaN;
+}
+var FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request.";
 var startHint = (kind, owner) => ({
+  audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
   implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
   investigate: "A new agent looks for the cause and reports it here.",
   review: "A new agent checks the pull request and reports its findings here.",
@@ -1028,13 +1072,6 @@ var START = "goal";
 var isOver = (goal) => goal.status === "done" || goal.status === "cancelled";
 var limitReached = (goal) => goal.status === "paused" && goal.budget !== undefined && goal.spent >= goal.budget;
 var needsHuman = (goal) => !isOver(goal) && (goal.status === "awaiting_approval" || limitReached(goal) || goal.steps.some((step) => step.ask));
-function parseLimit(typed) {
-  const text = typed.trim().replace(/^\$/, "").trim();
-  if (!text)
-    return;
-  const amount = Number(text);
-  return amount > 0 && Number.isFinite(amount) ? amount : NaN;
-}
 var NEEDS_YOU = { label: "Needs you", like: "waiting_human" };
 var GOAL_LOOKS = {
   planning: { label: "Planning", like: "working" },
@@ -1554,14 +1591,23 @@ var hostLines = (kit, item) => [
   kit.small(dots(`#${item.number}`, item.author, ago(item.createdAt, kit.now), item.draft && "Draft")),
   badges(kit.ui, item.labels)
 ];
+function auditRow(kit, acts, act) {
+  const { ui, narrow, on } = kit;
+  const audit = auditOf(acts.actions, acts.findings);
+  const latest = audit.latest;
+  const button = audit.working ? null : ui.button({ key: "audit:start", text: "Audit", label: "Audit the codebase", size: "small", variant: "neutral", onPress: on(act.startAudit) });
+  return kit.listRow({ key: "audit", ...kit.pressable("Codebase audit", act.audit) }, ui.icon("magnifying-glass", { size: 16, color: "icon-weak" }), [kit.title("Codebase audit"), latest && latest.state !== "done" ? statusRow(ui, latest, audit.all, 11) : kit.small(auditLine(audit)), narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null], [narrow ? null : button]);
+}
 function drawIssues(kit, data, act) {
   const { ui, on } = kit;
   const { items, acts } = data;
   const body = (children) => ui.col({ key: "body:issues", w: "full", grow: 1, minH: 0, scrollY: true }, children);
   if (!items)
     return body([ui.col({ w: "full", grow: 1, center: true, py: 48 }, [ui.loader({ size: 16 })])]);
+  const audit = acts ? auditRow(kit, acts, act) : null;
   if (items.problem)
     return body([
+      audit,
       kit.message("info", items.signIn ? "Not signed in" : "The issues did not load", items.problem, items.signIn ? ui.button({ key: "issues-signin", text: "Sign in", size: "small", variant: "neutral", onPress: on(act.signIn) }) : ui.button({ key: "issues-retry", text: "Try again", size: "small", variant: "neutral", onPress: on(act.reload) }))
     ]);
   const head = kit.strip({ key: "issues-head", direction: "row", gap: 8, px: 16, py: 6, align: "center" }, [
@@ -1569,8 +1615,8 @@ function drawIssues(kit, data, act) {
     ui.iconButton({ key: "issues-reload", icon: "refresh", variant: "ghost-muted", size: "small", label: "Read the issues again", help: "Read the issues again", onPress: on(act.reload) })
   ]);
   if (!items.issues.length)
-    return body([head, kit.message("info", "No open issues", "Open issues of the repository appear here")]);
-  return body([head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))]);
+    return body([audit, head, kit.message("info", "No open issues", "Open issues of the repository appear here")]);
+  return body([audit, head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))]);
 }
 function drawOtherPulls(kit, data, entries, act) {
   const others = otherPulls(data.items, entries);
@@ -1588,6 +1634,7 @@ function createItems(ctx, ui, host) {
   const System = ctx.GetService("System");
   const changed = ctx.CreateSignal();
   const instruction = ctx.CreateEditor();
+  const limit = ctx.CreateEditor();
   const { muted, heading, note, card } = fileParts(ui);
   const reason = (error) => error instanceof Error ? error.message : String(error);
   const details = new Map;
@@ -1609,13 +1656,17 @@ function createItems(ctx, ui, host) {
   let issue;
   const toggled = new Set;
   let starting;
-  const start = (feed, target, kind, back) => {
-    const acts = host.data(feed).acts;
-    starting = { feed, target, kind, role: acts?.roles.find((item) => item.kind === kind)?.standard ?? "", post: acts?.post[kind] ?? false, sending: false, back };
+  const openStart = (next) => {
+    const acts = host.data(next.feed).acts;
+    starting = { ...next, role: acts?.roles.find((item) => item.kind === next.kind)?.standard ?? "", post: (next.target && acts?.post[next.kind]) ?? false, sending: false };
     instruction.SetText("");
+    limit.SetText("");
     Dialog.Open(START2);
-    read(feed, target);
+    if (next.target)
+      read(next.feed, next.target);
   };
+  const start = (feed, target, kind, back) => openStart({ feed, target, kind, back });
+  const startProject = (feed, finding, back) => openStart({ feed, kind: finding ? "fix" : "audit", finding, back });
   const leaveStart = () => {
     const from = starting;
     if (!from)
@@ -1630,25 +1681,31 @@ function createItems(ctx, ui, host) {
     const mine = starting;
     if (!mine || mine.sending)
       return;
+    const { feed, target, finding, kind } = mine;
+    const budget = kind === "audit" ? parseLimit(limit.Text()) : undefined;
+    if (Number.isNaN(budget))
+      return;
     mine.sending = true;
     changed.Fire();
-    const { feed, target, kind } = mine;
     const typed = instruction.Text().trim();
+    const what = target ? `#${target.number}` : finding?.id ?? "the codebase";
     try {
       const { agent } = await feed.run("startAction", {
         kind,
-        number: target.number,
+        ...target ? { number: target.number } : {},
+        ...finding ? { finding: finding.id } : {},
         ...mine.role ? { role: mine.role } : {},
         ...typed ? { instruction: typed } : {},
-        ...kind === "implement" ? {} : { post: mine.post }
+        ...budget === undefined ? {} : { budget },
+        ...target && kind !== "implement" ? { post: mine.post } : {}
       });
-      Toast.Success(`${agent} is ${KINDS[kind].doing} #${target.number}`);
+      Toast.Success(`${agent} is ${KINDS[kind].doing} ${what}`);
       if (starting === mine) {
         Dialog.Close();
         leaveStart();
       }
     } catch (error) {
-      Toast.Error(`Could not ${KINDS[kind].label.toLowerCase()} #${target.number}`, reason(error));
+      Toast.Error(`Could not ${KINDS[kind].label.toLowerCase()} ${what}`, reason(error));
       mine.sending = false;
       changed.Fire();
     }
@@ -1666,16 +1723,18 @@ function createItems(ctx, ui, host) {
       const mine = starting;
       if (!mine)
         return null;
-      const { feed, target, kind } = mine;
+      const { feed, target, finding, kind } = mine;
       const acts = host.data(feed).acts;
       const roles = acts?.roles.find((item) => item.kind === kind)?.roles ?? [];
-      const owner = kind === "fix" ? target.entry?.agent : undefined;
-      const detail = details.get(keyOf(feed, target))?.detail;
+      const owner = kind === "fix" ? target?.entry?.agent : undefined;
+      const detail = target && details.get(keyOf(feed, target))?.detail;
+      const about = target?.title ?? finding?.title;
+      const title = target ? `${KINDS[kind].label} ${target.on === "issue" ? "issue" : "PR"} #${target.number}` : finding ? `Fix finding ${finding.id}` : "Audit the codebase";
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
-          ui.text(`${KINDS[kind].label} ${target.on === "issue" ? "issue" : "PR"} #${target.number}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
-          ui.text(fitted(target.title, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }),
-          ui.text(startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
+          ui.text(title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
+          about ? ui.text(fitted(about, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }) : null,
+          ui.text(finding ? FINDING_HINT : startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true })
         ]),
         detail?.writer === false ? note(noWriteAccess(detail.author), "warning") : null,
         roles.length && !owner ? ui.row({ w: "full", gap: 12, align: "center" }, [
@@ -1693,7 +1752,11 @@ function createItems(ctx, ui, host) {
           })
         ]) : null,
         ui.field({ key: "start-instruction", w: "full", minH: 72, maxH: 200, editor: instruction, multiline: true, placeholder: "Anything to add (optional)", label: "Instruction", onSubmit: view.Handler(() => void submit()) }),
-        kind === "implement" ? null : ui.checkbox({
+        kind === "audit" ? ui.col({ w: "full", gap: 6 }, [
+          ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
+          ui.field({ key: "start-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: view.Handler(() => void submit()) })
+        ]) : null,
+        !target || kind === "implement" ? null : ui.checkbox({
           key: "start-post",
           text: POST_CHECKBOX[kind],
           checked: mine.post,
@@ -1789,7 +1852,7 @@ function createItems(ctx, ui, host) {
     const link = (key, text, run, variant = "ghost") => ui.button({ key, text, size: "small", variant, onPress: on(run) });
     const prose = (source) => ui.markdown({ source, size: "normal" });
     const finding = (item) => ui.col({ key: `finding:${item.id}`, w: "full", gap: 2 }, [
-      ui.text(fitted(`${item.id} · ${item.priority} · ${item.title}${item.state === "fixed" ? " · fixed" : ""}`, 36), { size: 13, lineHeight: 18, weight: "medium", color: item.state === "fixed" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
+      ui.text(fitted([item.id, item.priority, item.title, findingState(item)].filter(Boolean).join(" · "), 36), { size: 13, lineHeight: 18, weight: "medium", color: findingState(item) && item.state !== "rejected" ? "text-muted" : "text-strong", wrap: true, selectable: true }),
       item.file ? muted(fitted(item.line ? `${item.file}:${item.line}` : item.file, 36), { selectable: true }) : null,
       prose(item.body),
       item.fix ? prose(`Suggested fix: ${item.fix}`) : null
@@ -1938,8 +2001,11 @@ function createItems(ctx, ui, host) {
       menu: (target, place) => void menu(feed, target, place, () => host.closed()),
       browser: host.browser,
       reload: () => void host.reload(feed, true),
-      signIn: host.signIn
+      signIn: host.signIn,
+      audit: () => host.audit(feed),
+      startAudit: () => startProject(feed, undefined, () => host.closed())
     }),
+    startProject,
     openIssue,
     read,
     detail: (feed, target) => details.get(keyOf(feed, target))?.detail,
@@ -1948,6 +2014,186 @@ function createItems(ctx, ui, host) {
     buttons,
     version: () => changed.Version()
   };
+}
+
+// src/gui/audit.ts
+var DIALOG = "audit";
+function createAudit(ctx, ui, host) {
+  const Dialog = ctx.GetService("Dialog");
+  const Toast = ctx.GetService("Toast");
+  const System = ctx.GetService("System");
+  const changed = ctx.CreateSignal();
+  const { muted, heading, card } = fileParts(ui);
+  const reason = (error) => error instanceof Error ? error.message : String(error);
+  const money = (value) => `$${value.toFixed(2)}`;
+  let shown;
+  const picked = new Set;
+  const toggled = new Set;
+  let creating = false;
+  const toggle = (set, key) => {
+    if (!set.delete(key))
+      set.add(key);
+    changed.Fire();
+  };
+  const open = (feed) => {
+    if (shown?.feed !== feed)
+      picked.clear();
+    shown = { feed };
+    Dialog.Open(DIALOG);
+    host.reload(feed);
+  };
+  const close = () => {
+    shown = undefined;
+    Dialog.Close();
+  };
+  const createIssues = async (feed, ids, back) => {
+    if (creating)
+      return;
+    creating = true;
+    changed.Fire();
+    try {
+      let made = await feed.run("createIssues", { ids }, 120);
+      if (made.ask) {
+        const sure = await Dialog.ConfirmAsync({ title: "Create a public issue?", body: publicQuestion(made.ask), confirmLabel: "Create public issue" });
+        back();
+        if (!sure)
+          made = { created: [] };
+        else
+          made = await feed.run("createIssues", { ids, publicOK: true }, 120);
+      }
+      if (made.created.length)
+        Toast.Success(made.created.length === 1 ? `Created issue #${made.created[0].number}` : `Created ${made.created.length} issues`);
+      if (made.problem)
+        Toast.Error("Could not create every issue", made.problem);
+      else if (made.created.length)
+        picked.clear();
+    } catch (error) {
+      Toast.Error("Could not create the issue", reason(error));
+    }
+    creating = false;
+    changed.Fire();
+    await host.reload(feed);
+  };
+  const change = async (feed, input, done, failed) => {
+    try {
+      await feed.run("dismissFinding", input);
+      Toast.Success(done);
+    } catch (error) {
+      Toast.Error(failed, reason(error));
+    }
+    await host.reload(feed);
+  };
+  const dismiss = async (feed, finding, back) => {
+    const typed = await Dialog.PromptAsync({ title: `Dismiss ${finding.id}?`, body: "Later audits leave it out. Say why.", placeholder: "Reason", confirmLabel: "Dismiss" });
+    back();
+    if (typed?.trim())
+      await change(feed, { id: finding.id, reason: typed.trim() }, `Dismissed ${finding.id}`, `Could not dismiss ${finding.id}`);
+  };
+  const on = (view, run) => view.Handler(() => run());
+  const link = (view, key, text, run, variant = "ghost") => ui.button({ key, text, size: "small", variant, onPress: on(view, run) });
+  const ways = (view, { feed, leave }, action) => [
+    link(view, `session:${action.id}`, `Go to ${action.agent}`, () => (leave(), host.session(feed, action.sessionID, action.agent))),
+    action.taskID ? link(view, `task:${action.id}`, "Open task", () => (leave(), host.task(feed))) : null,
+    action.pr ? link(view, `pr:${action.id}`, `Open PR #${numberIn(action.pr)}`, () => (leave(), host.pull(feed, { number: numberIn(action.pr), url: action.pr, title: action.title }))) : null
+  ];
+  const run = (view, where, action) => {
+    const result = action.result;
+    const unfolded = !!result && action.id === where.audit.handedIn?.id !== toggled.has(action.id);
+    const fold = unfolded ? "Hide summary" : "Show summary";
+    return card(`run:${action.id}`, [
+      ui.col({ w: "full", gap: 8, px: 12, py: 10 }, [
+        statusRow(ui, action, where.audit.all, 13, ui.row({ gap: 4, align: "center" }, [
+          muted(age(action.finishedAt ?? action.startedAt, System.Now()), { wrap: false }),
+          result ? ui.iconButton({ key: `summary:${action.id}`, icon: unfolded ? "chevron-down" : "chevron-right", variant: "ghost-muted", size: "small", label: fold, help: fold, onPress: on(view, () => toggle(toggled, action.id)) }) : null
+        ])),
+        action.spent !== undefined && action.budget !== undefined ? muted(`${money(action.spent)} of ${money(action.budget)} used`) : null,
+        action.instruction ? muted(fitted(`Instruction: ${action.instruction}`, 36)) : null,
+        ...unfolded ? [ui.markdown({ source: result.summary, size: "normal" }), muted("Checked"), ui.markdown({ source: result.checked, size: "normal" })] : [],
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, ways(view, where, action))
+      ])
+    ]);
+  };
+  const finding = (view, where, item) => {
+    const { feed, audit, back, leave } = where;
+    const open = item.state === "open";
+    const unfolded = toggled.has(`finding:${item.id}`);
+    const fix = audit.fix(item.id);
+    const head = `${item.id} · ${item.priority}`;
+    const place = item.file && (item.line ? `${item.file}:${item.line}` : item.file);
+    return card(`finding:${item.id}`, [
+      ui.col({ w: "full", gap: 6, px: 12, py: 10 }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          open && !item.issue ? ui.checkbox({ key: `pick:${item.id}`, text: head, checked: picked.has(item.id), onChange: on(view, () => toggle(picked, item.id)) }) : muted(head, { wrap: false }),
+          item.security ? ui.badge({ text: "security", variant: "subtle" }) : null,
+          open ? null : muted(item.state)
+        ]),
+        ui.text(fitted(item.title, 34), { size: 13, lineHeight: 18, weight: "medium", color: open ? "text-strong" : "text-muted", wrap: true, selectable: true }),
+        place ? muted(fitted(place, 34), { selectable: true }) : null,
+        item.dismissed ? muted(fitted(`Dismissed: ${item.dismissed}`, 34)) : null,
+        ...unfolded ? [ui.markdown({ source: item.body, size: "normal" }), item.fix ? ui.markdown({ source: `Suggested fix: ${item.fix}`, size: "normal" }) : null] : [],
+        fix ? statusRow(ui, fix, audit.all, 11) : null,
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 4, align: "center" }, [
+          link(view, `details:${item.id}`, unfolded ? "Hide details" : "Details", () => toggle(toggled, `finding:${item.id}`)),
+          item.issue ? link(view, `issue:${item.id}`, `Open issue #${item.issue.number}`, () => (leave(), host.issue(feed, { ...item.issue, title: item.title }))) : open ? link(view, `create:${item.id}`, "Create issue", () => void createIssues(feed, [item.id], back), "neutral") : null,
+          open && fix?.state !== "working" ? link(view, `fix:${item.id}`, "Fix", () => host.start(feed, item, back), "neutral") : null,
+          open && fix?.state !== "working" ? link(view, `dismiss:${item.id}`, "Dismiss", () => void dismiss(feed, item, back)) : null,
+          item.state === "dismissed" ? link(view, `reopen:${item.id}`, "Reopen", () => void change(feed, { id: item.id, reopen: true }, `Reopened ${item.id}`, `Could not reopen ${item.id}`)) : null,
+          ...fix ? ways(view, where, fix) : []
+        ])
+      ])
+    ]);
+  };
+  ctx.AddDialog({
+    id: DIALOG,
+    size: "x-large",
+    onDismiss: () => {
+      shown = undefined;
+      host.closed();
+    },
+    render: (view) => {
+      changed.Version();
+      host.version();
+      const mine = shown;
+      if (!mine)
+        return null;
+      const { feed } = mine;
+      host.seen(feed);
+      const acts = host.data(feed).acts;
+      const audit = auditOf(acts?.actions ?? [], acts?.findings ?? {});
+      const where = {
+        feed,
+        audit,
+        back: () => {
+          if (shown === mine)
+            Dialog.Open(DIALOG);
+        },
+        leave: close
+      };
+      const runs = [...new Set([audit.latest, audit.handedIn])].filter((action) => action !== undefined);
+      const chosen = audit.open.filter((item) => picked.has(item.id) && !item.issue);
+      const older = toggled.has("closed");
+      return ui.col({ w: "full", h: "full", minH: 0, gap: 12, px: 20, pt: 16, pb: 20 }, [
+        ui.col({ w: "full", gap: 4 }, [
+          ui.text("Codebase audit", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
+          muted(auditLine(audit))
+        ]),
+        ui.col({ key: "audit-scroll", w: "full", grow: 1, minH: 0, shrink: true, scrollY: true, gap: 12 }, [
+          acts ? null : ui.row({ w: "full", justify: "center", py: 16 }, [ui.loader({ size: 16 })]),
+          ...runs.map((action) => run(view, where, action)),
+          audit.open.length ? heading(count(audit.open.length, "open finding")) : audit.handedIn ? muted("No open findings.") : null,
+          ...audit.open.map((item) => finding(view, where, item)),
+          audit.closed.length ? ui.row({ w: "full" }, [link(view, "closed-findings", `${older ? "Hide" : "Show"} ${audit.closed.length} fixed or dismissed`, () => toggle(toggled, "closed"))]) : null,
+          ...older ? audit.closed.map((item) => finding(view, where, item)) : []
+        ]),
+        ui.frame({ w: "full", direction: "row", wrap: true, gap: 8, justify: "end", align: "center" }, [
+          ui.button({ key: "audit-close", text: "Close", variant: "neutral", onPress: on(view, () => (close(), host.closed())) }),
+          chosen.length ? ui.button({ key: "audit-issues", text: `Create ${count(chosen.length, "issue")}`, variant: "neutral", loading: creating, onPress: on(view, () => void createIssues(feed, chosen.map((item) => item.id), where.back)) }) : null,
+          acts && !audit.working ? ui.button({ key: "audit-start", text: audit.latest ? "Audit again" : "Audit", variant: "primary", onPress: on(view, () => host.start(feed, undefined, where.back)) }) : null
+        ])
+      ]);
+    }
+  });
+  return { open };
 }
 
 // src/gui/notify.ts
@@ -2564,22 +2810,29 @@ function createPullSettings(ctx, ui, input) {
     await load(feed);
   };
   const toggle = (feed, key, title, description) => ui.settingsRow({ key: `row:pulls-${key}`, id: key === "review" ? "pulls" : `pulls-${key}`, title, description }, ui.switch({ key: `pulls-${key}`, label: title, checked: loaded[key], onChange: (event) => void set(feed, { [key]: !!event.checked }) }));
+  const number = (feed, key, title, description, choices) => {
+    const id = key === "perDay" ? "pulls-per-day" : "pulls-rounds";
+    return ui.settingsRow({ key: `row:${id}`, id, title, description }, ui.select({
+      key: id,
+      label: title,
+      value: String(loaded[key]),
+      options: [...new Set([...choices, loaded[key]])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
+      onChange: (event) => void set(feed, { [key]: Number(event.value) })
+    }));
+  };
   const section = (feed) => {
     if (!feed || !loaded && !failed)
       return null;
     if (!loaded)
       return ui.settingsList({ key: "pulls", title: "Pull requests" }, [ui.settingsRow({ key: "row:pulls-review", id: "pulls", title: "Pull requests", description: failed })]);
-    const { review, perDay, spent, repository, problem, passed } = loaded;
+    const { review, fix, spent, repository, problem, passed } = loaded;
+    const on = review || fix;
     return ui.settingsList({ key: "pulls", title: "Pull requests" }, [
-      toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, review && problem, review && passed)),
-      review ? toggle(feed, "post", "Post those reviews", "Each one goes on its pull request as a comment") : null,
-      review ? ui.settingsRow({ key: "row:pulls-per-day", id: "pulls-per-day", title: "Automatic starts a day, at most", description: spent ? "Today's are used up" : "In this project" }, ui.select({
-        key: "pulls-per-day",
-        label: "Automatic starts a day, at most",
-        value: String(perDay),
-        options: [...new Set([1, 2, 3, 5, 10, 20, 50, perDay])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
-        onChange: (event) => void set(feed, { perDay: Number(event.value) })
-      })) : null
+      toggle(feed, "review", "Review them by itself", dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, on && problem, on && passed)),
+      toggle(feed, "fix", "Review and fix until clean", "Findings of a review go to the pull request's agent or a fixer, then it is reviewed again. P3 findings do not hold it up."),
+      fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
+      on ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
+      on ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null
     ]);
   };
   return { load, reset, section };
@@ -2589,9 +2842,11 @@ function createPullSettings(ctx, ui, input) {
 var RULE_DIALOG = "rule";
 var WEEK = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
 var EVENTS = [["issue", "A new issue"], ["ci", "CI fails on a branch"], ["daily", "A time of day"], ["hours", "Every few hours"]];
+var ASKED_NAME = "Label or comment";
 var HINTS = {
   issue: "{title}, {number} and {url} stand for the issue. Its text is added below the task.",
   ci: "{branch}, {check}, {title} and {url} stand for the failure.",
+  asked: "",
   daily: "",
   hours: ""
 };
@@ -2601,6 +2856,8 @@ var whenWords = (trigger) => {
     return trigger.label ? `New issue labelled ${trigger.label}` : "New issue";
   if (trigger.type === "ci")
     return `CI fails on ${trigger.branch ?? "the default branch"}`;
+  if (trigger.type === "asked")
+    return "A label or a /board comment";
   if (trigger.type === "hours")
     return trigger.hours === 1 ? "Every hour" : `Every ${trigger.hours} hours`;
   const days = WEEK.filter(([day]) => trigger.days.includes(day)).map(([, name]) => name);
@@ -2633,9 +2890,12 @@ function createRuleSettings(ctx, ui, input) {
   const branch = ctx.CreateEditor();
   const time = ctx.CreateEditor();
   const text = ctx.CreateEditor();
+  const people = ctx.CreateEditor();
+  const limit = ctx.CreateEditor();
+  const labels = { implement: ctx.CreateEditor(), investigate: ctx.CreateEditor(), review: ctx.CreateEditor(), fix: ctx.CreateEditor() };
   let loaded;
   let failed = "";
-  let draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false };
+  let draft = { type: "issue", days: [], hours: 24, role: "", perDay: 5, anyone: false, post: true, audit: false };
   let saving = false;
   const usable = () => input.roles().filter((role) => !role.hidden);
   const load = async (feed) => {
@@ -2680,8 +2940,14 @@ function createRuleSettings(ctx, ui, input) {
       hours: trigger?.type === "hours" ? trigger.hours : 24,
       role: rule?.role ?? (usable().find((role) => role.name === "Worker") ?? usable()[0])?.id ?? "",
       perDay: rule?.perDay ?? 5,
-      anyone: rule?.anyone ?? false
+      anyone: rule?.anyone ?? false,
+      post: trigger?.type === "asked" ? trigger.post : true,
+      audit: rule?.audit ?? false
     };
+    limit.SetText(rule?.budget === undefined ? "" : String(rule.budget));
+    people.SetText(trigger?.type === "asked" ? trigger.people.join(", ") : "");
+    for (const kind of ASK_KINDS)
+      labels[kind].SetText(trigger?.type === "asked" ? trigger.labels[kind] : ASK_LABELS[kind]);
     name.SetText(rule?.name ?? "");
     label.SetText(trigger?.type === "issue" ? trigger.label ?? "" : "");
     branch.SetText(trigger?.type === "ci" ? trigger.branch ?? "" : "");
@@ -2696,9 +2962,19 @@ function createRuleSettings(ctx, ui, input) {
       return { type: "ci", ...branch.Text().trim() ? { branch: branch.Text().trim() } : {} };
     if (draft.type === "daily")
       return { type: "daily", time: time.Text().trim(), days: draft.days };
-    return { type: "hours", hours: draft.hours };
+    if (draft.type === "hours")
+      return { type: "hours", hours: draft.hours };
+    return {
+      type: "asked",
+      labels: Object.fromEntries(ASK_KINDS.map((kind) => [kind, labels[kind].Text().trim()])),
+      people: people.Text().split(/[\s,]+/).filter(Boolean),
+      post: draft.post
+    };
   };
-  const ready = () => !!name.Text().trim() && !!text.Text().trim() && !!draft.role && (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()));
+  const asked = () => draft.type === "asked";
+  const scheduled = () => draft.type === "daily" || draft.type === "hours";
+  const auditing = () => draft.audit && scheduled();
+  const ready = () => !!name.Text().trim() && (asked() || (auditing() ? !Number.isNaN(parseLimit(limit.Text())) : !!text.Text().trim() && !!draft.role)) && (draft.type !== "daily" || /^([01]?\d|2[0-3]):[0-5]\d$/.test(time.Text().trim()));
   const save = async () => {
     const feed = input.feed();
     if (!feed || saving || !ready())
@@ -2706,7 +2982,17 @@ function createRuleSettings(ctx, ui, input) {
     saving = true;
     input.changed();
     try {
-      await feed.run("saveRule", { ...draft.id ? { id: draft.id } : {}, name: name.Text().trim(), trigger: trigger(), role: draft.role, task: text.Text().trim(), perDay: draft.perDay, anyone: draft.type === "issue" && draft.anyone });
+      const budget = auditing() ? parseLimit(limit.Text()) : undefined;
+      await feed.run("saveRule", {
+        ...draft.id ? { id: draft.id } : {},
+        name: name.Text().trim(),
+        trigger: trigger(),
+        role: asked() || auditing() ? "" : draft.role,
+        task: asked() ? "" : text.Text().trim(),
+        perDay: draft.perDay,
+        anyone: draft.type === "issue" && draft.anyone,
+        ...auditing() ? { audit: true, ...budget === undefined ? {} : { budget } } : {}
+      });
       Toast.Success("Rule saved");
       Dialog.Close();
     } catch (error) {
@@ -2734,6 +3020,19 @@ function createRuleSettings(ctx, ui, input) {
           ui.text(ANYONE, { size: 12, lineHeight: 16, color: draft.anyone ? "status-warning" : "text-muted", wrap: true })
         ])
       ];
+    if (draft.type === "asked") {
+      const labelled = (on, heading) => titled(heading, ui.col({ w: "full", gap: 6 }, ASK_KINDS.filter((kind) => ASK_ON[kind] === on).map((kind) => ui.row({ w: "full", gap: 8, align: "center" }, [
+        ui.text(KINDS[kind].label, { size: 13, lineHeight: 16, color: "text-strong", w: 80, shrink: false }),
+        ui.field({ key: `rule-label-${kind}`, grow: 1, shrink: true, minW: 0, editor: labels[kind], placeholder: "No label", label: `Label for ${KINDS[kind].label}`, onSubmit })
+      ]))));
+      return [
+        ui.text("People with write access add a label, or write a comment that starts with /board implement, investigate, review or fix. Words after the command are the instruction.", { size: 12, lineHeight: 16, color: "text-muted", wrap: true }),
+        labelled("issue", "Labels on issues"),
+        labelled("pr", "Labels on pull requests"),
+        titled("Others who may ask", ui.field({ key: "rule-people", w: "full", editor: people, placeholder: "User names, separated by commas", label: "Others who may ask", onSubmit })),
+        ui.checkbox({ key: "rule-post", text: "Post the result on the issue or PR", checked: draft.post, onChange: (event) => change({ post: !!event.checked }) })
+      ];
+    }
     if (draft.type === "ci")
       return [titled("Branch", ui.field({ key: "rule-branch", w: "full", editor: branch, placeholder: "Default branch", label: "Branch", onSubmit }))];
     if (draft.type === "hours")
@@ -2755,12 +3054,14 @@ function createRuleSettings(ctx, ui, input) {
       input.version();
       const submit = view.Handler(() => void save());
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
-        ui.text(draft.id ? "Edit rule" : "Add rule", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong" }),
-        ui.field({ key: "rule-name", w: "full", editor: name, placeholder: "Name", label: "Name", onSubmit: submit }),
-        choice("rule-event", "When", draft.type, EVENTS, (value) => change({ type: value })),
+        ui.text(asked() ? "Labels and comments" : draft.id ? "Edit rule" : "Add rule", { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading" }),
+        asked() ? null : ui.field({ key: "rule-name", w: "full", editor: name, placeholder: "Name", label: "Name", onSubmit: submit }),
+        asked() ? null : choice("rule-event", "When", draft.type, EVENTS, (value) => change({ type: value })),
         ...eventFields(submit),
-        choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
-        ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: "What the agent should do", label: "Task", onSubmit: submit }),
+        scheduled() ? ui.checkbox({ key: "rule-audit", text: "Audit the codebase", checked: draft.audit, onChange: (event) => change({ audit: !!event.checked }) }) : null,
+        auditing() ? titled("Spending limit in dollars", ui.field({ key: "rule-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: submit })) : null,
+        asked() || auditing() ? null : choice("rule-role", "Role", draft.role, usable().map((role) => [role.id, role.name]), (role) => change({ role })),
+        asked() ? null : ui.field({ key: "rule-task", w: "full", minH: 100, maxH: 240, editor: text, multiline: true, placeholder: auditing() ? "Anything to add (optional)" : "What the agent should do", label: auditing() ? "Instruction" : "Task", onSubmit: submit }),
         HINTS[draft.type] ? ui.text(HINTS[draft.type], { size: 12, lineHeight: 16, color: "text-muted", wrap: true }) : null,
         choice("rule-per-day", "Agents a day, at most", String(draft.perDay), numbers([1, 2, 3, 5, 10, 20, 50], draft.perDay), (value) => change({ perDay: Number(value) })),
         ui.row({ w: "full", gap: 8, justify: "end" }, [
@@ -2788,16 +3089,19 @@ function createRuleSettings(ctx, ui, input) {
     else if (picked === "delete" && await Dialog.ConfirmAsync({ title: `Delete "${rule.name}"?`, body: "Agents it has started go on.", confirmLabel: "Delete rule", destructive: true }))
       await act(feed, "removeRule", { id: rule.id }, `Deleted "${rule.name}"`, "Could not delete the rule");
   };
+  const lastRow = (feed, rule) => {
+    const last = rule.last;
+    return last ? ui.settingsRow({ key: `row:run:${rule.id}`, id: `rule-run:${rule.id}`, title: `${last.text} · ${ago(last.at, System.Now())}`, description: lastWords(rule) }, last.status === "failed" ? ui.button({ key: `rule-retry:${rule.id}`, text: "Try again", variant: "neutral", onPress: () => void run(feed, rule, last.id) }) : last.sessionID && last.state !== "gone" ? ui.button({ key: `rule-open:${rule.id}`, text: "Open", label: `Open ${last.agent}`, variant: "neutral", onPress: () => input.open(feed, last.sessionID, last.agent ?? "This run") }) : undefined) : null;
+  };
   const rows = (feed, rule) => {
     const now = System.Now();
-    const last = rule.last;
     const next = rule.next === undefined ? "" : `Next in ${age(now, rule.next)}`;
     return [
       ui.settingsRow({
         key: `row:rule:${rule.id}`,
         id: `rule:${rule.id}`,
         title: rule.name,
-        description: dots(whenWords(rule.trigger), rule.roleName, rule.anyone && "Anyone's issues", rule.waiting > 0 && `${rule.waiting} waiting`, next, rule.problem, !last && rule.passed && `Passed over: ${rule.passed}`)
+        description: dots(whenWords(rule.trigger), rule.audit ? "Codebase audit" : rule.roleName, rule.anyone && "Anyone's issues", rule.waiting > 0 && `${rule.waiting} waiting`, next, rule.problem, !rule.last && rule.passed && `Passed over: ${rule.passed}`)
       }, ui.row({ gap: 8, align: "center" }, [
         ui.switch({
           key: `rule-on:${rule.id}`,
@@ -2807,19 +3111,41 @@ function createRuleSettings(ctx, ui, input) {
         }),
         ui.iconButton({ key: `rule:${rule.id}`, icon: "dot-grid", label: `Options for ${rule.name}`, variant: "ghost", menuTrigger: true, onPress: () => void menu(feed, rule) })
       ])),
-      last ? ui.settingsRow({ key: `row:run:${rule.id}`, id: `rule-run:${rule.id}`, title: `${last.text} · ${ago(last.at, now)}`, description: lastWords(rule) }, last.status === "failed" ? ui.button({ key: `rule-retry:${rule.id}`, text: "Try again", variant: "neutral", onPress: () => void run(feed, rule, last.id) }) : last.sessionID && last.state !== "gone" ? ui.button({ key: `rule-open:${rule.id}`, text: "Open", label: `Open ${last.agent}`, variant: "neutral", onPress: () => input.open(feed, last.sessionID, last.agent ?? "This run") }) : undefined) : null
+      lastRow(feed, rule)
     ];
+  };
+  const askedRule = () => loaded?.rules.find((rule) => rule.trigger.type === "asked");
+  const turn = (feed, rule, on) => rule ? act(feed, "setRule", { id: rule.id, enabled: on }, on ? "Labels and comments on" : "Labels and comments off", "Could not change the setting") : act(feed, "saveRule", { name: ASKED_NAME, trigger: { type: "asked", labels: ASK_LABELS, people: [], post: true }, role: "", task: "", perDay: 5, anyone: false }, "Labels and comments on", "Could not change the setting");
+  const asks = (feed) => {
+    if (!feed || !loaded)
+      return null;
+    const rule = askedRule();
+    return ui.settingsList({ key: "asks", title: "Labels and comments" }, [
+      ui.settingsRow({
+        key: "row:asks",
+        id: "asks",
+        title: "Start work when asked",
+        description: dots("A label such as board:implement, or a /board comment, from people with write access", loaded.repository, rule?.enabled && rule.problem)
+      }, ui.switch({ key: "asks", label: "Start work when asked", checked: !!rule?.enabled, onChange: (event) => void turn(feed, rule, !!event.checked) })),
+      rule ? ui.settingsRow({
+        key: "row:asks-more",
+        id: "asks-more",
+        title: "Labels, people and daily limit",
+        description: dots(`${rule.perDay} agents a day, at most`, rule.waiting > 0 && `${rule.waiting} waiting`, rule.passed && `Passed over: ${rule.passed}`)
+      }, ui.button({ key: "asks-edit", text: "Edit", label: "Edit labels, people and daily limit", variant: "neutral", onPress: () => edit(rule) })) : null,
+      rule ? lastRow(feed, rule) : null
+    ]);
   };
   const section = (feed) => {
     if (!feed || !loaded && !failed)
       return null;
     const where = loaded && dots(`Rules of ${loaded.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? loaded.folder}`, loaded.repository);
     return ui.settingsList({ key: "rules", title: "Start agents on events" }, [
-      ...(loaded?.rules ?? []).flatMap((rule) => rows(feed, rule)),
+      ...(loaded?.rules ?? []).filter((rule) => rule.trigger.type !== "asked").flatMap((rule) => rows(feed, rule)),
       ui.settingsRow({ key: "row:rules", id: "rules", title: "Add rule", description: failed || where || "" }, ui.button({ key: "add-rule", text: "Add rule", variant: "neutral", disabled: !loaded, onPress: () => edit() }))
     ]);
   };
-  return { load, reset, section };
+  return { load, reset, asks, section };
 }
 
 // src/gui/settings.ts
@@ -3237,7 +3563,8 @@ function addSettings(ctx, ui, input) {
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host", keywords: "footer attribution signature pull request issue comment review" },
       { id: "pulls", title: "Pull requests", description: "Review them by itself", keywords: "pull request automatic review merge fix" },
-      { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" }
+      { id: "asks", title: "Labels and comments", description: "Start work when asked on an issue or pull request", keywords: "label comment /board implement investigate review fix automatic" },
+      { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron audit" }
     ],
     render: () => {
       changed.Version();
@@ -3310,6 +3637,7 @@ function addSettings(ctx, ui, input) {
           ui.settingsRow({ key: "row:templates", id: "templates", title: "Add template", description: templates ? "A saved task that starts an agent" : waiting }, ui.button({ key: "add-template", text: "Add template", variant: "neutral", disabled: !templates, onPress: () => edit() }))
         ]),
         pulls.section(feed),
+        rules.asks(feed),
         rules.section(feed)
       ]);
     }
@@ -4368,9 +4696,11 @@ function setup(ctx, ui) {
     if (sure)
       await act(feed, "deleteTask", { id: item.id }, `Deleted "${item.title}"`, "Could not delete the task");
   };
-  const aboutItem = (action) => ({ id: "about", title: `Open ${action.on === "issue" ? "issue" : "PR"} #${action.number}`, icon: action.on === "issue" ? "info" : "branch" });
+  const aboutItem = (action) => action.on === "project" ? { id: "about", title: "Open audit", icon: "magnifying-glass" } : { id: "about", title: `Open ${action.on === "issue" ? "issue" : "PR"} #${action.number}`, icon: action.on === "issue" ? "info" : "branch" };
   const openAbout = (feed, action) => {
-    if (action.on === "project" || !action.url || action.number === undefined)
+    if (action.on === "project")
+      return audit.open(feed);
+    if (!action.url || action.number === undefined)
       return;
     const target = { on: action.on, number: action.number, url: action.url, title: action.title };
     if (target.on === "issue")
@@ -4576,7 +4906,26 @@ function setup(ctx, ui) {
     },
     pull: (feed, target) => openPull(feed, target),
     goal: (feed, text) => goals.actions(feed).start(text),
+    audit: (feed) => audit.open(feed),
     signIn,
+    closed: back
+  });
+  const audit = createAudit(ctx, ui, {
+    data: (feed) => extras.of(feed),
+    version: () => changed.Version() + items.version(),
+    seen,
+    reload: async (feed) => void await Promise.all([extras.lists(feed), load(feed)]),
+    start: (feed, finding, back) => items.startProject(feed, finding, back),
+    issue: (feed, target) => items.openIssue(feed, { on: "issue", ...target }),
+    pull: (feed, target) => openPull(feed, { on: "pr", ...target }),
+    session: (feed, sessionID, agent) => openSession(feed, sessionID, agent),
+    task: (feed) => {
+      leaveWindow();
+      savedTab.Set("roadmap");
+      Layout.OpenPanel(PANEL);
+      changed.Fire();
+      load(feed);
+    },
     closed: back
   });
   const openPull = (feed, target) => {

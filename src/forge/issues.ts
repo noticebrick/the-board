@@ -50,6 +50,8 @@ export type Repo = {
   headRef(number: number): string
   /** Undefined when the host does not tell this account. */
   canWrite(item: Item): Promise<boolean | undefined>
+  /** Whether the board's account may push to the repository. */
+  pushes(): Promise<boolean | undefined>
   comment(on: On, number: number, body: string): Promise<string>
   create(title: string, body: string): Promise<{ number: number; url: string }>
   close(on: On, number: number): Promise<void>
@@ -101,6 +103,9 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
   const said = async (number: number) => (await all(api, `${repo}/issues/${number}/comments`, size)).map((row) => ({ author: row.user?.login ?? "unknown", body: row.body ?? "", createdAt: time(row.created_at), url: String(row.html_url ?? "") }))
   const comment = async (number: number, body: string) => String((await api.rest("POST", `${repo}/issues/${number}/comments`, { body }))?.html_url ?? "")
   return {
+    async pushes() {
+      return (await api.rest("GET", repo)).permissions?.push
+    },
     async list(on) {
       const rows = await all(api, on === "issue" ? `${repo}/issues?state=open${gitea ? "&type=issues" : ""}` : `${repo}/pulls?state=open`, size)
       return rows.filter((row) => on === "pr" || !row.pull_request).map((row) => item(row, on))
@@ -170,6 +175,12 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
   const notes = async (on: On, number: number) => (await all(api, `${at(on, number)}/notes?sort=asc`, "per_page")).filter((row) => !row.system)
   const comment = async (on: On, number: number, body: string) => link(on, number, (await api.rest("POST", `${at(on, number)}/notes`, { body })).id)
   return {
+    async pushes() {
+      const { permissions } = await api.rest("GET", project)
+      if (!permissions) return undefined
+      // 30 is Developer, the first level that may push.
+      return Math.max(permissions.project_access?.access_level ?? 0, permissions.group_access?.access_level ?? 0) >= 30
+    },
     async list(on) {
       return (await all(api, `${project}/${on === "issue" ? "issues" : "merge_requests"}?state=opened`, "per_page")).map((row) => item(row, on))
     },

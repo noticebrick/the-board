@@ -40,7 +40,14 @@ export type Finding = {
   fix?: string
   file?: string
   line?: number
-  state: "open" | "fixed" | "dismissed"
+  /** "rejected" by a fix, until a review has judged the reason; "withdrawn" once a review agreed with it. */
+  state: "open" | "fixed" | "rejected" | "withdrawn" | "dismissed"
+  /** Why a fix rejected it. */
+  reason?: string
+  /** It was rejected once already, which is not done twice. */
+  disputed?: boolean
+  /** When a fix called it fixed or rejected it, until a review has looked. */
+  claimed?: number
   /** The review it was first reported in. */
   round: number
   commit?: string
@@ -56,7 +63,7 @@ export type Finding = {
   creating?: number
 }
 
-export type Result = { summary: string; checked: string; findings: string[]; fixed: string[] }
+export type Result = { summary: string; checked: string; findings: string[]; fixed: string[]; rejected?: string[] }
 
 export type Action = {
   id: string
@@ -98,6 +105,8 @@ export type Action = {
   problem?: string
   /** The pull request an implement action opened. */
   pr?: string
+  /** The round of "Review and fix until clean" this belongs to, and how many there may be. */
+  loop?: { round: number; of: number }
 }
 
 /** The one action that fits, and the rest for the menu. */
@@ -108,7 +117,14 @@ export function actionsFor(on: "issue" | "pr", state: { reviewed?: boolean; brok
   return { more: ["review", "fix"] }
 }
 
-export const openFindings = (findings: Finding[]) => findings.filter((finding) => finding.state === "open").toSorted((a, b) => a.priority.localeCompare(b.priority))
+const stands = (finding: Finding) => finding.state === "open" || finding.state === "rejected"
+
+export const openFindings = (findings: Finding[]) => findings.filter(stands).toSorted((a, b) => a.priority.localeCompare(b.priority))
+
+/** What keeps a pull request from being clean: a P3 does not, and a fix nobody has reviewed still does. */
+export const blocking = (findings: Finding[]) => openFindings(findings.filter((finding) => finding.priority !== "P3").map((finding) => (finding.claimed ? { ...finding, state: "open" as const } : finding)))
+
+export const findingState = (finding: Finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state]
 
 const sameURL = (a: string | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
 
@@ -152,7 +168,7 @@ export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || 
 
 /** The colour of an action's dot: a finished review with findings still open asks for attention. */
 export const toneOf = (action: Action, findings: Finding[] = []) =>
-  action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => f.state === "open" && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
+  action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
 
 /** One line on what an action is doing or came to. */
 export function statusLine(action: Action, findings: Finding[] = []): string {
@@ -161,7 +177,8 @@ export function statusLine(action: Action, findings: Finding[] = []): string {
 
 function standing(action: Action, findings: Finding[]): string {
   const which = action.finding ? ` ${action.finding}` : ""
-  if (action.state === "working") return `${action.agent} is ${KINDS[action.kind].doing}${which}`
+  const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : ""
+  if (action.state === "working") return [`${action.agent} is ${KINDS[action.kind].doing}${which}`, round].filter(Boolean).join(" · ")
   if (action.state === "stopped") return `${action.agent} stopped: ${action.reason ?? "no result"}`
   const head = `${KINDS[action.kind].done[0]!.toUpperCase()}${KINDS[action.kind].done.slice(1)}${which} by ${action.agent}`
   if (action.kind === "implement" || action.finding) return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head
@@ -169,7 +186,7 @@ function standing(action: Action, findings: Finding[]): string {
   // A later audit reports what is new.
   if (action.kind === "audit") return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`
   const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
-  return [head, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
+  return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
 }
 
 export const POST_CHECKBOX: Record<ActionKind, string> = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" }
@@ -185,7 +202,7 @@ export function auditOf(actions: Action[], findings: Record<string, Finding[]>) 
     handedIn: runs.find((action) => action.result),
     working: runs.find((action) => action.state === "working"),
     open: openFindings(found),
-    closed: found.filter((finding) => finding.state !== "open"),
+    closed: found.filter((finding) => !stands(finding)),
     all: found,
     /** The newest fix of a finding. */
     fix: (id: string) => actions.find((action) => action.finding === id),
@@ -307,6 +324,7 @@ export function message(action: Action, findings: Finding[], { onLines, newer }:
     result.summary,
     ...(sorted.length ? [action.kind === "review" ? "### Findings" : "### Found", ...listed] : []),
     result.fixed.length ? `Fixed since the last review: ${result.fixed.join(", ")}.` : "",
+    ...(result.rejected ?? []).map((id) => `Rejected ${id}: ${findings.find((f) => f.id === id)?.reason ?? ""}`),
     "### Checked",
     result.checked,
     action.kind === "review" && action.head ? `Reviewed commit \`${action.head.slice(0, 7)}\`.${newer ? " The pull request has newer commits since." : ""}` : "",

@@ -19,6 +19,8 @@ First public release.
   Issues (read and write).
 - **Pull requests by themselves**, per project and off until you turn it on in Settings: **Review them by itself** starts a
   Reviewer on a new pull request of the board's agents or of someone with write access, and on new commits of one.
+  **Review and fix until clean** sends a review's findings to a fix and reviews the result, for up to three rounds, and asks
+  you when a pull request is not clean after them.
 - What an agent writes on the host through the board ends with "Generated with OpenCode and The Board", which a setting
   turns off.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a

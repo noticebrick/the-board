@@ -116,6 +116,13 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
           },
         },
         fixed: { type: "array", items: line, description: "Ids of earlier findings that are fixed now, such as F1." },
+        rejected: {
+          type: "array",
+          description: "A fix: findings that are wrong, each with the reason.",
+          items: { type: "object", properties: { id: line, reason: line }, required: ["id", "reason"], additionalProperties: false },
+        },
+        reopened: { type: "array", items: line, description: "A review: ids a fix calls fixed that are not." },
+        withdrawn: { type: "array", items: line, description: "A review: rejected ids whose reason holds." },
       },
       required: ["summary", "checked"],
       additionalProperties: false,

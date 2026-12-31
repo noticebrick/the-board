@@ -48,36 +48,42 @@ export function createPullSettings(
     await load(feed)
   }
 
-  const toggle = (feed: Feed, key: "review" | "post", title: string, description: string) =>
+  const toggle = (feed: Feed, key: "review" | "post" | "fix", title: string, description: string) =>
     ui.settingsRow(
       { key: `row:pulls-${key}`, id: key === "review" ? "pulls" : `pulls-${key}`, title, description },
       ui.switch({ key: `pulls-${key}`, label: title, checked: loaded![key], onChange: (event) => void set(feed, { [key]: !!event.checked }) }),
     )
 
+  const number = (feed: Feed, key: "rounds" | "perDay", title: string, description: string, choices: number[]) => {
+    const id = key === "perDay" ? "pulls-per-day" : "pulls-rounds"
+    return ui.settingsRow(
+      { key: `row:${id}`, id, title, description },
+      ui.select({
+        key: id,
+        label: title,
+        value: String(loaded![key]),
+        options: [...new Set([...choices, loaded![key]])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
+        onChange: (event) => void set(feed, { [key]: Number(event.value) }),
+      }),
+    )
+  }
+
   const section = (feed: Feed | undefined) => {
     if (!feed || (!loaded && !failed)) return null
     if (!loaded) return ui.settingsList({ key: "pulls", title: "Pull requests" }, [ui.settingsRow({ key: "row:pulls-review", id: "pulls", title: "Pull requests", description: failed })])
-    const { review, perDay, spent, repository, problem, passed } = loaded
+    const { review, fix, spent, repository, problem, passed } = loaded
+    const on = review || fix
     return ui.settingsList({ key: "pulls", title: "Pull requests" }, [
       toggle(
         feed,
         "review",
         "Review them by itself",
-        dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, review && problem, review && passed),
+        dots("A Reviewer starts on a new pull request, and on new commits, of the board's agents or of people with write access", repository, on && problem, on && passed),
       ),
-      review ? toggle(feed, "post", "Post those reviews", "Each one goes on its pull request as a comment") : null,
-      review
-        ? ui.settingsRow(
-            { key: "row:pulls-per-day", id: "pulls-per-day", title: "Automatic starts a day, at most", description: spent ? "Today's are used up" : "In this project" },
-            ui.select({
-              key: "pulls-per-day",
-              label: "Automatic starts a day, at most",
-              value: String(perDay),
-              options: [...new Set([1, 2, 3, 5, 10, 20, 50, perDay])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) })),
-              onChange: (event) => void set(feed, { perDay: Number(event.value) }),
-            }),
-          )
-        : null,
+      toggle(feed, "fix", "Review and fix until clean", "Findings of a review go to the pull request's agent or a fixer, then it is reviewed again. P3 findings do not hold it up."),
+      fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
+      on ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
+      on ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null,
     ])
   }
 

@@ -2,8 +2,11 @@
 
 export type PullSettings = {
   review: boolean
-  /** Whether those reviews are posted on the pull request. */
+  /** Whether what starts by itself posts its result on the pull request. */
   post: boolean
+  /** Review and fix until clean, and how many rounds of fixes it may take. */
+  fix: boolean
+  rounds: number
   /** Automatic starts a day, in this project. */
   perDay: number
 }

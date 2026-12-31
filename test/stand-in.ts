@@ -78,7 +78,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
-      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, private: hidden })
+      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, private: hidden, permissions: { push: true } })
       if (rest === "issues" && request.method === "GET") {
         const open = issues.filter((row) => row.state === "open").map(issueRow)
         // With `since` and no type it lists pull requests too, as Gitea does.
