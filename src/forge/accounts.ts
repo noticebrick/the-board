@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { replaceFile } from "../proc.js"
+import { readShared, replaceFile } from "../proc.js"
 import { ownerOnly, WINDOWS } from "../windows.js"
 import type { Kind } from "./http.js"
 import { family, normalizeInstance, normalizeSshHost } from "./instance.js"
@@ -125,14 +125,23 @@ export class AccountStore {
     this.listeners.forEach((listener) => listener())
   }
 
+  // Only a missing file is an empty list. Anything else is an error: writing over it would lose every saved account.
   private read(): File {
+    let text: string
     try {
-      const data = JSON.parse(readFileSync(this.file, "utf8")) as Partial<File>
-      if (!data || typeof data !== "object" || !Array.isArray(data.accounts)) return empty()
-      return { version: 1, accounts: data.accounts.filter((a) => a && typeof a.id === "string" && typeof a.token === "string"), defaults: data.defaults ?? {}, pins: data.pins ?? {} }
-    } catch {
-      return empty()
+      text = readShared(this.file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty()
+      throw new Error(`${this.file} could not be read: ${(error as Error).message}`)
     }
+    let data: Partial<File> | undefined
+    try {
+      data = JSON.parse(text) as Partial<File>
+    } catch {
+      // What the parser says quotes the file, which holds tokens.
+    }
+    if (!Array.isArray(data?.accounts)) throw new Error(`${this.file} could not be read: it is not a list of accounts.`)
+    return { version: 1, accounts: data.accounts.filter((a) => a && typeof a.id === "string" && typeof a.token === "string"), defaults: data.defaults ?? {}, pins: data.pins ?? {} }
   }
 
   private write(data: File) {

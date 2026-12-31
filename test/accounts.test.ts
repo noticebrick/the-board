@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 import { AccountStore, envNames, hostEnvName } from "../src/forge/accounts.ts"
 import { createForgeApi, endpoints, ForgeError, NotSignedInError } from "../src/forge/http.ts"
+import { accountOfProject } from "../src/forge/project-accounts.ts"
+import { NO_ACCOUNT } from "../src/view/project-accounts.ts"
 
 const store = (env: Record<string, string> = {}, file = join(mkdtempSync(join(tmpdir(), "board-accounts-")), "accounts.json")) => ({ file, accounts: new AccountStore({ file, env, cli: false }) })
 const add = (s: AccountStore, login: string, host = "github.com", kind: "github" | "gitlab" = "github", token = `tok-${login}`) => s.add({ kind, host, login, token })
@@ -151,12 +153,26 @@ describe("the file", () => {
     const again = new AccountStore({ file, env: {}, cli: false })
     expect(again.resolve("p", "github.com", "github")!.token).toBe("tok-alma")
   })
-  test("a broken or foreign file is an empty list, not an error", () => {
-    const { file } = store()
-    require("node:fs").writeFileSync(file, "{nope")
-    expect(new AccountStore({ file, env: {}, cli: false }).list()).toEqual([])
-    require("node:fs").writeFileSync(file, JSON.stringify({ accounts: "x" }))
-    expect(new AccountStore({ file, env: {}, cli: false }).list()).toEqual([])
+  test("a file that cannot be read is an error, and nothing is written over it", () => {
+    for (const saved of ['{"accounts":[{"id":"a","token":"ghp_kept"', "ghp_kept", JSON.stringify({ accounts: "ghp_kept" })]) {
+      const { file, accounts } = store()
+      writeFileSync(file, saved)
+      for (const call of [() => add(accounts, "alma"), () => accounts.pin("p", null, "github.com"), () => accounts.list(), () => accounts.resolve("p", "github.com", "github")]) {
+        expect(call).toThrow(/accounts\.json could not be read/)
+        // What the parser says can quote the file.
+        expect(call).not.toThrow(/ghp_kept/)
+      }
+      expect(readFileSync(file, "utf8")).toBe(saved)
+    }
+    const { file, accounts } = store()
+    mkdirSync(file)
+    expect(() => accounts.list()).toThrow(/EISDIR/)
+  })
+  test("the board still loads with a file that cannot be read", async () => {
+    const { file, accounts } = store()
+    writeFileSync(file, "{nope")
+    const found = await accountOfProject({ accounts, projectID: "p", directory: "/x", originOf: async () => "https://github.com/o/r.git" })
+    expect(found).toEqual(NO_ACCOUNT)
   })
   test("listeners hear about every change", () => {
     const { accounts } = store()

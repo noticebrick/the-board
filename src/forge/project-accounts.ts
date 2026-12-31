@@ -43,10 +43,15 @@ export async function accountOfProject(input: {
   gitlabHosts?: string[]
   detect?: (host: string) => Promise<Kind | undefined>
 }): Promise<ProjectAccount> {
-  const [row] = await accountsForProjects({ accounts: input.accounts, projects: [{ id: input.projectID, directory: input.directory }], originOf: input.originOf, gitlabHosts: input.gitlabHosts, detect: input.detect })
-  if (!row || !row.host || !row.kind) return NO_ACCOUNT
-  const choices = input.accounts.list(input.projectID).filter((a) => a.host === row.host && family(a.kind) === family(row.kind!))
-  return { host: row.host, kind: row.kind, login: row.login, state: row.state, choices }
+  // The whole board asks for this: with an accounts file that cannot be read it loads without one, and the accounts screen says why.
+  try {
+    const [row] = await accountsForProjects({ accounts: input.accounts, projects: [{ id: input.projectID, directory: input.directory }], originOf: input.originOf, gitlabHosts: input.gitlabHosts, detect: input.detect })
+    if (!row || !row.host || !row.kind) return NO_ACCOUNT
+    const choices = input.accounts.list(input.projectID).filter((a) => a.host === row.host && family(a.kind) === family(row.kind!))
+    return { host: row.host, kind: row.kind, login: row.login, state: row.state, choices }
+  } catch {
+    return NO_ACCOUNT
+  }
 }
 
 /** Remembers each folder's remote for a minute: the switcher asks for every project each time it opens, and a remote rarely changes. */

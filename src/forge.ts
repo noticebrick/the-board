@@ -76,10 +76,10 @@ export const pollPr = (context: Context, ref: PrRef): Promise<Poll> => {
 const logins = new Map<string, Promise<string>>()
 
 /** The account the agents write with on that host, so what it wrote is not reported back as news. Asked once per account and token. */
-export const login = (context: Context, ref: PrRef): Promise<string> => {
+export const login = async (context: Context, ref: PrRef): Promise<string> => {
   const account = context.accounts.resolve(context.projectID, ref.host, ref.kind)
-  if (!account) return Promise.reject(new NotSignedInError(`Not signed in to ${ref.host}. ${HINT}`, ref.host))
-  if (account.login) return Promise.resolve(account.login)
+  if (!account) throw new NotSignedInError(`Not signed in to ${ref.host}. ${HINT}`, ref.host)
+  if (account.login) return account.login
   const key = `${account.id}:${account.token}`
   let found = logins.get(key)
   if (!found) {

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { jailBase } from "../src/cgroup.ts"
@@ -255,6 +255,26 @@ test("a saved queue that cannot be read is kept, not written over", async () => 
     queue.runInBackground(input("true"))
     expect(readFileSync(join(logDir, "state.json.damaged"), "utf8")).toBe(saved)
     expect(stateOf(logDir).jobs).toHaveLength(1)
+  } finally {
+    queue.dispose()
+  }
+})
+
+test("a saved queue that cannot be moved aside is not written over", () => {
+  const logDir = dir()
+  const saved = '{"counter":7,"jobs":[{"id":"q7"'
+  writeFileSync(join(logDir, "state.json"), saved)
+  // A folder with something in it: a file cannot be renamed onto it.
+  mkdirSync(join(logDir, "state.json.damaged", "in-the-way"), { recursive: true })
+  const queue = open({ logDir, minFreeMb: { light: 1e9 } })
+  try {
+    queue.runInBackground(input("true"))
+    expect(readFileSync(join(logDir, "state.json"), "utf8")).toBe(saved)
+    expect(states(queue)).toEqual(["q1:queued"])
+    rmSync(join(logDir, "state.json.damaged"), { recursive: true })
+    queue.runInBackground(input("true"))
+    expect(readFileSync(join(logDir, "state.json.damaged"), "utf8")).toBe(saved)
+    expect(stateOf(logDir).jobs).toHaveLength(2)
   } finally {
     queue.dispose()
   }

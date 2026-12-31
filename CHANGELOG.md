@@ -91,6 +91,9 @@ First public release.
 - Rules that start agents on events, on the Board page in Settings: a new issue, CI failing on a branch, or a schedule, on GitHub,
   GitLab, Gitea and Forgejo. Each rule starts an agent with a role and a task, within `maxAgents` and its own number a day. By
   default only issues by people with write access start one, and an agent gets issue text as quoted data.
+- Fixed: a saved file that cannot be read is no longer written over. A damaged or locked accounts file was read as empty,
+  so the next sign-in lost every saved account; it is now an error that names the file. A saved queue that cannot be moved
+  aside stays as it is until it can.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

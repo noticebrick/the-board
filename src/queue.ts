@@ -304,6 +304,8 @@ export class CommandQueue {
   private owner = false
   private ownerPid: number | null = null
   private lastRefresh = 0
+  /** A saved queue that could not be read is still in its place. */
+  private inTheWay = false
 
   constructor(options: Partial<QueueOptions> = {}) {
     this.options = { ...DEFAULTS, ...options, minFreeMb: { ...DEFAULTS.minFreeMb, ...options.minFreeMb },
@@ -485,10 +487,17 @@ export class CommandQueue {
     } catch (error) {
       if (!own || (error as NodeJS.ErrnoException).code === "ENOENT") return
       // The next save would write over the commands and messages in it.
-      try {
-        renameSync(this.stateFile, `${this.stateFile}.damaged`)
-      } catch {}
-      this.note("damaged", `could not read the saved queue, kept as state.json.damaged: ${error instanceof Error ? error.message : String(error)}`)
+      this.setAside()
+      this.note("damaged", `could not read the saved queue, ${this.inTheWay ? "nothing is saved until it can be moved aside" : "kept as state.json.damaged"}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private setAside() {
+    try {
+      renameSync(this.stateFile, `${this.stateFile}.damaged`)
+      this.inTheWay = false
+    } catch (error) {
+      this.inTheWay = (error as NodeJS.ErrnoException).code !== "ENOENT"
     }
   }
 
@@ -532,6 +541,8 @@ export class CommandQueue {
 
   private save() {
     if (!this.owner) return
+    if (this.inTheWay) this.setAside()
+    if (this.inTheWay) return
     const tmp = `${this.stateFile}.tmp`
     writeFileSync(
       tmp,
