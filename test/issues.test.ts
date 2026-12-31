@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { existsSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { actionsFor, defused, patchLines, withoutFolders } from "../src/action-text.ts"
@@ -433,6 +433,23 @@ describe("review", () => {
     expect(await w.rpc("prReview", { url: w.url("pulls/7") })).toMatchObject({ number: 7, fileCount: 1 })
     expect((await w.rpc("prDiff", { url: w.url("pulls/7"), path: "file7.ts", head: w.forge.pulls[0]!.head.sha })).patch).toContain("+two")
     await expect(w.rpc("prReview", { url: w.url("pulls/7").replace("/me/app/", "/me/other/") })).rejects.toThrow("not on this project's board")
+  })
+
+  test("never checks out a commit of another repository", async () => {
+    for (const gone of [false, true]) {
+      const w = await world()
+      const sha = w.request(7)
+      const head = w.forge.pulls[0]!.head as { repo?: unknown }
+      // The host names no repository for a fork that was deleted.
+      head.repo = gone ? null : { full_name: "eve/app" }
+      const started = await w.rpc("startAction", { kind: "review", number: 7 })
+      const folder = w.sessions.get(started.sessionID).location.directory
+      expect(git(folder, "rev-parse", "HEAD").trim()).toBe(git(w.root, "rev-parse", "HEAD").trim())
+      expect(existsSync(join(folder, "file7.ts"))).toBe(false)
+      expect(await w.told(started.sessionID, "Review pull request #7")).toContain(`git show ${sha}:`)
+      expect(git(folder, "show", `${sha}:file7.ts`)).toContain("two")
+      await expect(w.rpc("startAction", { kind: "fix", number: 7 })).rejects.toThrow("another repository")
+    }
   })
 
   test("that stops without handing in posts nothing", async () => {

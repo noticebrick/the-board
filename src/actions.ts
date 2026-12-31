@@ -195,12 +195,16 @@ export function createActions({ store, services, directory, waits, record, holdi
       const threads = kind === "fix" ? await conversations(forge, target.url, false) : undefined
       const writer = await repo.canWrite(target)
 
+      if (!owner && target.fork && kind === "fix") throw new Error(`#${number} comes from another repository, so its author has to fix it. Review it, and post the review.`)
+
       let agent = owner
       if (!agent) {
         const role = roleFor(kind, request.role)
         const from = directory()
         if (on === "pr") await fetchCommit(from, repo.remote, repo.headRef(number), target.head!)
-        const started = await launch(services, { directory: from, role, ...(on === "pr" ? { at: target.head } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
+        // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
+        // stranger's commit is never checked out: the agent gets a copy of the project and reads the commit through git.
+        const started = await launch(services, { directory: from, role, ...(on === "pr" && !target.fork ? { at: target.head } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
         agent = { sessionID: started.sessionID, agent: started.name }
       }
 

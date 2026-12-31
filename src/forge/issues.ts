@@ -91,7 +91,7 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
     createdAt: time(row.created_at),
     url: on === "issue" ? row.html_url : `${web}/${path}/${gitea ? "pulls" : "pull"}/${row.number}`,
     ...(on === "pr"
-      ? { draft: Boolean(row.draft), branch: row.head?.ref, head: row.head?.sha, base: row.base?.ref, fork: !!row.head?.repo?.full_name && row.head.repo.full_name.toLowerCase() !== path.toLowerCase() }
+      ? { draft: Boolean(row.draft), branch: row.head?.ref, head: row.head?.sha, base: row.base?.ref, fork: row.head?.repo?.full_name?.toLowerCase() !== path.toLowerCase() }
       : {}),
   })
   const said = async (number: number) => (await all(api, `${repo}/issues/${number}/comments`, size)).map((row) => ({ author: row.user?.login ?? "unknown", body: row.body ?? "", createdAt: time(row.created_at), url: String(row.html_url ?? "") }))
