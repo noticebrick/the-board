@@ -2594,9 +2594,8 @@ function createPill(ctx, deps) {
     one.stale = false;
     one.askedAt = System.Now();
     try {
-      const { waits, turns } = await deps.feed(one.server, one.directory).run("waits", { sessionIDs: [one.sessionID] });
+      const { waits } = await deps.feed(one.server, one.directory).run("waits", { sessionIDs: [one.sessionID] });
       one.items = waits?.[one.sessionID] ?? [];
-      one.turn = !!turns?.includes(one.sessionID);
       one.failures = 0;
     } catch (error) {
       if (lacksMethod(error)) {
@@ -2654,7 +2653,7 @@ function createPill(ctx, deps) {
         one.stale = false;
         soon(one);
       }
-      const items = one.turn ? one.items.filter((item) => item.kind === "question") : one.items;
+      const { items } = one;
       if (!items.length)
         return null;
       const now = System.Now();

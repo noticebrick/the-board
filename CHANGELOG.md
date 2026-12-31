@@ -4,7 +4,7 @@
 
 First public release.
 
-- A pill above an agent's chat in OpenCode Desktop and Web says what the agent waits for once its turn has ended, such as
+- A pill above an agent's chat in OpenCode Desktop and Web says what the agent waits for, during its turn too, such as
   a queued command, a subagent, CI or a retry after a provider error, and **Needs your answer** for an open question. Its
   menu leads to each thing, with the Board panel closed too.
 - Resume agents after an error, a setting on the Board page that is off until you turn it on. The board continues the

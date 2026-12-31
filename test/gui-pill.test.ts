@@ -129,7 +129,7 @@ describe("the pill above a session's composer", () => {
     expect(requests(host).slice(before).map((call) => call.directory)).toEqual(["/app-worktree"])
   })
 
-  test("shows only a question during the agent's turn, and the rest within two seconds after it", async () => {
+  test("shows everything during the agent's turn too, a question first, and asks again when the turn ends", async () => {
     const host = await chat([], (h) => (h.sessions[0].busy = true))
     waitsFor(host, [], true)
     expect(await drawn(host)).toBeNull()
@@ -140,7 +140,7 @@ describe("the pill above a session's composer", () => {
     waitsFor(host, [command("Test")], true)
     host.event("/app")
     await host.pass(400)
-    expect(host.pill()).toBeNull()
+    expect(host.pill().label).toStartWith("Waiting for Test")
     waitsFor(host, [command("Test")])
     const before = requests(host).length
     host.busy("ses_alma", false)

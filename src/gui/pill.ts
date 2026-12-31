@@ -2,8 +2,8 @@ import { resumeLine } from "../resume-text.js"
 import { span, type Item } from "../work.js"
 import { lacksMethod, type Feed } from "./feed.js"
 
-// The pill above the composer of an agent's session: what it waits for while its chat looks finished. It asks the board
-// only about sessions on screen, when the board says something changed or a turn ends, with the Board panel closed or not.
+// The pill above the composer of an agent's session: what it waits for, during its turn too. It asks the board
+// only about sessions on screen, when the board says something changed or a turn begins or ends, with the Board panel closed or not.
 
 /** A composer not drawn for this long is not on screen. The pill is drawn again on every tick. */
 const SEEN_MS = 12_000
@@ -64,8 +64,6 @@ type One = {
   sessionID: string
   directory: string
   items: Item[]
-  /** Its own turn runs, as the board has it. */
-  turn?: boolean
   /** As the app has it, which counts the subagents too: only a change of it says something. */
   busy: boolean
   seenAt: number
@@ -101,9 +99,8 @@ export function createPill(
     one.stale = false
     one.askedAt = System.Now()
     try {
-      const { waits, turns } = await deps.feed(one.server, one.directory).run<{ waits?: Record<string, Item[]>; turns?: string[] }>("waits", { sessionIDs: [one.sessionID] })
+      const { waits } = await deps.feed(one.server, one.directory).run<{ waits?: Record<string, Item[]> }>("waits", { sessionIDs: [one.sessionID] })
       one.items = waits?.[one.sessionID] ?? []
-      one.turn = !!turns?.includes(one.sessionID)
       one.failures = 0
     } catch (error) {
       if (lacksMethod(error)) {
@@ -162,8 +159,7 @@ export function createPill(
         one.stale = false
         soon(one)
       }
-      // While the agent has its turn the chat shows that it is not done: only a question for the human is added.
-      const items = one.turn ? one.items.filter((item) => item.kind === "question") : one.items
+      const { items } = one
       if (!items.length) return null
       const now = System.Now()
       const feed = deps.feed(one.server, one.directory)
