@@ -195,9 +195,11 @@ describe("a finding an agent says it fixed", () => {
 
     await expect(w.call("board_findings", alma, { fixed: [{ id: "F1", how: " " }] })).rejects.toThrow("the commit or a sentence")
     const answer: string = await w.call("board_findings", alma, { fixed: [{ id: "F1", how: `abc1234 binds the values in ${w.root}/src/db.ts` }, { id: "F3", how: "Gone." }, { id: "F9", how: "Gone." }] })
-    expect(answer.split("\n")[0]).toBe("Reported fixed, not checked yet: F1")
-    expect(answer).toContain("F3 is dismissed")
-    expect(answer).toContain("There is no finding F9")
+    // One that cannot be reported does not lose the others.
+    expect(answer.split("\n")[0]).toBe("Reported F1 fixed, not checked yet")
+    expect(answer).toContain("FAILED, F3: F3 is dismissed.")
+    expect(answer).toContain("FAILED, F9: There is no finding F9.")
+    expect(answer).toContain("2 of 3 failed: repeat only those.")
     const audit = await view(w)
     expect(audit.open.map((finding) => finding.id)).toEqual(["F2"])
     expect(audit.claimed.map((finding) => finding.id)).toEqual(["F1"])
@@ -224,10 +226,10 @@ describe("a finding an agent says it fixed", () => {
     const reviewer = await withRole(w, "Reviewer")
     await w.call("board_findings", reviewer, { fixed: [{ id: "F3", how: "abc1234" }] })
     const answer: string = await w.call("board_findings", reviewer, { confirm: ["F1", "F3"] })
-    expect(answer.split("\n")[0]).toBe("Confirmed fixed: F1")
+    expect(answer.split("\n")[0]).toBe("Confirmed F1 fixed")
     expect(answer).toContain("You reported F3 yourself")
     // The audit's agent has handed in, and still confirms.
-    expect(await w.call("board_findings", auditor, { confirm: ["F2"] })).toStartWith("Confirmed fixed: F2")
+    expect(await w.call("board_findings", auditor, { confirm: ["F2"] })).toBe("Confirmed F2 fixed")
     const audit = await view(w)
     expect(audit.claimed.map((finding) => finding.id)).toEqual(["F3"])
     expect(audit.closed.map((finding) => [finding.id, findingState(finding)])).toEqual([["F1", "fixed"], ["F2", "fixed"]])
@@ -235,7 +237,7 @@ describe("a finding an agent says it fixed", () => {
     expect(auditLine(audit)).toBe("3 fixed, 1 not checked yet")
     // Nothing an agent can call dismisses one or takes it back.
     expect(Object.keys((w.tool("board_findings").input as { properties: object }).properties)).toEqual(["fixed", "confirm"])
-    expect(await w.call("board_findings", alma, { fixed: [{ id: "F1", how: "Again." }] })).toContain("F1 is already fixed")
+    await expect(w.call("board_findings", alma, { fixed: [{ id: "F1", how: "Again." }] })).rejects.toThrow("F1 is already fixed")
   }, 30_000)
 
   test("is checked by a later audit, which reopens what it finds again", async () => {

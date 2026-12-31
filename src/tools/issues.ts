@@ -133,7 +133,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
   editor.add({
     name: "board_findings",
     options: { codemode: false },
-    description: "Lists the open findings of the codebase audit. Report those you fixed in `fixed`.",
+    description: "Lists the open findings of the codebase audit. Report those you fixed in `fixed`, all in one call.",
     input: {
       type: "object",
       properties: {

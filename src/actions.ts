@@ -18,6 +18,7 @@ import { NOTICE, quoted } from "./rules.js"
 import { Serial } from "./serial.js"
 import type { Entry } from "./store.js"
 import { atWork, launch, startsOf } from "./tools/agents.js"
+import { doEach } from "./tools/many.js"
 import type { Services } from "./tools/context.js"
 
 /**
@@ -241,17 +242,17 @@ export function createActions({ store, services, directory, waits, record, holdi
   }
 
   const finish = async (action: Action, state: "done" | "stopped", reason?: string) => {
-    const stored = await store.update(action.id, { state, finishedAt: now(), reason })
-    // The pull request of an audit finding's fix is its report that it is fixed, when it made none itself.
-    if (state === "done" && stored?.finding && stored.pr) {
-      const copy = (await agentRoles.get(stored.sessionID))?.copy?.directory
-      const last = copy ? await headOf(copy).catch(() => undefined) : undefined
-      const how = last && last !== stored.head ? `commit ${last.slice(0, 7)}` : `PR #${numberIn(stored.pr)}`
-      await store.change((book) => {
-        const finding = book.findings[AUDIT]?.find((item) => item.id === stored.finding)
-        if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, how)
-      })
-    }
+    const copy = state === "done" && action.finding ? (await agentRoles.get(action.sessionID))?.copy?.directory : undefined
+    const last = copy ? await headOf(copy).catch(() => undefined) : undefined
+    await store.change((book) => {
+      const stored = book.actions.find((item) => item.id === action.id)
+      if (!stored) return
+      Object.assign(stored, { state, finishedAt: now(), reason })
+      // The pull request of an audit finding's fix is its report that it is fixed, when its agent made none. It is written
+      // with the end of the action, so that the two are never seen apart.
+      const finding = state === "done" && stored.pr ? book.findings[AUDIT]?.find((item) => item.id === stored.finding) : undefined
+      if (finding?.state === "open") claim(finding, stored.agent, stored.sessionID, last && last !== stored.head ? `commit ${last.slice(0, 7)}` : `PR #${numberIn(stored.pr!)}`)
+    })
     if (state === "stopped") {
       await move(action, "blocked", reason)
       await record({ at: now(), agent: action.agent, kind: "agent", tone: "warning", text: `Did not finish: ${KINDS[action.kind].label} ${about(action)}. ${reason}`.slice(0, 200), session: action.sessionID })
@@ -664,50 +665,44 @@ export function createActions({ store, services, directory, waits, record, holdi
    * checks: neither that one's own, and nobody dismisses or takes one back this way. Without either, the findings as they are.
    */
   const report = async (sessionID: string, given: { fixed?: { id?: string; how?: string }[]; confirm?: string[] }) => {
+    const all = [...(given.fixed ?? []).map((item) => ({ id: item.id ?? "", how: item.how ?? "" })), ...(given.confirm ?? []).map((id) => ({ id, how: undefined }))]
+    if (!all.length) return listed((await store.read()).findings[AUDIT] ?? [])
     const clean = await cleaner(sessionID)
-    const claims = (given.fixed ?? []).map((item) => {
-      const how = oneLine(clean(item.how, 500), 500)
-      if (!item.id || !how) throw new Error("A fixed finding needs its id and the commit or a sentence on how.")
-      return { id: item.id, how }
-    })
-    const checks = given.confirm ?? []
-    if (!claims.length && !checks.length) return listed((await store.read()).findings[AUDIT] ?? [])
-    if (checks.length && (await agentRoles.get(sessionID))?.access !== "check" && !(await store.read()).actions.some((action) => action.sessionID === sessionID && action.kind === "audit"))
-      throw new Error("Only a Reviewer or an audit agent confirms a finding. Report what you fixed in `fixed`.")
+    const checker = (await agentRoles.get(sessionID))?.access === "check" || (await store.read()).actions.some((action) => action.sessionID === sessionID && action.kind === "audit")
     const agent = (await names.all())[sessionID] ?? (await names.assign(sessionID, async () => true))
-    const { reported, confirmed, left } = await store.change((book) => {
-      const all = book.findings[AUDIT] ?? []
-      const reported: string[] = []
-      const confirmed: string[] = []
-      const left: string[] = []
-      const refused = (id: string, finding: Finding | undefined) => left.push(finding ? `${id} is ${finding.state === "fixed" ? "already fixed" : finding.state}` : `There is no finding ${id}`)
-      for (const { id, how } of claims) {
-        const finding = all.find((item) => item.id === id)
-        if (finding?.state !== "open") refused(id, finding)
-        else {
-          claim(finding, agent, sessionID, how)
-          reported.push(id)
-        }
-      }
-      for (const id of checks) {
-        const finding = all.find((item) => item.id === id)
-        if (finding?.state !== "open" && !(finding?.state === "fixed" && finding.claimed)) refused(id, finding)
-        else if (finding.report?.session === sessionID) left.push(`You reported ${id} yourself, so someone else checks it`)
-        else {
-          finding.state = "fixed"
-          finding.checkedBy = agent
-          delete finding.claimed
-          confirmed.push(id)
-        }
-      }
-      return { reported, confirmed, left }
-    })
-    const done = [...(reported.length ? [`Reported fixed, not checked yet: ${reported.join(", ")}`] : []), ...(confirmed.length ? [`Confirmed fixed: ${confirmed.join(", ")}`] : [])]
-    if (done.length) {
+    const reported: string[] = []
+    const confirmed: string[] = []
+    const fits = (finding: Finding, open: boolean) => {
+      if (!open) throw new Error(`${finding.id} is ${finding.state === "fixed" ? "already fixed" : finding.state}.`)
+    }
+    const fixed = async (id: string, given: string) => {
+      const how = oneLine(clean(given, 500), 500)
+      if (!id || !how) throw new Error("A fixed finding needs its id and the commit or a sentence on how.")
+      await setFinding(id, (finding) => {
+        fits(finding, finding.state === "open")
+        claim(finding, agent, sessionID, how)
+      })
+      reported.push(id)
+      return `Reported ${id} fixed, not checked yet`
+    }
+    const confirm = async (id: string) => {
+      if (!checker) throw new Error("Only a Reviewer or an audit agent confirms a finding. Report what you fixed in `fixed`.")
+      await setFinding(id, (finding) => {
+        fits(finding, finding.state === "open" || !!finding.claimed)
+        if (finding.report?.session === sessionID) throw new Error(`You reported ${id} yourself, so someone else checks it.`)
+        finding.state = "fixed"
+        finding.checkedBy = agent
+        delete finding.claimed
+      })
+      confirmed.push(id)
+      return `Confirmed ${id} fixed`
+    }
+    return doEach(all, ({ id, how }) => (how === undefined ? confirm(id) : fixed(id, how)), ({ id }) => id || "a finding").finally(async () => {
+      if (!reported.length && !confirmed.length) return
+      const done = [...(reported.length ? [`Reported fixed: ${reported.join(", ")}`] : []), ...(confirmed.length ? [`Confirmed fixed: ${confirmed.join(", ")}`] : [])]
       await record({ at: now(), agent, kind: "agent", text: `Audit findings. ${done.join(". ")}`.slice(0, 200), session: sessionID })
       notify()
-    }
-    return [...(done.length ? done : ["Nothing changed"]), ...(left.length ? [`Left as they are: ${left.join(". ")}.`] : [])].join("\n")
+    })
   }
 
   const handIn = async (sessionID: string, given: HandIn) => {
