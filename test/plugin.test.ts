@@ -218,6 +218,28 @@ describe("the board's tools", () => {
     await board.after("call-theirs", alma)
   })
 
+  test("several tasks are updated in one call, a parent before its subtasks", async () => {
+    const w = world()
+    const alma = w.session("alma")
+    const board = await w.boot()
+    const said = await board.call("board_task_update", alma, {
+      tasks: [
+        { id: "app", title: "Build the app", status: "working" },
+        { id: "login", title: "Login page", status: "pending", parent: "app" },
+        { id: "lost", title: "Lost task", status: "pending", parent: "nowhere" },
+      ],
+    })
+    expect(said).toContain("New task: Build the app, Working")
+    expect(said).toContain('New task: Login page, Pending, under "app"')
+    expect(said).toContain("FAILED, Lost task: ")
+    expect(said).toContain("1 of 3 failed: repeat only those.")
+    expect(await board.call("board_task_list", alma, {})).toContain("Roadmap: 2 tasks")
+    await expect(board.call("board_task_update", alma, { tasks: [{ id: "new", title: "Fine", status: "working" }, { id: "low", title: "lower case", status: "working" }] })).rejects.toThrow("capital letter")
+    await expect(board.call("board_task_update", alma, { id: "app", tasks: [{ id: "app", title: "App", status: "working" }] })).rejects.toThrow("not both")
+    await expect(board.call("board_task_update", alma, { id: "app" })).rejects.toThrow("needs `id`, `title` and `status`")
+    expect(await board.call("board_task_list", alma, {})).toContain("Roadmap: 2 tasks")
+  })
+
   test("say first what was done", async () => {
     const w = world()
     const alma = w.session("alma")

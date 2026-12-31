@@ -1,7 +1,10 @@
 import { isClosed, normalizeTaskId, TASK_STATUSES, TASK_STATUS_IDS, type Task, type TaskStatusID } from "../tasks.js"
+import { doEach, MAX_READ } from "./many.js"
 import { agentName, requireCapital, text, type Editor, type Services } from "./context.js"
 
 const taskStatusHelp = TASK_STATUSES.map((t) => `- ${t.id}: ${t.description}`).join("\n")
+
+type TaskInput = { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string }
 
 export type TreeOptions = {
   /** Agent name by session id. */
@@ -46,7 +49,7 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
     name: "board_task_update",
     options: { codemode: false },
     description: [
-      "Create or update a task on this project's roadmap, a tree of tasks and subtasks. Create a task before its work starts or its PR opens, and call this again whenever its status changes.",
+      "Create or update a task on this project's roadmap, a tree of tasks and subtasks. Create a task before its work starts or its PR opens, and call this again whenever its status changes. Pass several in one call with `tasks`.",
       "",
       "Statuses:",
       taskStatusHelp,
@@ -73,20 +76,35 @@ export function registerTaskTools(editor: Editor, { tasks, store, notify, names,
           description:
             "Optional: what a blocked, paused or pending task waits for when the board cannot see it: the id of another task, or a few words. Commands, CI, reviews and questions show by themselves. Cleared when the task is worked on or closed.",
         },
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_READ,
+          description: "Several tasks instead of one, each with the fields above, a parent before its subtasks.",
+          items: {
+            type: "object",
+            properties: { id: { type: "string" }, title: { type: "string" }, status: { enum: [...TASK_STATUS_IDS] }, parent: { type: "string" }, note: { type: "string" }, waitsFor: { type: "string" } },
+            required: ["id", "title", "status"],
+            additionalProperties: false,
+          },
+        },
       },
-      required: ["id", "title", "status"],
       additionalProperties: false,
     },
     execute: async (input, context) => {
-      requireCapital("title", (input as { title: string }).title)
-      const { task, created } = await tasks.upsert(
-        input as { id: string; title: string; status: TaskStatusID; parent?: string; note?: string; waitsFor?: string },
-        (await owner(context.sessionID)).sessionID,
-      )
-      notify()
-      const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
-      const long = task.title.length > 40 ? `\nThe title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
-      return text(`${created ? "New task" : "Task"}: ${task.title}, ${label}${task.parent ? `, under "${task.parent}"` : ""}${long}`)
+      const { tasks: several, ...one } = input as Partial<TaskInput> & { tasks?: TaskInput[] }
+      if (several && Object.values(one).some((value) => value !== undefined)) throw new Error("Pass one task, or `tasks`, not both.")
+      const given = several ?? [one as TaskInput]
+      if (!given.length || given.some((task) => !task.id || !task.title || !task.status)) throw new Error("A task needs `id`, `title` and `status`.")
+      for (const task of given) requireCapital("title", task.title)
+      const { sessionID } = await owner(context.sessionID)
+      const update = async (input: TaskInput) => {
+        const { task, created } = await tasks.upsert(input, sessionID)
+        const label = TASK_STATUSES.find((s) => s.id === task.status)?.label ?? task.status
+        const long = task.title.length > 40 ? `\nThe title is ${task.title.length} characters: shorten it to at most 40 and move the detail to the note.` : ""
+        return `${created ? "New task" : "Task"}: ${task.title}, ${label}${task.parent ? `, under "${task.parent}"` : ""}${long}`
+      }
+      return text(await doEach(given, update, (task) => task.title).finally(notify))
     },
   })
 
