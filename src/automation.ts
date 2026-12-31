@@ -1,11 +1,12 @@
-import { blocking, HUMAN, LOOP, REVIEWS, type Action, type Finding } from "./action-text.js"
+import { blocking, counted, elsewhere, LOOP, REVIEWS, type Action, type Finding } from "./action-text.js"
 import type { Merged, PullSettings } from "./automation-text.js"
-import { Later, Moved, type Actions, type StartRequest } from "./actions.js"
+import { few, Later, Moved, ownerIn, type Actions, type StartRequest } from "./actions.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { login, parsePr, type Context } from "./forge.js"
+import { knownChecks, requiredChecks } from "./forge/checks.js"
 import { ForgeError } from "./forge/http.js"
 import type { Item, Repo } from "./forge/issues.js"
-import { mergeRequest, type Header } from "./forge/review.js"
+import { MAX_FILES, mergeRequest, readHeader, type Header } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import type { Question } from "./questions.js"
 import { MAX_PER_DAY, startsToday } from "./rules.js"
@@ -25,15 +26,20 @@ export const MAX_ROUNDS = 10
 export const MORE = "Try another round"
 export const LEAVE = "Leave it to me"
 
-/** The reviews that count for a merge: those a person or these settings started, not a rule or a comment. */
-const COUNTED = [HUMAN, REVIEWS, LOOP]
+/** A review that looks at the whole change and counts: not a rule's, and not one narrowed by an instruction. */
+const whole = (action: Action) => action.kind === "review" && counted(action) && !action.instruction
 
-/** Whether a board review of exactly this commit is finished, nothing is under way and no finding from it or before stands. */
-function passed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
+/**
+ * What a merge still lacks of reviews, "" while it is simply not due, or undefined when the newest review that counts for one
+ * of exactly this commit approved it and nothing is under way or stands. A review narrowed by an instruction does not count.
+ */
+function unreviewed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
   const about = actions.filter((action) => action.url === url)
-  if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return false
-  const review = about.find((action) => action.kind === "review" && !!action.result && action.head === head && COUNTED.includes(action.by))
-  return !!review && (base === undefined || review.base === base) && !blocking(findings[url] ?? []).length
+  if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return ""
+  const review = about.find((action) => !!action.result && action.head === head && whole(action))
+  if (!review || (base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
+  if (review.result!.verdict === "approve") return undefined
+  return review.result!.verdict === "unread" ? "the review could not read all of the change" : "the review did not approve it"
 }
 
 const isHeld = (holds: string[], url: string) => holds.some((item) => item.toLowerCase() === url.toLowerCase())
@@ -80,6 +86,12 @@ type Memo = {
   merging?: string
   /** A merge the host did not take. */
   refused?: { head: string; tries: number; next: number }
+  /** The heads before this one. */
+  heads?: string[]
+  /** The checks of the commit, since when no other has appeared, and those that earlier commits had. */
+  ci?: { head: string; names: string; at: number; known?: string[] }
+  /** What the merge of this commit waits for, shown on its row. */
+  waiting?: { head: string; why: string }
 }
 
 type Data = {
@@ -109,6 +121,11 @@ const MAX_BACKOFF_MS = 30 * 60_000
 
 /** The host did not answer, or not with what was asked for: worth asking again. */
 const hostTrouble = (error: unknown) => error instanceof ForgeError || error instanceof TypeError || (error as Error | undefined)?.name === "TimeoutError"
+
+/** A merge that is not due yet, in the words its row shows. */
+class Waiting extends Error {}
+
+const checks = (names: string[]) => `${names.length === 1 ? "the check" : "the checks"} ${few(names)}`
 
 export class AutomationStore extends JsonStore<Data> {
   private async load(): Promise<Data> {
@@ -281,7 +298,8 @@ export class Automation {
   /** What the rows of the pull requests show of the merging. */
   async rows() {
     const data = await this.deps.store.read()
-    return { merges: data.settings.merge, holds: data.holds }
+    const waiting = !data.settings.merge ? [] : Object.entries(data.prs).flatMap(([url, memo]) => (memo.waiting && memo.key.startsWith(memo.waiting.head) ? [[url, memo.waiting.why] as const] : []))
+    return { merges: data.settings.merge, holds: data.holds, waiting: Object.fromEntries(waiting) }
   }
 
   /** The merges of the last day, to be told about. */
@@ -346,7 +364,11 @@ export class Automation {
       for (const pull of pulls) {
         const key = `${pull.head}${pull.draft ? " draft" : ""}`
         const memo = (data.prs[pull.url] ??= { key, at: now, seen: now, old: {} })
-        if (memo.key !== key) Object.assign(memo, { key, at: now })
+        if (memo.key !== key) {
+          const before = memo.key.split(" ")[0]!
+          if (before !== pull.head) memo.heads = [...(memo.heads ?? []), before].slice(-5)
+          Object.assign(memo, { key, at: now })
+        }
         memo.seen = now
         for (const feature of FEATURES) {
           const since = data.since[feature]
@@ -414,18 +436,18 @@ export class Automation {
     })
   }
 
-  /** Whether another board's review of this very commit is on the pull request. */
-  private async elsewhere(repo: Repo, pull: Item, actions: Action[]) {
-    return (await repo.said("pr", pull.number)).some(
-      ({ commit, body }) => commit === pull.head && [...body.matchAll(/<!-- the-board:result:([\w-]+) -->/g)].some(([, id]) => !actions.some((action) => action.id === id)),
-    )
-  }
-
-  /** Whether the findings can be fixed: a board agent's own pull request, or a branch of this repository the account may push to. */
-  private async fixable(repo: Repo, pull: Item) {
-    const owned = (await this.deps.entries()).some((entry) => entry.sessionID && entry.url.toLowerCase() === pull.url.toLowerCase())
-    if (owned && pull.author.toLowerCase() === (await this.me(pull))) return true
-    return (await this.holds(repo, pull)) && (await repo.pushes()) === true
+  /**
+   * Why the board fixes nothing of this pull request by itself, or undefined when it may: one of its own account, on a branch
+   * it can push to that is neither the default nor protected, and changing nothing that would be loaded in the fixer's folder.
+   */
+  private async unfixable(repo: Repo, pull: Item) {
+    if (pull.author.toLowerCase() !== (await this.me(pull))) return "it is not the board's own pull request"
+    const entry = (await this.deps.entries()).find((entry) => entry.url.toLowerCase() === pull.url.toLowerCase())
+    if (!ownerIn(entry, true) && !((await this.holds(repo, pull)) && (await repo.pushes()) === true)) return "it is not on a branch of this repository that the board's account can push to"
+    const barred = !pull.fork && pull.branch ? await this.deps.actions().barred(repo, pull.branch) : undefined
+    if (barred) return barred
+    const files = await this.deps.actions().loaded(repo, { number: pull.number, head: pull.head!, base: pull.base }, false)
+    return files.length ? `it changes files that are loaded or run from a folder (${few(files)})` : undefined
   }
 
   /**
@@ -436,7 +458,7 @@ export class Automation {
     const data = await this.deps.store.read()
     if (startsToday(data.starts, this.now()) >= data.settings.perDay || (await this.deps.full())) return "wait"
     if (!this.lead || inFlight().has(pull.url)) return "wait"
-    if (await this.elsewhere(repo, pull, actions)) {
+    if (elsewhere(await repo.said("pr", pull.number), pull.head!, actions)) {
       await this.deps.store.change((data) => void (data.prs[pull.url]!.elsewhere = pull.head))
       await this.say(pull.url, `Left alone: PR #${pull.number} has a review of its latest commit from another board.`)
       return "gave up"
@@ -498,7 +520,7 @@ export class Automation {
     if (!this.settled(memo)) return
     const done = () => this.deps.store.change((data) => void Object.assign(data.prs[pull.url]!, { reviewed: pull.head, tries: undefined, next: undefined }))
     const about = actions.filter((action) => action.url === pull.url)
-    if (about.some((action) => action.kind === "review" && action.head === pull.head)) return void (await done())
+    if (about.some((action) => action.head === pull.head && whole(action))) return void (await done())
     // A review or a fix that is under way ends first: a fix moves the head.
     if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return
     const why = await this.stranger(repo, pull)
@@ -511,19 +533,38 @@ export class Automation {
 
   /**
    * Merges a pull request that has all it takes. The host is read again for it, right before the merge call, which names the
-   * reviewed commit so that a push in between makes it fail.
+   * reviewed commit so that a push in between makes it fail. What it waits for otherwise is kept for its row.
    */
   private async merge(round: Round, pull: Item) {
+    const why = await this.attempt(round, pull)
+    const changed = await this.deps.store.change((data) => {
+      const memo = data.prs[pull.url]!
+      const waiting = why && pull.head ? { head: pull.head, why } : undefined
+      if (memo.waiting?.head === waiting?.head && memo.waiting?.why === waiting?.why) return false
+      memo.waiting = waiting
+      return true
+    })
+    if (changed) this.deps.changed()
+  }
+
+  private async attempt(round: Round, pull: Item): Promise<string | undefined> {
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
     const sha = pull.head
+    if (!data.settings.merge || !sha || pull.draft || memo.old.merge?.key === memo.key || memo.elsewhere === sha || isHeld(data.holds, pull.url)) return
+    const lacking = unreviewed(pull.url, sha, round)
+    if (lacking !== undefined) return lacking && `Merge is left to you: ${lacking}`
     // A review of another repository's commit reads it and runs nothing, so merging it is left to the human.
-    if (!data.settings.merge || !sha || pull.draft || pull.fork || memo.old.merge?.key === memo.key || memo.elsewhere === sha || isHeld(data.holds, pull.url)) return
-    if (memo.refused?.head === sha && (memo.refused.tries >= TRIES || memo.refused.next > this.now())) return
-    if (this.now() - memo.at < this.settleMs || !passed(pull.url, sha, round) || inFlight().has(pull.url)) return
+    if (pull.fork) return "Merge is left to you: it comes from another repository"
+    if (memo.refused?.head === sha && (memo.refused.tries >= TRIES || memo.refused.next > this.now())) return "Merge waits: the host refused it"
+    if (this.now() - memo.at < this.settleMs || inFlight().has(pull.url)) return
     inFlight().add(pull.url)
     let asked = false
     try {
+      const header = await readHeader(this.deps.forge, pull.url)
+      if (header.head !== sha) return
+      const why = await this.blocker(round.repo, pull, header)
+      if (why) return why
       await mergeRequest(this.deps.forge, pull.url, { sha }, async (header) => {
         await this.ready(round.repo, pull, header)
         asked = true
@@ -533,10 +574,10 @@ export class Automation {
       // Not all of it holds yet: the next round looks again.
       if (!asked) {
         if (hostTrouble(error)) throw error
-        return
+        return error instanceof Waiting ? error.message : `Merge waits: ${message(error)}`
       }
       // The host may have taken the merge and only its answer got lost.
-      if ((await round.repo.read("pr", pull.number).catch(() => undefined))?.state === "merged") return await this.done(pull)
+      if ((await round.repo.read("pr", pull.number).catch(() => undefined))?.state === "merged") return void (await this.done(pull))
       const tries = await this.deps.store.change((data) => {
         const memo = data.prs[pull.url]!
         delete memo.merging
@@ -545,29 +586,64 @@ export class Automation {
         return tries
       })
       if (tries === 1) await this.say(pull.url, `Not merged by itself: PR #${pull.number}. ${message(error)}`)
+      return "Merge waits: the host refused it"
     } finally {
       inFlight().delete(pull.url)
     }
   }
 
+  /**
+   * What the host and the commit say against merging it now. A check counts as there once it has reported: all the required
+   * ones where the host names them, and otherwise all that earlier commits had, with none new for a while.
+   */
+  private async blocker(repo: Repo, pull: Item, header: Header): Promise<string | undefined> {
+    if (header.blocked) return `Merge waits: ${header.blocked}`
+    if (header.conflicts !== "none") return "Merge waits: the host has not said that it merges cleanly"
+    if (header.review === "CHANGES_REQUESTED") return "Merge waits: changes are requested"
+    if (header.review === "REVIEW_REQUIRED") return "Merge waits: the host requires a review"
+    if (header.fileCount > MAX_FILES) return "Merge is left to you: it changes more files than a review is shown"
+    const touched = await this.deps.actions().loaded(repo, { number: pull.number, head: header.head, base: header.base }, true)
+    if (touched.length) return `Merge is left to you: it changes files that are loaded or run (${few(touched)})`
+    const failed = header.checks.filter((check) => check.state === "fail")
+    if (failed.length) return `Merge waits: ${checks(failed.map((check) => check.name))} failed`
+
+    const required = await requiredChecks(this.deps.forge, pull.url, header.base)
+    const data = await this.deps.store.read()
+    const memo = data.prs[pull.url]!
+    const before = memo.ci?.head === header.head ? memo.ci : undefined
+    const known = required.length ? before?.known : (before?.known ?? (await knownChecks(this.deps.forge, pull.url, header.base, header.head, memo.heads)))
+    const names = [...new Set(header.checks.map((check) => check.name))].sort().join("\n")
+    const at = before?.names === names ? before.at : this.now()
+    if (before?.names !== names) await this.deps.store.change((data) => void (data.prs[pull.url]!.ci = { head: header.head, names, at, ...(known ? { known } : {}) }))
+
+    const reported = (matches: (name: string) => boolean) => header.checks.some((check) => matches(check.name))
+    const missing = required.length ? required.filter((item) => !reported(item.matches)).map((item) => item.name) : known!.filter((name) => !reported((check) => check === name))
+    if (missing.length) return `Merge waits for ${checks(missing)} to report`
+    const running = header.checks.filter((check) => check.state !== "pass")
+    if (running.length) return `Merge waits for ${checks(running.map((check) => check.name))}`
+    if (!header.succeeded && !data.settings.mergeWithoutCI) return header.checks.length ? "Merge waits: no CI check has succeeded" : "Merge waits for a CI check to report"
+    if (this.now() - at < this.settleMs) return "Merge waits a few minutes for further checks"
+  }
+
   /** Throws unless everything holds now. */
   private async ready(repo: Repo, pull: Item, header: Header) {
-    const unless = (holds: boolean) => {
-      if (!holds) throw new Error("Not ready.")
+    const unless = (holds: boolean, why = "it changed just now") => {
+      if (!holds) throw new Waiting(`Merge waits: ${why}`)
     }
-    unless(header.conflicts === "none" && header.review !== "CHANGES_REQUESTED" && header.checks.every((check) => check.state === "pass"))
+    const blocker = await this.blocker(repo, pull, header)
+    if (blocker) throw new Waiting(blocker)
     const item = await repo.read("pr", pull.number)
     unless(item.state === "open" && !item.draft && !item.fork && item.head === header.head)
-    unless((item.author.toLowerCase() === (await this.me(pull)) ? await repo.pushes() : await repo.canWrite(item)) === true)
-    unless(await this.holds(repo, item))
+    unless((item.author.toLowerCase() === (await this.me(pull)) ? await repo.pushes() : await repo.canWrite(item)) === true, "its author has no write access")
+    unless(await this.holds(repo, item), "no branch of this repository is at its commit")
     const views = await this.deps.actions().views()
-    unless(passed(pull.url, header.head, views, header.base))
-    unless(!(await this.elsewhere(repo, item, views.actions)))
+    unless(unreviewed(pull.url, header.head, views, header.base) === undefined)
+    unless(!elsewhere(await repo.said("pr", pull.number), header.head, views.actions), "another board has reviewed this commit")
     unless(this.lead && !this.deps.holding())
     // What the person set is read last.
     unless(
       await this.deps.store.change((data) => {
-        if (!data.settings.merge || isHeld(data.holds, pull.url) || !(header.checks.length || data.settings.mergeWithoutCI)) return false
+        if (!data.settings.merge || isHeld(data.holds, pull.url) || !(header.succeeded || data.settings.mergeWithoutCI)) return false
         data.prs[pull.url]!.merging = header.head
         return true
       }),
@@ -578,7 +654,7 @@ export class Automation {
     const { url, number, title } = pull
     await this.deps.store.change((data) => {
       const memo = data.prs[url]
-      if (memo) Object.assign(memo, { merging: undefined, refused: undefined, loop: undefined })
+      if (memo) Object.assign(memo, { merging: undefined, refused: undefined, loop: undefined, waiting: undefined })
       data.merged = [...data.merged.filter((item) => item.url !== url), { id: crypto.randomUUID().slice(0, 8), at: this.now(), number, title, url }].slice(-5)
     })
     await this.deps.record({ at: this.now(), agent: null, kind: "pr", url, text: oneLine(`Merged PR #${number} by itself: ${title}`, 200) })
@@ -600,6 +676,9 @@ export class Automation {
     const found = findings[pull.url] ?? []
     const standing = blocking(found)
     const reviewed = about.find((action) => action.kind === "review" && action.result && action.head === pull.head)
+    // Clean is the word of a review that counts and read the change, not only the lack of findings.
+    const latest = about.find((action) => action.result && action.head === pull.head && whole(action))
+    const sure = !!latest && latest.result!.verdict !== "unread"
     const loop = memo.loop
     const clean = async () => {
       if (!memo.loop) return
@@ -610,7 +689,7 @@ export class Automation {
       if (pull.draft || !this.settled(memo)) return
       await this.begin(all, pull, { kind: "review", number: pull.number, head: pull.head, by: LOOP, post: data.settings.post, loop: { round: loop!.round, of: data.settings.rounds + (loop!.extra ?? 0) } })
     }
-    if (loop?.asked || loop?.stopped) return void (reviewed && !standing.length && (await clean()))
+    if (loop?.asked || loop?.stopped) return void (sure && !standing.length && (await clean()))
 
     if (loop?.action) {
       const round = about.find((action) => action.id === loop.action)
@@ -618,25 +697,26 @@ export class Automation {
       const rejected = round.result.rejected?.length ?? 0
       // Nothing claimed, or nothing pushed and nothing for a review to judge: another review would say the same.
       if (!(round.result.fixed.length + rejected) || (pull.head === round.head && !rejected)) return this.ask(pull, loop, standing, "fixed nothing")
-      const after = about.find((action) => action.kind === "review" && action.head === pull.head && action.startedAt >= round.finishedAt!)
+      const after = about.find((action) => whole(action) && action.head === pull.head && action.startedAt >= round.finishedAt!)
       if (!after) return look()
-      if (!after.result) return this.ask(pull, loop, standing, "was not reviewed")
+      if (!after.result || after.result.verdict === "unread") return this.ask(pull, loop, standing, "was not reviewed")
       if (!standing.length) return clean()
       if (loop.targets.every((id) => standing.some((finding) => finding.id === id))) return this.ask(pull, loop, standing, "fixed nothing")
       await this.deps.store.change((data) => void delete data.prs[pull.url]!.loop!.action)
     } else if (!reviewed) {
       // A commit nobody has reviewed, while the rounds go on: theirs or anyone's push.
-      if (going(loop) && !about.some((action) => action.kind === "review" && action.head === pull.head)) await look()
+      if (going(loop) && !about.some((action) => action.head === pull.head && whole(action))) await look()
       return
-    } else if (!standing.length) return clean()
+    } else if (!standing.length) return sure ? clean() : undefined
 
     // What a fix has claimed waits for a review, not for another fix.
     const open = standing.filter((finding) => finding.state === "open" && !finding.claimed)
     if (!open.length || pull.draft || !this.settled(memo)) return
-    if (!(await this.fixable(repo, pull))) {
+    const why = await this.unfixable(repo, pull)
+    if (why) {
       if (memo.unfixable === pull.head) return
       await this.deps.store.change((data) => void (data.prs[pull.url]!.unfixable = pull.head))
-      return this.say(pull.url, `Not fixed by itself: PR #${pull.number} is not on a branch of this repository that the board's account can push to.`)
+      return this.say(pull.url, `Not fixed by itself: PR #${pull.number}, ${why}.`)
     }
     const round = (loop?.round ?? 0) + 1
     const of = data.settings.rounds + (loop?.extra ?? 0)

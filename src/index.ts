@@ -931,7 +931,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope }
+    const services: Services = { ctx, forge, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing: async (sessionID) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review") }
     actions = createActions({
       store: new ActionStore(ctx.storage, `actions/${ruleScope}`),
       services,

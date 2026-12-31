@@ -42,7 +42,8 @@ export type Review = {
 
 export type FileDiff = { patch: string; cut: boolean; note: string }
 
-export type Header = Omit<Review, "files" | "omitted">
+/** `succeeded`: at least one check ran and passed, which a list of skipped ones does not show. */
+export type Header = Omit<Review, "files" | "omitted"> & { succeeded?: boolean }
 export type LoadedFile = ReviewFile & FileDiff
 type Raw = Record<string, any>
 
@@ -109,6 +110,7 @@ export function readGithubHeader(repo: Raw, ref: PrRef): Header {
     review: decide(null, (pull.reviews?.nodes ?? []).map((r: Raw) => ({ author: r.author?.login ?? "", state: r.state }))) === "CHANGES_REQUESTED" ? "CHANGES_REQUESTED" : info.review,
     conflicts: info.mergeable === "CONFLICTING" ? "conflicting" : info.mergeable === "MERGEABLE" ? "none" : "unknown",
     checks: contexts.map((c) => ({ name: String(c.name ?? c.context ?? "unnamed check"), state: checkState(c) })),
+    succeeded: contexts.some((c) => (c.conclusion || c.state) === "SUCCESS"),
     blocked: githubBlocked(pull, info.review, info.checks.fail > 0) ?? (methods.length ? null : "The repository allows no merge method."),
     methods,
     fileCount: pull.changedFiles ?? 0,
@@ -209,6 +211,7 @@ export function readGitlabHeader(mr: Raw, project: Raw, ref: PrRef): Header {
     review: readDecision(mr),
     conflicts: mr.conflicts ? "conflicting" : status === "CHECKING" || status === "UNCHECKED" ? "unknown" : "none",
     checks: readChecks(mr.headPipeline),
+    succeeded: (mr.headPipeline?.jobs?.nodes ?? []).some((job: Raw) => String(job.status).toUpperCase() === "SUCCESS"),
     blocked,
     methods,
     fileCount: stats.length,
@@ -284,8 +287,9 @@ export async function readReview(context: Context, url: string): Promise<Review>
   const ref = parsePr(url)
   const { header, files } = await load(context, ref)
   keep(cacheKey(context, ref, header.head), files)
+  const { succeeded, ...shown } = header
   return {
-    ...header,
+    ...shown,
     files: files.map(({ patch, cut, note, ...file }) => file),
     omitted: Math.max(0, header.fileCount - files.length),
   }
@@ -304,6 +308,13 @@ export async function readDiff(context: Context, url: string, path: string, head
   return { patch: file.patch, cut: file.cut, note: file.note }
 }
 
+export async function readHeader(context: Context, url: string): Promise<Header> {
+  const ref = parsePr(url)
+  const api = apiOf(context, ref)
+  if (ref.kind === "gitlab") return (await gitlabHeader(ref, api)).header
+  return ref.kind === "gitea" ? gitea.header(ref, api, NAMES[kindOf(context, ref)]) : githubHeader(ref, api)
+}
+
 /**
  * `ready` is asked with what the host has just said, right before the merge call, and throws to leave the pull request alone.
  * Without a `method` the first the repository allows is taken, as the review window offers it.
@@ -312,7 +323,7 @@ export async function mergeRequest(context: Context, url: string, input: { sha: 
   const ref = parsePr(url)
   const api = apiOf(context, ref)
   const name = NAMES[kindOf(context, ref)]
-  const now = ref.kind === "gitlab" ? (await gitlabHeader(ref, api)).header : ref.kind === "gitea" ? await gitea.header(ref, api, name) : await githubHeader(ref, api)
+  const now = await readHeader(context, url)
   if (now.state !== "OPEN") throw new Error(`It is already ${now.state.toLowerCase()}.`)
   if (!input.sha || now.head !== input.sha) throw new Error(CHANGED)
   if (now.blocked) throw new Error(now.blocked)

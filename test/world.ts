@@ -33,6 +33,7 @@ export async function world(options: object = {}) {
   accountStoreSingleton().add({ kind: "gitea", host: name, login: "bot", token: "t", http: true })
   const root = repository()
   git(root, "remote", "add", "origin", `http://${name}/me/app.git`)
+  forge.branches.set("main", git(root, "rev-parse", "HEAD"))
 
   const data = new Map<string, string>()
   const storage = {
@@ -133,8 +134,9 @@ export async function world(options: object = {}) {
   const task = async (id: string) => ((await storage.get(`tasks/${projectID}`)) as any[]).find((item) => item.id === id)
 
   /** A pull request with a commit of its own, which the stand-in serves as its head. */
-  const request = (number: number, more: { author?: string; created?: string; from?: string } = {}) => {
+  const request = (number: number, more: { author?: string; created?: string; from?: string; also?: string } = {}) => {
     git(root, "checkout", "-q", "-b", `topic-${number}`)
+    if (more.also) commit(root, more.also)
     const sha = commit(root, `file${number}.ts`, "one\ntwo\nthree")
     const patch = git(root, "diff", "HEAD~1")
     git(root, "checkout", "-q", "-")

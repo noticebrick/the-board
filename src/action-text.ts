@@ -66,7 +66,11 @@ export type Finding = {
   creating?: number
 }
 
-export type Result = { summary: string; checked: string; findings: string[]; fixed: string[]; rejected?: string[] }
+export type Result = { summary: string; checked: string; findings: string[]; fixed: string[]; rejected?: string[]; verdict?: Verdict }
+
+/** What a review says of the change as a whole. Only "approve" lets the board merge, and "unread" is never clean. */
+export const VERDICTS = ["approve", "changes", "unread"] as const
+export type Verdict = (typeof VERDICTS)[number]
 
 export type Action = {
   id: string
@@ -94,7 +98,7 @@ export type Action = {
   base?: string
   /** The board's account is the author of the pull request. */
   ours?: boolean
-  /** A review of a commit that is on no branch of this repository, by an agent that runs and edits nothing. */
+  /** A review by an agent that runs and edits nothing, in a copy of the project without the commit. */
   foreign?: boolean
   round: number
   /** The spending limit of an audit, in dollars. */
@@ -124,6 +128,19 @@ export function actionsFor(on: "issue" | "pr", state: { reviewed?: boolean; brok
   if (!state.reviewed) return { main: "review", more: ["fix"] }
   return { more: ["review", "fix"] }
 }
+
+/** Marks a posted review with its commit, for hosts that do not say which commit a comment is about. */
+export const headMarker = (head: string) => `<!-- the-board:head:${head} -->`
+
+/** Whether what was said on a pull request holds another board's review of this commit: a marker of an action not among these. */
+export const elsewhere = (said: { body: string; commit?: string }[], head: string, actions: { id: string }[]) =>
+  said.some(
+    ({ commit, body }) =>
+      (commit ? commit === head : body.includes(headMarker(head))) && [...body.matchAll(/<!-- the-board:result:([\w-]+) -->/g)].some(([, id]) => !actions.some((action) => action.id === id)),
+  )
+
+/** A review that settles earlier findings: a person's, or one the pull request settings started. Not a rule's. */
+export const counted = (action: Pick<Action, "by">) => [HUMAN, REVIEWS, LOOP].includes(action.by)
 
 const stands = (finding: Finding) => finding.state === "open" || finding.state === "rejected"
 
@@ -167,12 +184,15 @@ export type ActionsView = {
   /** Whether the board merges pull requests by itself, and those a person holds back from that. */
   merges?: boolean
   holds?: string[]
+  /** By URL: what the board's merge of a pull request waits for. */
+  waiting?: Record<string, string>
 }
 
-/** What the menu of a pull request offers about the board's own merge, and what its row says while it is held. */
-export const holding = (view: Pick<ActionsView, "merges" | "holds"> | undefined, url: string) => {
+/** What the menu of a pull request offers about the board's own merge, and what its row says while it is held or waits. */
+export const holding = (view: Pick<ActionsView, "merges" | "holds" | "waiting"> | undefined, url: string) => {
   const held = !!view?.holds?.some((item) => sameURL(item, url))
-  return { held, offer: view?.merges || held ? (held ? RELEASE : HOLD) : undefined }
+  const waiting = held ? undefined : Object.entries(view?.waiting ?? {}).find(([item]) => sameURL(item, url))?.[1]
+  return { held, offer: view?.merges || held ? (held ? RELEASE : HOLD) : undefined, note: held ? HELD : waiting }
 }
 export const HOLD = "Hold: do not merge by itself"
 export const RELEASE = "Release the hold"

@@ -12,6 +12,9 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   const writers = new Set([owner, account])
   const branches = new Map<string, string>()
   const checks = new Map<string, Raw[]>()
+  /** The commits of a branch, or of the pull request "#7". */
+  const history = new Map<string, string[]>()
+  const protectedBranches = new Set<string>()
   const patches = new Map<number, string>()
   const timeline = new Map<number, Raw[]>()
   const posted: { method: string; path: string; body: any }[] = []
@@ -40,6 +43,8 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     keepPrivate: () => void (hidden = true),
     branches,
     checks,
+    history,
+    protectedBranches,
     branch,
     /** What happens at a merge: `before` runs first, `refuse` is the host's no, `lost` merges and answers with an error. */
     merging,
@@ -169,11 +174,14 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       }
       if ((found = rest.match(/^pulls\/(\d+)\/reviews\/(\d+)\/comments$/))) return paged([])
       if ((found = rest.match(/^commits\/([^/]+)\/status$/))) return json({ statuses: page > 1 ? [] : (checks.get(found[1]!) ?? []) })
+      const commits = (of: string) => paged((history.get(of) ?? []).map((sha) => ({ sha })))
+      if (rest === "commits") return commits(url.searchParams.get("sha") ?? "")
+      if ((found = rest.match(/^pulls\/(\d+)\/commits$/))) return commits(`#${found[1]}`)
       if (rest.startsWith("branches/")) {
         const name = decodeURIComponent(rest.slice(9))
         if (name !== "main" && !branches.has(name)) return missing()
         const at = pulls.find((row) => row.head.ref === name)?.head.sha ?? branches.get(name) ?? "base"
-        return json({ ...(name === "main" ? branch : { name, user_can_merge: true }), commit: { id: at } })
+        return json({ ...(name === "main" ? branch : { name, user_can_merge: true }), protected: protectedBranches.has(name), commit: { id: at } })
       }
       if ((found = rest.match(/^collaborators\/([^/]+)\/permission$/))) return secretive ? json({ message: "Must have admin access" }, 403) : json({ permission: writers.has(decodeURIComponent(found[1]!)) ? "write" : "read" })
       return missing()

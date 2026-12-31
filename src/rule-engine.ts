@@ -19,6 +19,8 @@ const LOOKED_AT = 10
 /** Comments and labels are read this far back again, for a host whose clock or index is behind. */
 const OVERLAP_MS = 10 * 60_000
 const MAX_WORDS = 4000
+/** A host's clock for a comment or a label and for the change it makes may differ this much. */
+const PIN_SLACK_MS = 5000
 
 /** The runs this process is starting. Kept for every plugin instance, so none of them calls another's start cut off. */
 export const starting = () => globalState("rule-starts", () => new Set<string>())
@@ -307,7 +309,10 @@ export class RuleEngine {
     const judged: typeof answer.judged = []
     for (const item of answer.judged) {
       try {
-        judged.push(item.ask ? { ...item, ask: { ...item.ask, ...(await this.deps.pin?.(item.told.on, item.told.number)) } } : item)
+        const pinned = item.ask && (await this.deps.pin?.(item.told.on, item.told.number))
+        // What changed between the asking and this look is not what was asked for.
+        if (pinned?.updated && pinned.updated > item.told.at + PIN_SLACK_MS) judged.push({ told: item.told, passed: `#${item.told.number} changed after ${item.ask!.asker} asked. Ask again.` })
+        else judged.push(item.ask ? { ...item, ask: { ...item.ask, ...pinned } } : item)
       } catch (error) {
         // It is judged again the next time.
         failed = error

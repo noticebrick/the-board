@@ -491,6 +491,8 @@ describe("review", () => {
     await w.call("board_pr_create", maker, { title: "Mine", body: "It.", task: "work", head: "mine", note: "Mine" })
     const made = w.forge.pulls[0]!
     made.user = { login: "renamed" }
+    made.head.sha = git(w.root, "rev-parse", "mine")
+    w.forge.branches.set("mine", made.head.sha)
     const fix = await w.rpc("startAction", { kind: "fix", number: made.number, instruction: "Tidy it." })
     expect(fix.sessionID).toBe(maker)
   })
@@ -512,6 +514,7 @@ describe("review", () => {
     expect(prompt).toContain("F1 P1 Wrong line")
     expect(prompt).toContain("git push origin HEAD:topic-7")
     expect(prompt).not.toContain("my script")
+    w.push(7)
     await w.call("board_result", owner, { summary: "Fixed F1.", checked: "Ran it.", fixed: ["F1"] })
     expect(w.forge.comments(7).at(-1)!.body).toContain("## Fixes for #7")
     expect(count(w.forge.comments(7).at(-1)!.body, LINE)).toBe(1)

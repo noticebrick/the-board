@@ -82,7 +82,7 @@ export async function readRest(api: ForgeApi, ref: PrRef, pull: Raw, thread?: st
   if (thread) await follow((p) => p.reviewThreads, threadsQuery(thread, ", after:$after"))
 }
 
-const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"]
+const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "STALE", "ERROR"]
 
 type Raw = Record<string, any>
 

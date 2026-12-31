@@ -169,6 +169,8 @@ export function registerAgentTools(editor: Editor, services: Services) {
         throw new Error(`No agent named "${args.to}". ${others.length ? `Agents: ${others.join(", ")}.` : "There is no other agent yet."}${team.length ? ` Your working subagents: ${listSubagents(team)}.` : ""}`)
       }
       if (target === context.sessionID) throw new Error("That is you. Send the message to another agent.")
+      // A reviewer judges the change by itself: what it reviews is not argued with it.
+      if (await services.reviewing?.(target)) throw new Error(`${all[target]} is reviewing and takes no messages until it has handed in.`)
       const recipient = await sessionInfo(target).catch(() => undefined)
       if (!recipient) throw new Error(`${all[target]}'s session no longer exists.`)
       if (recipient.time?.archived) throw new Error(`${all[target]} is archived, and a message would wake it. It can be reached again once the human unarchives it.`)

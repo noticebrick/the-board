@@ -22,7 +22,6 @@ import {
   type Finding,
   type HostItems,
   findingState,
-  HELD,
   holding,
 } from "../action-text.js"
 import type { Item, On } from "../forge/issues.js"
@@ -161,9 +160,9 @@ export function createItems(input: {
           </box>
         )}
       </Show>
-      <Show when={holding(acts(), props.url).held}>
+      <Show when={holding(acts(), props.url).note}>
         <text flexShrink={0} wrapMode="word" fg={theme.text.muted}>
-          {HELD}
+          {holding(acts(), props.url).note}
         </text>
       </Show>
     </>

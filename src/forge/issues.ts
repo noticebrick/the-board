@@ -53,6 +53,8 @@ export type Repo = {
    * origin does not show that: on Gitea and Forgejo one pushed to `refs/for/` by a reader names this repository.
    */
   holds(branch: string, commit: string): Promise<boolean>
+  /** A branch of this repository, without a name the default one: its commit, and whether the host protects it. */
+  branch(name?: string): Promise<{ name: string; sha: string; protected: boolean }>
   /** The ref a pull request's head can be fetched as. */
   headRef(number: number): string
   /** Undefined when the host does not tell this account. Throws when it could not be asked. */
@@ -110,6 +112,10 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
   })
   const said = async (number: number) => (await all(api, `${repo}/issues/${number}/comments`, size)).map((row) => ({ author: row.user?.login ?? "unknown", body: row.body ?? "", createdAt: time(row.created_at), url: String(row.html_url ?? "") }))
   const comment = async (number: number, body: string) => String((await api.rest("POST", `${repo}/issues/${number}/comments`, { body }))?.html_url ?? "")
+  const tip = async (branch: string) => {
+    const row = await api.rest("GET", `${repo}/branches/${branch.split("/").map(encodeURIComponent).join("/")}`)
+    return { sha: String(row?.commit?.sha ?? row?.commit?.id ?? ""), protected: !!row?.protected }
+  }
   return {
     async pushes() {
       return (await api.rest("GET", repo)).permissions?.push
@@ -127,8 +133,11 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
       return String((await api.rest("GET", `${repo}/pulls/${number}`)).head.sha)
     },
     async holds(branch, commit) {
-      const at = (await api.rest("GET", `${repo}/branches/${branch.split("/").map(encodeURIComponent).join("/")}`))?.commit
-      return !!commit && (at?.sha ?? at?.id) === commit
+      return !!commit && (await tip(branch)).sha === commit
+    },
+    async branch(name) {
+      const found = name ?? String((await api.rest("GET", repo)).default_branch ?? "")
+      return { name: found, ...(await tip(found)) }
     },
     headRef: (number) => `refs/pull/${number}/head`,
     comment: (_, number, body) => comment(number, body),
@@ -187,6 +196,10 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
   const link = (on: On, number: number, id: number) => `${web}/${path}/-/${on === "issue" ? "issues" : "merge_requests"}/${number}#note_${id}`
   const notes = async (on: On, number: number) => (await all(api, `${at(on, number)}/notes?sort=asc`, "per_page")).filter((row) => !row.system)
   const comment = async (on: On, number: number, body: string) => link(on, number, (await api.rest("POST", `${at(on, number)}/notes`, { body })).id)
+  const tip = async (branch: string) => {
+    const row = await api.rest("GET", `${project}/repository/branches/${encodeURIComponent(branch)}`)
+    return { sha: String(row?.commit?.id ?? ""), protected: !!row?.protected }
+  }
   return {
     async pushes() {
       const { permissions } = await api.rest("GET", project)
@@ -206,7 +219,11 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
       return String((await api.rest("GET", at("pr", number))).sha)
     },
     async holds(branch, commit) {
-      return !!commit && (await api.rest("GET", `${project}/repository/branches/${encodeURIComponent(branch)}`))?.commit?.id === commit
+      return !!commit && (await tip(branch)).sha === commit
+    },
+    async branch(name) {
+      const found = name ?? String((await api.rest("GET", project)).default_branch ?? "")
+      return { name: found, ...(await tip(found)) }
     },
     headRef: (number) => `refs/merge-requests/${number}/head`,
     comment,

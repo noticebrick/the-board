@@ -73,6 +73,8 @@ export type Services = {
   /** The human's standing wishes, and the name under which this project's own are kept. */
   wishes: WishStore
   wishScope: string
+  /** Whether this session has a review of the board's under way. */
+  reviewing?: (sessionID: string) => Promise<boolean>
   sessionInfo: (sessionID: string) => Promise<{ title?: string; parentID?: string; directory?: string; model?: { id: string; providerID: string; variant?: string }; time?: SessionTimes; permissions?: PermissionRule[] } | undefined>
 }
 

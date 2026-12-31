@@ -18,12 +18,19 @@ First public release.
   `board_issue_view`, `board_issue_comment`, `board_issue_create` and `board_result`. A fine-grained GitHub token also needs
   Issues (read and write).
 - **Pull requests by themselves**, per project and off until you turn it on in Settings: **Review them by itself** starts a
-  Reviewer on a new pull request of the board's agents or of someone with write access, and on new commits of one.
-  **Review and fix until clean** sends a review's findings to a fix and reviews the result, for up to three rounds, and asks
-  you when a pull request is not clean after them.
-  **Merge when all is green** lets the board merge what its review of the latest commit passed, with green CI and nothing
-  against it; a pull request can be held from its menu.
+  Reviewer that only reads on a new pull request of the board's agents or of someone with write access, and on new commits
+  of one. **Review and fix until clean** sends the findings on the board's own pull requests to a fix and reviews the result,
+  for up to three rounds, and asks you when one is not clean after them.
+  **Merge when all is green** lets the board merge what its review of the latest commit approved, once CI has passed and
+  nothing stands against it; a pull request can be held from its menu, and its row says what a merge waits for. Changes to
+  CI definitions and to files that OpenCode loads are left to you.
   A commit that another board's review is on is left to that board.
+- A review by the board gets the commit checked out only when you press for it on a pull request of the board's account.
+  Every other one only reads. A fix of a pull request that changes files OpenCode loads or runs from a folder starts only
+  from your press on the board's own, and the board pushes no fix to a default or protected branch.
+- A review says whether it approves, asks for changes or could not read the change. Only a review that you or the pull
+  request settings started settles earlier findings, and a fix that pushed nothing settles none. An agent that reviews takes
+  no message from another agent. A label or `/board` comment starts nothing when the issue or pull request changed after it.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
   Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
   The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of

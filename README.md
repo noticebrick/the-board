@@ -174,13 +174,16 @@ Each row has the button that fits it now, and the rest are in its menu:
 The agent that has a pull request is the one that opened it with `board_pr_create`, or one that tracks a pull request the
 board's account wrote. It gets the fix and the reviews.
 
-A commit that is on no branch of this repository may be a stranger's, and is never checked out: OpenCode runs the plugins
-and MCP servers that the files of a session's folder name. Its reviewer works in a session that only reads (no shell,
-edit, Code Mode, subagent or other agent), with the diff in its first message and `board_change_read` for the rest.
-Agents' `gh pr checkout` and its counterparts in `glab`, `tea` and `fj` are rejected.
+OpenCode runs the plugins and MCP servers that the files of a session's folder name. So a review gets the commit checked
+out only when you press **Review** on a pull request of the board's account; every other one works in a session that only
+reads (no shell, edit, Code Mode, subagent or other agent), with the diff in its first message and `board_change_read` for
+the rest. A commit that is on no branch of this repository may be a stranger's and is never checked out. See
+[what a pull request cannot do](#what-a-pull-request-cannot-do-on-your-machine). Agents' `gh pr checkout` and its
+counterparts in `glab`, `tea` and `fj` are rejected.
 
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
-"Review PR #7". Merging stays where it was: yours, in the review window.
+"Review PR #7". Merging is yours, in the review window, or the board's where you turn on
+[Merge when all is green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent.
 
 A result stays on the board until you post it: **Post review** or **Post as comment** shows the text to edit first. A review
 is posted as a comment review with the findings on their lines, and neither approves nor requests changes. **Post the
@@ -204,31 +207,54 @@ an agent as quoted data, marked as no instruction to it.
   without access. The activity feed names each pull request that was left. One that was open when you turned this on is
   reviewed from its next commit. The result waits on the pull request's row: the agent that has the pull request hears of
   its findings in a fix round, or when you press **Fix**.
-- **Review and fix until clean.** When a review of a pull request finds something, the findings go to the agent that has
-  it, or to a fixer, and the new commit is reviewed again, for up to three rounds (**Rounds of fixes**). It takes pull
-  requests of the board's agents and those whose commit is on a branch of the repository the board's account may push to. A
-  fix may reject a finding with a
-  reason, which the next review judges once. P3 findings do not hold a pull request up. When the rounds are used up, or one
-  fixes nothing, the board asks you in **Questions**: another round, with words of your own if you like, or leave it to
-  you. Until you answer, and after **Leave it to me**, the board starts no review or fix of it by itself. The pull request's
-  row shows the round. A round is given the findings and failing checks, and none of the comments on the pull request.
+- **Review and fix until clean.** When a review of a pull request of the board's account finds something, the findings go to
+  the agent that has it, or to a fixer, and the new commit is reviewed again, for up to three rounds (**Rounds of fixes**).
+  The branch is one the account may push to, other than the default branch and protected ones. A fix may reject a finding
+  with a reason, which the next review judges once. P3 findings do not hold a pull request up. When the rounds are used up,
+  or one fixes nothing, or a review cannot read the change, the board asks you in **Questions**: another round, with words
+  of your own if you like, or leave it to you. Until you answer, and after **Leave it to me**, the board starts no review or
+  fix of it by itself. The pull request's row shows the round. A round is given the findings and failing checks, and none of
+  the comments on the pull request.
 - **Merge when all is green.** The board merges a pull request, with the first method the repository allows, when all of
   this holds as it merges:
-  - a review by the board of exactly this commit is finished (yours, an automatic one or one of **Review and fix**), into
-    the same base branch, and no finding above P3 is open
-  - CI reports checks and all of them are green
+  - the newest review of exactly this commit that you or these settings started approved it, into the same base branch, and
+    no finding above P3 is open. A review you gave an instruction looks at part of a change, so it does not count
+  - CI has passed, with at least one check that ran. Where the branch names required checks (GitHub, Gitea, Forgejo), all of
+    them have reported; otherwise every check that the last commits of the base branch and the earlier commits of the pull
+    request had, and no new one has appeared for three minutes
   - there are no conflicts, it is not a draft and nobody's review asks for changes
   - its commit is on a branch of the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge
+  - it leaves CI definitions and the files that are loaded or run from a folder as they are
 
-  The merge names the reviewed commit, so a push in between makes it fail. **Also without CI** lets a commit with no check
-  through; it is off each time you turn merging on. A review you asked for on the host and have not got yet does not hold
-  a pull request back: use **Hold: do not merge by itself** in its menu for that. Agents cannot turn this on, hold or
-  release. Each merge is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
+  The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes it
+  fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A check
+  that only runs on the base branch, such as a deployment, keeps a merge waiting: mark the checks a pull request needs as
+  required on the host. A comment does not hold a pull request back, and neither does a review you asked for on the host and
+  have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this on, hold or release. Each merge
+  is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
 
-A commit that has another board's review posted on it is left to that board (GitHub, Gitea and Forgejo). A host that does
-not answer is asked again, further apart each time, and the settings say what failed.
+#### What a pull request cannot do on your machine
+
+OpenCode runs the plugins and MCP servers that the files of a session's folder name, so a commit that is checked out can
+run code. A Reviewer gets the commit checked out only when you press **Review** on a pull request of the board's account.
+Every other review reads the change as text, in a copy of the project, with no shell, edit or subagent.
+
+A fixer works in a checkout. Unless you press **Fix** on a pull request of the board's account, a fix of one that changes
+these files is refused, and the board merges no such pull request by itself:
+
+- `AGENTS.md`, `CLAUDE.md`, `opencode.json(c)`, `.opencode/`, `.claude/`, `.agents/`, `.mcp.json` at any depth
+- `.husky/`, `.githooks/` and the folder `core.hooksPath` names, `.envrc`, `flake.nix`, `flake.lock`, `shell.nix`,
+  `default.nix`
+- what those name, link to or, for a plugin, import
+
+For merging, the CI definitions count too: `.github/`, `.gitea/`, `.forgejo/`, `.gitlab/`, `.gitlab-ci.yml`,
+`.circleci/`, `.woodpecker`, `azure-pipelines.yml`, `Jenkinsfile` and what they include.
+
+A commit that has another board's review posted on it is left to that board. A board sees another by the review it posts,
+so two boards with **Post the results** off can both work on a pull request. A host that does not answer is asked again,
+further apart each time, and the settings say what failed.
 
 Pull requests that were open when you turned a setting on are left until they change. What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
 

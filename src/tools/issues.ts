@@ -1,4 +1,4 @@
-import { KINDS, PRIORITIES } from "../action-text.js"
+import { KINDS, PRIORITIES, VERDICTS } from "../action-text.js"
 import { oneLine } from "../activity.js"
 import type { Actions, HandIn } from "../actions.js"
 import { issueRepo } from "../forge/issues.js"
@@ -140,6 +140,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
           items: { type: "object", properties: { id: line, reason: line }, required: ["id", "reason"], additionalProperties: false },
         },
         reopened: { type: "array", items: line, description: "A review: ids a fix calls fixed that are not." },
+        verdict: { enum: [...VERDICTS], description: "A review: approve, changes, or unread when you could not read the whole change." },
         withdrawn: { type: "array", items: line, description: "A review: rejected ids whose reason holds." },
       },
       required: ["summary", "checked"],

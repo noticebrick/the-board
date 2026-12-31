@@ -97,12 +97,16 @@ export function decide(reviews: Raw[]) {
 
 const CHECKS: Record<string, CheckState> = { success: "pass", warning: "pass", skipped: "pass", failure: "fail", error: "fail" }
 
-async function readChecks(api: ForgeApi, ref: PrRef, sha: string): Promise<Check[]> {
+async function statuses(api: ForgeApi, ref: PrRef, sha: string) {
   const rows = await list(api, `${repoPath(ref)}/commits/${sha}/status`, 500, (body) => body?.statuses ?? [])
   const latest = new Map<string, Raw>()
   for (const row of rows.toSorted((a, b) => a.id - b.id)) latest.set(String(row.context || "unnamed check"), row)
-  return [...latest].map(([name, row]): Check => ({ name, state: CHECKS[row.status ?? row.state] ?? "pending" })).toSorted((a, b) => a.name.localeCompare(b.name))
+  return latest
 }
+
+const checksOf = (latest: Map<string, Raw>) => [...latest].map(([name, row]): Check => ({ name, state: CHECKS[row.status ?? row.state] ?? "pending" })).toSorted((a, b) => a.name.localeCompare(b.name))
+
+export const readChecks = async (api: ForgeApi, ref: PrRef, sha: string) => checksOf(await statuses(api, ref, sha))
 
 const stateOf = (pr: Raw): PrInfo["state"] => (pr.merged ? "MERGED" : pr.state === "closed" ? "CLOSED" : "OPEN")
 /** A deleted branch leaves `refs/pull/N/head` as the ref. */
@@ -332,7 +336,7 @@ function methodsOf(repo: Raw): Header["methods"] {
   return methods
 }
 
-const glob = (pattern: string) => new RegExp(`^${pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`)
+export const glob = (pattern: string) => new RegExp(`^${pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`)
 
 /** What the branch's protection, as far as a reader of the repository is told, still asks for. The host checks all of it at the merge. */
 function protection(branch: Raw, reviews: Raw[], checks: Check[], base: string): string | null {
@@ -353,11 +357,12 @@ function protection(branch: Raw, reviews: Raw[], checks: Check[], base: string):
 export async function header(ref: PrRef, api: ForgeApi, name: string, options: Options = {}): Promise<Header> {
   const [pr, repo] = await Promise.all([readPull(api, ref, options), api.rest("GET", repoPath(ref))])
   const base = branchOf(pr.base)
-  const [reviews, checks, branch] = await Promise.all([
+  const [reviews, latest, branch] = await Promise.all([
     readReviews(api, ref),
-    readChecks(api, ref, pr.head.sha),
+    statuses(api, ref, pr.head.sha),
     api.rest("GET", `${repoPath(ref)}/branches/${encodeURIComponent(base)}`),
   ])
+  const checks = checksOf(latest)
   const state = stateOf(pr)
   const mergeable = mergeability(pr)
   const methods = methodsOf(repo)
@@ -380,6 +385,7 @@ export async function header(ref: PrRef, api: ForgeApi, name: string, options: O
     head: pr.head.sha,
     branch: branchOf(pr.head),
     base,
+    succeeded: [...latest.values()].some((row) => (row.status ?? row.state) === "success"),
     review: decide(reviews),
     conflicts: mergeable === "CONFLICTING" ? "conflicting" : mergeable === "MERGEABLE" ? "none" : "unknown",
     checks,

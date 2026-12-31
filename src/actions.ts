@@ -1,9 +1,10 @@
 import { homedir } from "node:os"
 import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
-import { AUDIT, defused, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, tally, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, tally, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput } from "./copies.js"
+import { loadedChanges } from "./loaded.js"
 import type { Stop } from "./dispatches.js"
 import { login, parsePr, prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
@@ -127,6 +128,7 @@ export type HandIn = {
   reopened?: string[]
   /** A review: rejected findings whose reason holds. */
   withdrawn?: string[]
+  verdict?: string
 }
 
 export type ActionDeps = {
@@ -147,6 +149,14 @@ export type ActionDeps = {
 
 export type Actions = ReturnType<typeof createActions>
 
+export const few = (paths: string[]) => `${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` and ${paths.length - 3} more` : ""}`
+
+/**
+ * The agent that has a pull request: the one that opened it, or the one tracking one the board's account wrote. Any agent can
+ * put a stranger's pull request on the board by looking at it, which gives it no part in its fixes and reviews.
+ */
+export const ownerIn = (entry: Entry | undefined, ours: boolean) => (entry && (ours || entry.opened) ? (entry.sessionID ?? undefined) : undefined)
+
 const has = (directory: string, commit: string) => git(directory, "cat-file", "-e", `${commit}^{commit}`).then(() => true, () => false)
 
 async function fetchCommit(directory: string, remote: string, ref: string, commit: string) {
@@ -160,15 +170,33 @@ export function createActions({ store, services, directory, waits, record, holdi
   const posting = globalState(`action-posts:${projectID}`, () => new Serial(2 * 60_000))
   const repository = () => issueRepo(forge, directory(), options.gitlabHosts)
 
+  const looked = new Map<string, string[]>()
+
+  /** The files of a pull request's commit that would be loaded or run, see loaded.ts. `ci` counts CI definitions too. */
+  const loaded = async (repo: Repo, pull: { number: number; head: string; base?: string }, ci: boolean) => {
+    const key = `${pull.head} ${pull.base} ${ci}`
+    const known = looked.get(key)
+    if (known) return known
+    const from = directory()
+    await fetchCommit(from, repo.remote, repo.headRef(pull.number), pull.head)
+    const tips = [await repo.branch()]
+    if (pull.base && pull.base !== tips[0]!.name) tips.push(await repo.branch(pull.base))
+    for (const tip of tips) await fetchCommit(from, repo.remote, `refs/heads/${tip.name}`, tip.sha)
+    const files = await loadedChanges(from, tips.map((tip) => tip.sha), pull.head, ci)
+    looked.set(key, files)
+    if (looked.size > 50) looked.delete(looked.keys().next().value!)
+    return files
+  }
+
+  /** Why the board pushes nothing to this branch of the repository, or undefined when it may. */
+  const barred = async (repo: Repo, branch: string) => {
+    if (branch === (await repo.branch()).name) return `its branch ${branch} is the default branch`
+    return (await repo.branch(branch)).protected ? `its branch ${branch} is protected` : undefined
+  }
+
   const entryOf = async (url: string) => (await services.store.list()).find((entry) => entry.url === url)
 
   const byBoard = (url: string, author: string) => login(forge, parsePr(url)).then((name) => name.toLowerCase() === author.toLowerCase(), () => false)
-
-  /**
-   * The agent that has a pull request: the one that opened it, or the one tracking one the board's account wrote. Any agent can
-   * put a stranger's pull request on the board by looking at it, which gives it no part in its fixes and reviews.
-   */
-  const ownerIn = (entry: Entry | undefined, ours: boolean) => (entry && (ours || entry.opened) ? (entry.sessionID ?? undefined) : undefined)
 
   const asking = async (sessionID: string) => (await services.questions.list()).some((q) => q.sessionID === sessionID && q.status === "pending")
 
@@ -324,11 +352,20 @@ export function createActions({ store, services, directory, waits, record, holdi
       // the commit is a stranger's.
       const foreign = on === "pr" && (!!target.fork || !target.branch || !target.head || !(await repo.holds(target.branch, target.head).catch(() => false)))
       if (!owner && foreign && kind === "fix") throw new Error(`#${number} is not on a branch of this repository, so its author has to fix it. Review it, and post the review.`)
+      if (on === "pr" && kind === "fix") {
+        const why = !target.fork && target.branch ? await barred(repo, target.branch) : undefined
+        if (why) throw new Error(`The board pushes no fix to #${number}: ${why}.`)
+        // A fix runs in a folder with the commit checked out. Only a person's press on the board's own pull request takes it as it is.
+        const files = button && ours ? [] : await loaded(repo, { number, head: target.head!, base: target.base }, false)
+        if (files.length)
+          throw new Error(`#${number} changes files that are loaded or run from a folder (${few(files)}), so the board starts no fix of it. ${ours ? "Press Fix on the board to start one." : "Review it and fix it yourself."}`)
+      }
       const info = kind === "fix" ? await prInfo(forge, target.url) : undefined
       if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !(book.findings[target.url] ?? []).some((finding) => finding.state === "open"))
         throw new Error(`The board knows nothing to fix on #${number}: no open finding, failed check or conflict. Say in the instruction what to change.`)
       const writer = await repo.canWrite(target).catch(() => undefined)
-      const readOnly = kind === "review" && foreign
+      // A reviewer gets the commit checked out only when a person pressed for it and the board's own account wrote it.
+      const readOnly = kind === "review" && !(button && ours && !foreign)
 
       let agent = owner
       let change: Brief["change"]
@@ -343,9 +380,9 @@ export function createActions({ store, services, directory, waits, record, holdi
           role = { ...role, instructions: READ_ONLY, starts: false }
         }
         // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
-        // stranger's commit is never checked out: the agent gets a copy of the project. A reviewer reads the commit as text, and
-        // its session has no tool that could check it out.
-        const started = await startAgent(role, from, by, on === "pr" && !foreign ? target.head : undefined, readOnly)
+        // reviewer that only reads gets a copy of the project without the commit, reads it as text, and has no tool that could
+        // check it out.
+        const started = await startAgent(role, from, by, on === "pr" && !foreign && !readOnly ? target.head : undefined, readOnly)
         agent = { sessionID: started.sessionID, agent: started.name }
       }
 
@@ -369,14 +406,15 @@ export function createActions({ store, services, directory, waits, record, holdi
         ...(target.head ? { head: target.head } : {}),
         ...(on === "pr" && target.base ? { base: target.base } : {}),
         ...(ours ? { ours } : {}),
-        ...(readOnly ? { foreign } : {}),
+        ...(readOnly ? { foreign: true } : {}),
         round: before.length + 1,
         ...(request.loop ? { loop: request.loop } : {}),
       }
       const brief: Brief = {
         action,
-        // Anyone can comment, and a fixer changes and pushes code: it is not given what others wrote on the pull request.
-        target: kind === "fix" ? { ...target, comments: [] } : target,
+        // Anyone can comment. A fixer changes and pushes code, and a review nobody pressed for can lead to a merge: neither is
+        // given what others wrote on the pull request.
+        target: kind === "fix" || (on === "pr" && !button) ? { ...target, comments: [] } : target,
         owned: !!request.loop && !!owner,
         writer,
         findings: book.findings[target.url],
@@ -386,6 +424,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         branch: target.branch,
         remote: repo.remote,
         fork: foreign,
+        reading: readOnly,
         change,
       }
       const parent = entry?.task && entry.task !== taskID && (await tasks.get(entry.task)) ? { parent: entry.task } : {}
@@ -409,7 +448,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     return message(action, findings, { newer })
   }
 
-  const post = (id: string, edited?: string) =>
+  const post = (id: string, edited?: string, unlessElsewhere = false) =>
     posting.run(async () => {
       const action = (await store.read()).actions.find((item) => item.id === id)
       if (!action?.result) throw new Error("There is no result to post.")
@@ -419,14 +458,16 @@ export function createActions({ store, services, directory, waits, record, holdi
         const repo = await repository()
         const on = action.on
         // A restart may have cut a post off after the host took it: its marker says so.
-        let url = (await repo.said(on, action.number)).find((said) => said.body.includes(marker(id)))?.url
+        const said = await repo.said(on, action.number)
+        let url = said.find((item) => item.body.includes(marker(id)))?.url
+        if (url === undefined && unlessElsewhere && action.head && elsewhere(said, action.head, (await store.read()).actions)) throw new Error("Another board has posted a review of this commit.")
         if (url === undefined) {
           await store.update(id, { posting: true, problem: undefined })
           notify()
           const { findings, newer } = await compose(action, repo)
           const changed = edited !== undefined && edited.trim() !== message(action, findings, { newer }).trim()
           const whole = (body: string) => {
-            const text = `${body.trim().replace(/@(?=claude)/gi, "@\u200b")}\n\n${marker(id)}`
+            const text = `${body.trim().replace(/@(?=claude)/gi, "@\u200b")}\n\n${marker(id)}${action.kind === "review" && action.head ? `\n${headMarker(action.head)}` : ""}`
             return madeWith() ? signed(text, action.model) : text
           }
           if (action.kind === "review" && on === "pr") {
@@ -556,16 +597,22 @@ export function createActions({ store, services, directory, waits, record, holdi
     })
     const model = (await sessionInfo(sessionID))?.model?.id
     const at = action.on === "pr" && action.kind === "fix" ? await repository().then((repo) => repo.head(action.number!)).catch(() => undefined) : action.head
+    // Only these reviews settle what earlier ones found.
+    const settles = action.kind === "review" && counted(action)
     const done = await store.change((book) => {
       const audit = action.kind === "audit"
       const key = audit ? AUDIT : (action.url ?? action.id)
       const all = (book.findings[key] ??= [])
       const find = (id: string | undefined, ...states: Finding["state"][]) => all.find((item) => item.id === id && states.includes(item.state))
       const fixing = action.kind === "fix"
+      // Nothing is fixed at a commit that has not moved since the finding.
       const fixed = (given.fixed ?? []).filter((id) => {
-        const finding = find(id, "open", "rejected")
-        if (finding) Object.assign(finding, { state: "fixed" as const, claimed: fixing ? now() : undefined, ...(at ? { fixedIn: at } : {}) })
-        return !!finding
+        const finding = find(id, "open", "rejected", "fixed")
+        if (!finding || (finding.state === "fixed" && !finding.claimed)) return false
+        if (action.kind === "review" && (!settles || finding.commit === action.head)) return false
+        if (fixing && action.head && at === action.head) return false
+        Object.assign(finding, { state: "fixed" as const, ...(fixing ? { claimed: now() } : {}), ...(at ? { fixedIn: at } : {}) })
+        return true
       })
       const rejected = fixing
         ? rejections.filter(({ id, reason }) => {
@@ -574,14 +621,14 @@ export function createActions({ store, services, directory, waits, record, holdi
             return finding?.state === "rejected"
           })
         : []
-      if (action.kind === "review") {
-        // What a fix said before this review started is judged by it: left unnamed, a fix holds and a rejection does not.
+      if (settles) {
+        // What a fix said before this review started is judged by it: left unnamed, neither a fix nor a rejection holds.
         const judged = all.filter((item) => item.claimed !== undefined && action.startedAt >= item.claimed)
         for (const id of given.withdrawn ?? []) Object.assign(find(id, "rejected") ?? {}, { state: "withdrawn" as const })
         for (const id of given.reopened ?? []) Object.assign(find(id, "fixed") ?? {}, { state: "open" as const, fixedIn: undefined })
         for (const finding of judged) {
           delete finding.claimed
-          if (finding.state === "rejected") finding.state = "open"
+          if (finding.state === "rejected" || (finding.state === "fixed" && !fixed.includes(finding.id))) Object.assign(finding, { state: "open" as const, fixedIn: undefined })
         }
       }
       const added: Finding[] = []
@@ -601,7 +648,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         added.push(made)
       }
       const stored = book.actions.find((item) => item.id === action.id)!
-      Object.assign(stored, { result: { summary, checked, findings: added.map((f) => f.id), fixed, ...(rejected.length ? { rejected: rejected.map((r) => r.id!) } : {}) }, state: "done", finishedAt: now(), reason: undefined, model })
+      Object.assign(stored, { result: { summary, checked, findings: added.map((f) => f.id), fixed, ...(rejected.length ? { rejected: rejected.map((r) => r.id!) } : {}), ...(action.kind === "review" ? { verdict: VERDICTS.find((item) => item === given.verdict) ?? "changes" } : {}) }, state: "done", finishedAt: now(), reason: undefined, model })
       return { action: stored, findings: all, added }
     })
     await move(done.action, "completed")
@@ -620,7 +667,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
     if (!action.post) return "Handed in. The human reads it on the board."
     try {
-      return `Handed in and posted: ${await post(action.id)}`
+      return `Handed in and posted: ${await post(action.id, undefined, action.by === REVIEWS || action.by === LOOP)}`
     } catch (error) {
       return `Handed in. ${error instanceof Error ? error.message : String(error)} The human can post it from the board.`
     }
@@ -657,6 +704,8 @@ export function createActions({ store, services, directory, waits, record, holdi
   }
 
   return {
+    loaded,
+    barred,
     start,
     handIn,
     post,

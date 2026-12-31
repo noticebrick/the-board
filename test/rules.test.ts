@@ -612,6 +612,16 @@ describe("a rule on labels and comments", () => {
     expect(w.started).toHaveLength(1)
   })
 
+  test("starts nothing when it changed before the board looked", async () => {
+    const w = world()
+    await w.engine.save(asked())
+    w.pins.set(1, { head: "abc", updated: w.clock.now + HOUR })
+    w.tell({ number: 1, on: "pr", label: "board:review" })
+    await w.look(w.engine)
+    expect(w.started).toEqual([])
+    expect((await w.store.all())[0]!.state.passed).toBe("#1 changed after alma asked. Ask again.")
+  })
+
   test("shows why a start failed", async () => {
     const w = world()
     await w.engine.save(asked())

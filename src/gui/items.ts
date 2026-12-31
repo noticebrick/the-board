@@ -1,4 +1,4 @@
-import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, HELD, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
@@ -68,7 +68,7 @@ export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, ke
     [
       ...lines,
       latest ? statusRow(ui, latest, work.findings, 11) : null,
-      holding(acts, target.url).held ? kit.small(HELD, { color: "text-muted" }) : null,
+      holding(acts, target.url).note ? kit.small(holding(acts, target.url).note!, { color: "text-muted" }) : null,
       narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null,
     ],
     [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })],

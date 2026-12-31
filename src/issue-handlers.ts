@@ -12,7 +12,7 @@ export type IssueDeps = {
   forge: Context
   roles: () => Role[]
   /** What the rows show of the board's own merging. */
-  rows: () => Promise<{ merges: boolean; holds: string[] }>
+  rows: () => Promise<{ merges: boolean; holds: string[]; waiting: Record<string, string> }>
   notify: () => void
   now?: () => number
 }
