@@ -102,6 +102,8 @@ First public release.
   does not answer in 30 seconds fails with a message.
 - Fixed: a command queue that could not be saved, for example on a full disk, stopped partway through its round. It now
   goes on from memory, saves again once it can, and the queue panel says why it cannot.
+- Fixed: a storage error while an answer was sent to an agent went unlogged, and could send the same answer again every
+  30 seconds. The error is now logged, the answer is tried again, and it arrives once.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

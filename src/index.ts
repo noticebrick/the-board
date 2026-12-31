@@ -644,29 +644,35 @@ export default Plugin.define({
     ]).catch(() => [])
 
     // An answer goes through the queue's batching, so it is one prompt with any command results that finish with it.
+    // Answers that went out, or were acted on, and are not yet stored as delivered.
+    const out = globalState(`answers-out:${projectID}`, () => new Set<string>())
+    const markOut = async (id: string) => {
+      out.add(id)
+      await questions.markDelivered(id)
+      out.delete(id)
+      notify()
+    }
     const deliver = async (id: string) => {
       const question = await questions.get(id)
       if (!question || question.delivered) return
+      if (out.has(id)) return markOut(id)
       // The answer to a goal's question, or to one about fix rounds, is the board's to act on.
       const fixes = await automationStore.answered(question)
       if (fixes) automation?.kick()
-      if (fixes || (await goals.answered(question))) {
-        await questions.markDelivered(question.id)
-        return notify()
-      }
+      if (fixes || (await goals.answered(question))) return markOut(id)
       queue.deliverLater({
         id: `question:${question.id}`,
         projectID,
         sessionID: question.sessionID,
         text: wakeText(question),
-        done: async () => {
-          await questions.markDelivered(question.id)
-          notify()
-        },
+        done: () => markOut(id),
       })
     }
+    // What fails stays undelivered, and the next round tries it again.
+    const failed = (error: unknown) => console.error("the-board: an answer could not be delivered:", error instanceof Error ? error.message : error)
     const redeliver = async () => {
-      for (const question of await questions.undelivered()) await deliver(question.id)
+      const waiting = await questions.undelivered().catch((error) => (failed(error), []))
+      for (const question of waiting) await deliver(question.id).catch(failed)
     }
     void redeliver()
     const retry = setInterval(() => void redeliver(), 30_000)
