@@ -120,6 +120,15 @@ describe("the pill above a session's composer", () => {
     expect(requests(host).length).toBe(before + 2)
   })
 
+  test("asks in the folder the session is in now, when it moved", async () => {
+    const host = await chat()
+    await drawn(host)
+    const before = requests(host).length
+    host.sessions[0].directory = "/app-worktree"
+    await drawn(host)
+    expect(requests(host).slice(before).map((call) => call.directory)).toEqual(["/app-worktree"])
+  })
+
   test("shows only a question during the agent's turn, and the rest within two seconds after it", async () => {
     const host = await chat([], (h) => (h.sessions[0].busy = true))
     waitsFor(host, [], true)

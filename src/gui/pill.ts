@@ -148,8 +148,14 @@ export function createPill(
       const session = Sessions.Get(props.sessionId)
       const server = session?.serverId ?? Servers.Current() ?? "local"
       const key = `${server}\0${props.sessionId}`
+      const directory = session?.directory ?? props.directory
       let one = sessions.get(key)
-      if (!one) sessions.set(key, (one = { server, sessionID: props.sessionId, directory: session?.directory ?? props.directory, items: [], busy: !!session?.busy, seenAt: 0, askedAt: 0, stale: true, failures: 0 }))
+      if (!one) sessions.set(key, (one = { server, sessionID: props.sessionId, directory, items: [], busy: !!session?.busy, seenAt: 0, askedAt: 0, stale: true, failures: 0 }))
+      // A session can move to another folder, and its board is read there.
+      if (one.directory !== directory) {
+        one.directory = directory
+        one.stale = true
+      }
       one.seenAt = System.Now()
       turned(one, !!session?.busy)
       if (one.stale) {
