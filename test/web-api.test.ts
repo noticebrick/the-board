@@ -34,6 +34,15 @@ describe("createHttpApi", () => {
     expect(call!.body).toEqual({ input: { have: {}, want: ["states", "questions", "jobs", "recent", "usage", "counts", "account", "entries", "tasks"] } })
   })
 
+  test("sends a folder a header cannot hold in its escaped form", async () => {
+    const server = fakeServer(() => Response.json({ output: { changed: {} } }))
+    const api = createHttpApi({ ...options(server.fetcher), directory: "/work/專案" })
+    await api.list("prs")
+    api.setDirectory("C:\\work\\café")
+    await api.list("prs")
+    expect(server.calls.map((call) => call.headers["x-opencode-directory"])).toEqual(["%2Fwork%2F%E5%B0%88%E6%A1%88", "C%3A%5Cwork%5Ccaf%C3%A9"])
+  })
+
   test("a server that has no sync is asked for the whole board, once, and then asked for it directly", async () => {
     const server = fakeServer((call) =>
       call.url.endsWith("/sync")
