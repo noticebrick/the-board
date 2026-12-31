@@ -141,7 +141,8 @@ var usageOf = (queue) => ({
   freeMemoryMb: queue.freeMemoryMb,
   memPercent: queue.memPercent,
   cpuPercent: queue.cpuPercent,
-  ...queue.restart ? { restart: queue.restart } : {}
+  ...queue.restart ? { restart: queue.restart } : {},
+  ...queue.error ? { error: queue.error } : {}
 });
 function mergeParts(base, parts) {
   const { work, ...usage } = parts.usage ?? { ...usageOf(base.queue), work: base.work };
@@ -4285,7 +4286,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     ]))];
   };
   const queue = () => {
-    const { jobs, recent, cpuPercent, memPercent, used, capacity } = snapshot.queue;
+    const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue;
     const running = jobs.filter((job) => job.state === "running");
     const waiting = jobs.filter((job) => job.state !== "running");
     const row = (key, lead, label, meta, sessionID) => listRow({ key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) }, lead, [title(label, { maxLines: 2 }), small(meta, { maxLines: 2 })]);
@@ -4347,7 +4348,8 @@ function drawPanel(ui, view, props, feed, state, act) {
     return [
       strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
-        title(`${used} of ${capacity} slots in use`, { color: "text-muted" })
+        title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
+        error ? small(error, { color: "status-danger" }) : null
       ]),
       newVersion(),
       restart(),
