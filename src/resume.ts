@@ -16,7 +16,7 @@ export const TICK_MS = 5000
 /** A message that started no turn after this long did not arrive. */
 export const LOST_MS = 2 * 60_000
 /** A session that was continued this often within `GIVE_UP_MS` fails for a reason of its own. */
-export const MOST_RESUMES = 10
+export const MOST_RESUMES = PAUSES.length
 const STOPPED_KEEP_MS = 7 * 24 * 60 * 60_000
 
 export const TRY_AGAIN = "Try again now"
