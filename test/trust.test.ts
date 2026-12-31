@@ -8,7 +8,7 @@ import { parsePr } from "../src/forge.ts"
 import { describeEvents, readPoll, type Item, type Poll } from "../src/pr-watcher.ts"
 import { PrWatchers, SnapshotStore } from "../src/pr-watchers.ts"
 import type { Entry } from "../src/store.ts"
-import { createOutsiders } from "../src/trust.ts"
+import { createOutsiders, marking } from "../src/trust.ts"
 
 const github = parsePr("https://github.com/o/r/pull/7")
 const gitea = parsePr("https://codeberg.org/o/r/pulls/7")
@@ -62,6 +62,16 @@ describe("whose words an agent may act on", () => {
     t.later(10 * 60_000)
     await t.outsider(github, { author: "max" })
     expect(t.calls).toEqual(["max", "silent", "silent", "max"])
+  })
+
+  test("a listing tags them, and neither writers, the reviewer asked nor the board's own account", async () => {
+    const t = asked()
+    const mark = marking(t.outsider, github, async () => "board")
+    const listed = await mark((name) => [name("max"), name("eve"), name("eve"), name("silent"), name("other-app", true), name("claude", true), name("board")].join(", "))
+    expect(listed.split("\n\n")[0]).toContain("information only")
+    expect(listed.split("\n\n")[1]).toBe("max, eve [no write access], eve [no write access], silent [write access unknown], other-app [bot], claude, board")
+    expect(t.calls).toEqual(["max", "eve", "silent"])
+    expect(await mark((name) => name("max"))).toBe("max")
   })
 
   test("each host is asked its own way", async () => {

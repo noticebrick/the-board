@@ -9,6 +9,7 @@ import type { CommandQueue, QueueOptions } from "../queue.js"
 import type { QuestionStore } from "../questions.js"
 import type { BoardStore } from "../store.js"
 import type { TaskStore } from "../tasks.js"
+import type { Outsider } from "../trust.js"
 import type { WishStore } from "../wish-store.js"
 
 type Setup = NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>
@@ -41,6 +42,8 @@ export type Services = {
   ctx: PluginContext
   /** The accounts the board signs in to git hosts with, and the project they are used for (see forge/accounts.ts). */
   forge: ForgeContext
+  /** Whose words are information only (see trust.ts). */
+  outsider: Outsider
   options: BoardOptions
   /** The comment for a new PR, as it is set now. Empty posts none. */
   reviewRequest: () => string

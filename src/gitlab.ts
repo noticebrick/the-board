@@ -1,5 +1,7 @@
 import type { ForgeApi } from "./forge/http.js"
 import { resolveAfterReply, type PrInfo, type PrRef } from "./github.js"
+import { quoted } from "./rules.js"
+import { indented, unmarked, type Mark, type Name } from "./trust.js"
 import { clip, type Check, type CheckState, type Item, type Poll } from "./pr-watcher.js"
 
 type Raw = Record<string, any>
@@ -169,9 +171,10 @@ export async function whoAmI(api: ForgeApi): Promise<string> {
 
 const threadId = (id: string) => id.replace(/^gid:\/\/gitlab\/Discussion\//, "")
 
-const flat = (body: string) => clip(body).replaceAll("\n", "\n    ")
+const flat = (body: string) => indented(clip(body), "    ")
 
-export function renderConversations(mr: Raw, all: boolean): string {
+export function renderConversations(mr: Raw, all: boolean, name: Name = (login) => login): string {
+  const by = (user: Raw) => name(who(user))
   const discussions = nodes(mr.discussions)
   const talk = (d: Raw) => nodes(d.notes).filter((n) => !n.system)
   const threads = discussions.filter((d) => d.resolvable && talk(d).length > 0 && (all || !d.resolved))
@@ -182,13 +185,13 @@ export function renderConversations(mr: Raw, all: boolean): string {
     const path = position?.newPath ?? position?.oldPath
     const line = position?.newLine ?? position?.oldLine
     lines.push(`- thread ${threadId(thread.id)} ${path ?? "(general)"}${line ? `:${line}` : ""}${thread.resolved ? " [resolved]" : ""}`)
-    for (const note of talk(thread)) lines.push(`    ${who(note.author)}: ${clip(note.body).replaceAll("\n", "\n      ")}`)
+    for (const note of talk(thread)) lines.push(`    ${by(note.author)}: ${indented(clip(note.body), "      ")}`)
   }
   const reviews = [
-    ...nodes(mr.approvedBy).map((u) => `- ${who(u)} APPROVED`),
+    ...nodes(mr.approvedBy).map((u) => `- ${by(u)} APPROVED`),
     ...nodes(mr.reviewers)
       .filter((r) => r.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES")
-      .map((r) => `- ${who(r)} CHANGES_REQUESTED`),
+      .map((r) => `- ${by(r)} CHANGES_REQUESTED`),
   ]
   lines.push("", `Reviews (${reviews.length}):`)
   if (reviews.length === 0) lines.push("  none")
@@ -196,27 +199,30 @@ export function renderConversations(mr: Raw, all: boolean): string {
   const comments = discussions.filter((d) => !d.resolvable).flatMap(talk)
   lines.push("", `Comments (${comments.length}):`)
   if (comments.length === 0) lines.push("  none")
-  for (const note of comments) lines.push(`- ${who(note.author)}: ${flat(note.body)}`)
+  for (const note of comments) lines.push(`- ${by(note.author)}: ${flat(note.body)}`)
   return lines.join("\n")
 }
 
-export async function conversationsMr(ref: PrRef, all: boolean, api: ForgeApi) {
-  return renderConversations(await readMr(ref, DISCUSSIONS, api), all)
+export async function conversationsMr(ref: PrRef, all: boolean, api: ForgeApi, mark: Mark = unmarked) {
+  const mr = await readMr(ref, DISCUSSIONS, api)
+  return mark((name) => renderConversations(mr, all, name))
 }
 
-export function renderView(mr: Raw, files: boolean): string {
+export function renderView(mr: Raw, files: boolean, name: Name = (login) => login): string {
+  const by = (user: Raw) => name(who(user))
+  const author = by(mr.author)
   const list = (items: Raw[]) => (items.length ? items.map(who).join(", ") : "none")
   const state = String(STATES[String(mr.state)] ?? "OPEN")
   const reviews = [
-    ...nodes(mr.approvedBy).map((u) => `${who(u)} APPROVED`),
-    ...nodes(mr.reviewers).filter((r) => r.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES").map((r) => `${who(r)} CHANGES_REQUESTED`),
+    ...nodes(mr.approvedBy).map((u) => `${by(u)} APPROVED`),
+    ...nodes(mr.reviewers).filter((r) => r.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES").map((r) => `${by(r)} CHANGES_REQUESTED`),
   ]
   const dates = [`created ${mr.createdAt}`, `updated ${mr.updatedAt}`, mr.mergedAt ? `merged ${mr.mergedAt}` : "", mr.closedAt && !mr.mergedAt ? `closed ${mr.closedAt}` : ""].filter(Boolean)
   const summary = mr.diffStatsSummary
   const lines = [
     `PR #${mr.iid} ${mr.title} (${state}${mr.draft ? ", draft" : ""})`,
     mr.webUrl,
-    `Author: ${who(mr.author)}`,
+    `Author: ${author}`,
     `Branches: ${mr.sourceBranch} -> ${mr.targetBranch}`,
     `Labels: ${nodes(mr.labels).map((l) => l.title).join(", ") || "none"}`,
     `Assignees: ${list(nodes(mr.assignees))}`,
@@ -230,12 +236,14 @@ export function renderView(mr: Raw, files: boolean): string {
     const changed = nodes({ nodes: mr.diffStats })
     lines.push("", `Files (${changed.length}):`, ...changed.map((f) => `  ${f.path} (+${f.additions} -${f.deletions})`))
   }
-  lines.push("", "Description:", (mr.description ?? "").trim() || "(empty)")
+  const body = (mr.description ?? "").trim() || "(empty)"
+  lines.push("", "Description:", author === who(mr.author) ? body : quoted(body))
   return lines.join("\n")
 }
 
-export async function viewMr(ref: PrRef, files: boolean, api: ForgeApi) {
-  return renderView(await readMr(ref, `${VIEW} ${files ? FILES : ""}`, api), files)
+export async function viewMr(ref: PrRef, files: boolean, api: ForgeApi, mark: Mark = unmarked) {
+  const mr = await readMr(ref, `${VIEW} ${files ? FILES : ""}`, api)
+  return mark((name) => renderView(mr, files, name))
 }
 
 export type NewMr = { title: string; body: string; base?: string; head?: string; draft?: boolean }

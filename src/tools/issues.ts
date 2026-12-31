@@ -3,14 +3,18 @@ import { oneLine } from "../activity.js"
 import type { Actions, HandIn } from "../actions.js"
 import { issueRepo } from "../forge/issues.js"
 import { authored } from "../made-with.js"
+import { login } from "../forge.js"
+import { family } from "../forge/instance.js"
+import type { PrRef } from "../github.js"
 import { MAX_BODY, NOTICE, quoted } from "../rules.js"
+import { indented, marking } from "../trust.js"
 import { text, type Editor, type Services } from "./context.js"
 
 const number = { type: "number", description: "Number of the issue." }
 const day = (at: number) => new Date(at).toISOString().slice(0, 10)
 const cut = (value: string) => (value.length > MAX_BODY ? `${value.slice(0, MAX_BODY)}\n(cut)` : value)
 
-export function registerIssueTools(editor: Editor, { ctx, forge, options, sessionInfo, owner }: Services, actions: Actions) {
+export function registerIssueTools(editor: Editor, { ctx, forge, options, sessionInfo, owner, outsider }: Services, actions: Actions) {
   const repository = async (sessionID: string) => issueRepo(forge, (await sessionInfo(sessionID))?.directory ?? ctx.location.directory, options.gitlabHosts)
 
   editor.add({
@@ -40,16 +44,24 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
     execute: async (input, context) => {
       const repo = await repository(context.sessionID)
       const issue = await repo.read("issue", (input as { number: number }).number)
+      const slash = repo.path.lastIndexOf("/")
+      const kind = family(repo.kind) === "gitea" ? "gitea" : repo.kind === "gitlab" ? "gitlab" : "github"
+      const ref: PrRef = { kind, host: repo.host, owner: repo.path.slice(0, slash), repo: repo.path.slice(slash + 1), number: issue.number, url: issue.url }
+      const mark = marking(outsider, ref, () => login(forge, ref))
       return text(
-        [
-          `Issue #${issue.number} (${issue.state}) by ${issue.author}, ${day(issue.createdAt)}`,
-          issue.url,
-          `Labels: ${oneLine(issue.labels.join(", "), 300) || "none"}`,
-          NOTICE,
-          quoted([`Title: ${oneLine(issue.title, 300)}`, "", cut(issue.body.trim()) || "(no text)"].join("\n")),
-          `Comments (${issue.comments.length}):`,
-          ...(issue.comments.length ? [quoted(cut(issue.comments.map((c) => `${c.author}: ${c.body.trim()}`).join("\n\n")))] : []),
-        ].join("\n\n"),
+        await mark((name) => {
+          // GitHub ends the login of an app with "[bot]".
+          const by = (author: string) => name(author, author.endsWith("[bot]"))
+          return [
+            `Issue #${issue.number} (${issue.state}) by ${by(issue.author)}, ${day(issue.createdAt)}`,
+            issue.url,
+            `Labels: ${oneLine(issue.labels.join(", "), 300) || "none"}`,
+            NOTICE,
+            quoted([`Title: ${oneLine(issue.title, 300)}`, "", cut(issue.body.trim()) || "(no text)"].join("\n")),
+            `Comments (${issue.comments.length}):`,
+            ...(issue.comments.length ? [quoted(cut(issue.comments.map((c) => `${by(c.author)}: ${indented(c.body.trim(), "    ")}`).join("\n\n")))] : []),
+          ].join("\n\n")
+        }),
       )
     },
   })

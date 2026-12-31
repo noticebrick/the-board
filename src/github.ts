@@ -1,4 +1,6 @@
 import type { ForgeApi } from "./forge/http.js"
+import { quoted } from "./rules.js"
+import { indented, unmarked, type Mark, type Name } from "./trust.js"
 import { checksQuery, checkState, decide, readRest, threadsQuery } from "./pr-watcher.js"
 import type { StateID } from "./states.js"
 
@@ -125,16 +127,16 @@ export async function whoAmI(api: ForgeApi): Promise<string> {
   return String(user.login)
 }
 
-const THREAD = "id isResolved isOutdated path line comments(first:100){ nodes{ author{login} body createdAt } }"
+const THREAD = "id isResolved isOutdated path line comments(first:100){ nodes{ author{__typename login} body createdAt } }"
 const THREADS = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){
     ${threadsQuery(THREAD)}
-    comments(last:100){ nodes{ author{login} body createdAt } }
-    reviews(last:100){ nodes{ author{login} state body createdAt } }
+    comments(last:100){ nodes{ author{__typename login} body createdAt } }
+    reviews(last:100){ nodes{ author{__typename login} state body createdAt } }
   } }
 }`
 
-type Author = { login?: string } | null
+type Author = { __typename?: string; login?: string } | null
 type Entry = { author: Author; body: string; createdAt: string }
 
 const clipBody = (body: string) => {
@@ -149,28 +151,30 @@ export function renderConversations(
     reviews: { nodes: (Entry & { state: string })[] }
   },
   all: boolean,
+  name: Name = (login) => login,
 ) {
-  const who = (author: Author) => author?.login ?? "unknown"
+  const who = (author: Author) => name(author?.login ?? "unknown", author?.__typename === "Bot")
   const threads = pr.reviewThreads.nodes.filter((t) => all || !t.isResolved)
   const lines: string[] = []
   lines.push(`Review threads (${threads.length}${all ? "" : " unresolved"}):`)
   if (threads.length === 0) lines.push("  none")
   for (const thread of threads) {
     lines.push(`- thread ${thread.id} ${thread.path}${thread.line ? `:${thread.line}` : ""}${thread.isResolved ? " [resolved]" : ""}${thread.isOutdated ? " [outdated]" : ""}`)
-    for (const comment of thread.comments.nodes) lines.push(`    ${who(comment.author)}: ${clipBody(comment.body).replaceAll("\n", "\n      ")}`)
+    for (const comment of thread.comments.nodes) lines.push(`    ${who(comment.author)}: ${indented(clipBody(comment.body), "      ")}`)
   }
   const reviews = pr.reviews.nodes.filter((r) => r.body.trim() || r.state !== "COMMENTED")
   lines.push("", `Reviews (${reviews.length}):`)
   if (reviews.length === 0) lines.push("  none")
-  for (const review of reviews) lines.push(`- ${who(review.author)} ${review.state}${review.body.trim() ? `: ${clipBody(review.body).replaceAll("\n", "\n    ")}` : ""}`)
+  for (const review of reviews) lines.push(`- ${who(review.author)} ${review.state}${review.body.trim() ? `: ${indented(clipBody(review.body), "    ")}` : ""}`)
   lines.push("", `Comments (${pr.comments.nodes.length}):`)
   if (pr.comments.nodes.length === 0) lines.push("  none")
-  for (const comment of pr.comments.nodes) lines.push(`- ${who(comment.author)}: ${clipBody(comment.body).replaceAll("\n", "\n    ")}`)
+  for (const comment of pr.comments.nodes) lines.push(`- ${who(comment.author)}: ${indented(clipBody(comment.body), "    ")}`)
   return lines.join("\n")
 }
 
-export async function conversations(ref: PrRef, all: boolean, api: ForgeApi) {
-  return renderConversations((await readPull(api, ref, THREADS, THREAD)) as Parameters<typeof renderConversations>[0], all)
+export async function conversations(ref: PrRef, all: boolean, api: ForgeApi, mark: Mark = unmarked) {
+  const pull = (await readPull(api, ref, THREADS, THREAD)) as Parameters<typeof renderConversations>[0]
+  return mark((name) => renderConversations(pull, all, name))
 }
 
 const REPLY = `mutation($thread:ID!,$body:String!){ addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread, body:$body}){ comment{ url } } }`
@@ -224,27 +228,29 @@ export async function commentOnPr(ref: PrRef, body: string, api: ForgeApi) {
 }
 
 const VIEW = `query($owner:String!,$name:String!,$number:Int!,$files:Boolean!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){
-  number title body url state isDraft author{login} baseRefName headRefName createdAt updatedAt mergedAt closedAt additions deletions changedFiles milestone{title}
+  number title body url state isDraft author{__typename login} baseRefName headRefName createdAt updatedAt mergedAt closedAt additions deletions changedFiles milestone{title}
   labels(first:50){ nodes{ name } }
   assignees(first:20){ nodes{ login } }
   reviewRequests(first:20){ nodes{ requestedReviewer{ __typename ... on User{ login } ... on Team{ name } } } }
-  latestReviews(first:20){ nodes{ author{login} state } }
+  latestReviews(first:20){ nodes{ author{__typename login} state } }
   files(first:100) @include(if:$files){ nodes{ path additions deletions } }
 } } }`
 
-export function renderView(data: Raw, files: boolean): string {
+export function renderView(data: Raw, files: boolean, name: Name = (login) => login): string {
+  const who = (author: Raw) => name(login(author), author?.__typename === "Bot")
+  const author = who(data.author)
   const list = (items: string[]) => (items.length ? items.join(", ") : "none")
   const reviews = nodes(data.latestReviews)
   const dates = [`created ${data.createdAt}`, `updated ${data.updatedAt}`, data.mergedAt ? `merged ${data.mergedAt}` : "", data.closedAt && !data.mergedAt ? `closed ${data.closedAt}` : ""].filter(Boolean)
   const lines = [
     `PR #${data.number} ${data.title} (${data.state}${data.isDraft ? ", draft" : ""})`,
     data.url,
-    `Author: ${login(data.author)}`,
+    `Author: ${author}`,
     `Branches: ${data.headRefName} -> ${data.baseRefName}`,
     `Labels: ${nodes(data.labels).map((l) => l.name).join(", ") || "none"}`,
     `Assignees: ${list(nodes(data.assignees).map(login))}`,
     `Review requested from: ${list(nodes(data.reviewRequests).map((r) => login(r.requestedReviewer)))}`,
-    `Latest reviews: ${reviews.length ? reviews.map((r) => `${login(r.author)} ${r.state}`).join(", ") : "none"}`,
+    `Latest reviews: ${reviews.length ? reviews.map((r) => `${who(r.author)} ${r.state}`).join(", ") : "none"}`,
     data.milestone?.title ? `Milestone: ${data.milestone.title}` : "",
     `Changes: ${data.changedFiles} files, +${data.additions} -${data.deletions}`,
     `Dates: ${dates.join(", ")}`,
@@ -253,15 +259,16 @@ export function renderView(data: Raw, files: boolean): string {
     const changed = nodes(data.files)
     lines.push("", `Files (${changed.length}):`, ...changed.map((f) => `  ${f.path} (+${f.additions} -${f.deletions})`))
   }
-  lines.push("", "Description:", (data.body ?? "").trim() || "(empty)")
+  const body = (data.body ?? "").trim() || "(empty)"
+  lines.push("", "Description:", author === login(data.author) ? body : quoted(body))
   return lines.join("\n")
 }
 
-export async function viewPr(ref: PrRef, files: boolean, api: ForgeApi) {
+export async function viewPr(ref: PrRef, files: boolean, api: ForgeApi, mark: Mark = unmarked) {
   const json = await api.graphql(VIEW, { owner: ref.owner, name: ref.repo, number: ref.number, files })
   const pull = json.data?.repository?.pullRequest
   if (!pull) throw new Error(`pull request not found, or no access to it: ${ref.url}`)
-  return renderView(pull, files)
+  return mark((name) => renderView(pull, files, name))
 }
 
 export async function editPr(ref: PrRef, input: { title?: string; body?: string }, api: ForgeApi) {

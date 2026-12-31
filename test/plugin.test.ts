@@ -507,6 +507,12 @@ describe("an agent with a role", () => {
     for (const limited of [lead.sessionID, own]) await expect(board.call("board_agent_dispatch", limited, { task: "Edit it here" })).rejects.toThrow("Pass `role`. Roles: Coordinator, Worker, Reviewer")
     await expect(board.call("board_agent_dispatch", lead.sessionID, { task: "Edit it here", role: "Coordinator" })).rejects.toThrow("so you cannot start one")
     await expect(board.call("board_agent_dispatch", sub, { task: "x" })).rejects.toThrow("A subagent cannot start agents")
+    // Kept from commands and without a role that starts agents: nothing that may run them, nor one that starts more.
+    await board.rpc("saveRole", { name: `Reader ${w.projectID}`, instructions: "Read.", access: "plan", starts: false })
+    for (const role of ["Worker", "Reviewer", `Planner ${w.projectID}`]) await expect(board.call("board_agent_dispatch", own, { task: "Run it", role })).rejects.toThrow("may not run commands, so it cannot start")
+    const reader = await start(own, { role: `Reader ${w.projectID}` })
+    expect(reader.permissions).toContainEqual({ action: "shell", resource: "*", effect: "deny" })
+    w.sessions.delete(reader.sessionID)
 
     for (let i = 0; i < 5; i++) {
       const worker = await start(lead.sessionID, { role: "Worker" })
