@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, parse } from "node:path"
 import { READING_RULES, readingRules } from "../src/roles.ts"
 import { commit, git } from "./repository.ts"
 import { closeWorlds, world } from "./world.ts"
@@ -269,6 +269,15 @@ describe("an audit of a project that is the home folder or above it", () => {
     expect(request.system.map((part) => part.text).join()).not.toContain("FAKESECRET")
     expect(request.messages.map((message) => message.metadata.instruction.paths)).toEqual([[join(app, "AGENTS.md")]])
   }, 30_000)
+
+  test("is asked for a folder at the root of a drive too, which is never the folder itself", async () => {
+    const { auditFolder, tooWide } = await import("../src/reading.ts")
+    const top = parse(process.cwd()).root
+    const own = tree({ "a.ts": "code" })
+    expect(tooWide(top, own)).toBe(true)
+    expect(() => auditFolder(undefined, top, own)).toThrow("Give a folder below it")
+    expect(() => auditFolder(top, top, own)).toThrow("is not a folder below")
+  })
 
   test("is not asked for a folder where the project is narrower", async () => {
     const w = await world()
