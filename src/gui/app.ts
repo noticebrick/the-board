@@ -4,12 +4,13 @@ import type { ProjectAgent, ProjectBoard } from "../projects.js"
 import type { Question } from "../questions.js"
 import { tabParts, type Part } from "../sync.js"
 import type { Merged } from "../automation-text.js"
-import { canArchive, deletionScope, type Task, type TaskTone } from "../tasks.js"
+import { canArchive, deletionScope, isClosed, type Task, type TaskTone } from "../tasks.js"
 import type { AgentInfo } from "../agents.js"
 import { blanksOf, fillBlanks, type Template } from "../templates.js"
 import type { Role } from "../roles.js"
 import { sameURL, type Action } from "../action-text.js"
 import type { Entry } from "../store.js"
+import { canPutAway, createBulk, parentsFor, statusItems, stoppedIn } from "./bulk.js"
 import { createChanges } from "./changes.js"
 import { createCompose, type Choice } from "./compose.js"
 import { createExtras } from "./extras.js"
@@ -20,10 +21,10 @@ import { createAudit } from "./audit.js"
 import { createItems, entryTarget, pullOf, pullTarget, workFor, type Target } from "./items.js"
 import { claim, createMergeWatch, createQuestionWatch, howToTell, questionTitle } from "./notify.js"
 import { createMenus, type MenuPlace } from "./menu.js"
-import { createOutput } from "./output.js"
+import { createOutput, type OutputJob } from "./output.js"
 import { createPill } from "./pill.js"
 import type { Item } from "../work.js"
-import { createProjects } from "./projects.js"
+import { createProjects, showsAll } from "./projects.js"
 import { createReview } from "./review.js"
 import { ACCESS_WORDS, addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
@@ -405,6 +406,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     const worked = extras.of(feed).acts?.actions.filter((action) => action.taskID === item.id) ?? []
     const about = worked[0]
     const detailed = !!item.note || !!extras.of(feed).spend?.tasks[item.id] || feed.snapshot().work?.some((entry) => entry.task === item.id)
+    const save = (input: Partial<Pick<Task, "title" | "note" | "status" | "parent">>, done: string) => act(feed, "saveTask", { id: item.id, ...input }, done, "Could not change the task")
     const choice = await menus.open(place, {
       minWidth: 200,
       items: [
@@ -412,8 +414,16 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!item.sessionID },
         ...(about ? [aboutItem(about)] : []),
         ...prs.map((entry, index) => ({ id: `pr:${index}`, title: entry.pr ? `Review PR #${entry.pr}` : "Review PR", icon: "branch" as const })),
-        { id: "copy", title: "Copy title", icon: "copy" },
+        ...(!item.archived && !isClosed(item) && !item.sessionID ? [{ id: "agent", title: "Start agent on it", icon: "brain" as const }] : []),
         { kind: "separator" as const },
+        ...(item.archived ? [] : [{ id: "status", title: "Set status", icon: "checklist" as const, children: statusItems(item.status) }]),
+        { id: "rename", title: "Rename", icon: "pencil-line" },
+        { id: "note", title: item.note ? "Edit note" : "Add note", icon: "comment" },
+        ...(item.archived ? [] : [{ id: "sub", title: "Add subtask", icon: "plus-small" as const }, { id: "move", title: "Move under", icon: "chevron-right" as const }]),
+        { id: "copy", title: "Copy title", icon: "copy" },
+        ...(tab() === "roadmap" ? [{ id: "select", title: "Select", icon: "check" as const }] : []),
+        { kind: "separator" as const },
+        ...(item.archived ? [{ id: "restore", title: "Restore task", icon: "refresh" as const }] : []),
         ...(canArchive(tasks, item) ? [{ id: "archive", title: "Archive task", icon: "archive" as const }] : []),
         { id: "delete", title: "Delete task", icon: "trash", danger: true },
       ],
@@ -424,7 +434,30 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice === "copy") System.CopyText(item.title)
     else if (choice === "archive") await act(feed, "archive", { id: item.id }, `Archived "${item.title}"`, "Could not archive the task")
     else if (choice === "delete") await deleteTask(feed, item)
+    else if (choice === "restore") await act(feed, "unarchive", { id: item.id }, `Restored "${item.title}"`, "Could not restore the task")
+    else if (choice === "select") bulk.actions(feed).start(`task:${item.id}`)
+    else if (choice === "sub") await newTask(feed, item)
+    else if (choice === "agent") await startAgent(feed, `Work on the roadmap task "${item.title}" (id ${item.id}): keep its status right on the board.${item.note ? `\n\n${item.note}` : ""}`)
+    else if (choice === "rename") {
+      const title = await answered(Dialog.PromptAsync({ title: "Rename task", initial: item.title, confirmLabel: "Rename" }))
+      if (title?.trim() && title.trim() !== item.title) await save({ title: title.trim() }, "Task renamed")
+    } else if (choice === "note") {
+      const note = await compose({ title: `Note on "${item.title}"`, placeholder: "Note", label: "Note", initial: item.note, confirm: "Save", empty: true })
+      if (note !== undefined && note !== item.note) await save({ note }, "Note saved")
+    } else if (choice === "move") {
+      const options = [{ value: "", label: "Top level" }, ...parentsFor(tasks, [item]).map((task) => ({ value: task.id, label: task.title }))]
+      const parent = await answered(Dialog.SelectAsync({ title: `Move "${item.title}" under`, options }))
+      if (typeof parent === "string" && parent !== (item.parent ?? "")) await save({ parent }, "Task moved")
+    } else if (choice?.startsWith("status:")) {
+      const status = choice.slice(7) as Task["status"]
+      if (status !== item.status) await save({ status }, `"${item.title}" is now ${statusItems().find((entry) => entry.id === choice)!.title}`)
+    }
     else if (choice?.startsWith("pr:")) review(feed, prs[Number(choice.slice(3))]!)
+  }
+
+  const newTask = async (feed: Feed, parent?: Task) => {
+    const title = await answered(Dialog.PromptAsync({ title: parent ? `New task under "${parent.title}"` : "New task", placeholder: "What has to be done", confirmLabel: "Add task" }))
+    if (title?.trim()) await act(feed, "saveTask", { title: title.trim(), ...(parent ? { parent: parent.id } : {}) }, "Task added", "Could not add the task")
   }
 
   // Agents and commands
@@ -438,6 +471,8 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       const entry = feed.snapshot().entries.find((candidate) => sameURL(candidate.url, url))
       return entry ? review(feed, entry) : openUrl(url)
     },
+    menus,
+    select: (feed, key) => bulk.actions(feed).start(key),
   })
   const compose = createCompose(ctx, ui, back)
   const changes = createChanges(ctx, ui, { sent: (feed) => void load(feed), closed: back })
@@ -446,6 +481,30 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     session: (feed, job) => openSession(feed, job.sessionID, "This command"),
     closed: back,
   })
+
+  const jobMenu = async (feed: Feed, job: OutputJob, ended: boolean, place: MenuPlace) => {
+    const choice = await menus.open(place, {
+      minWidth: 200,
+      items: [
+        { id: "output", title: "View output", icon: "console" },
+        { id: "session", title: "Go to session", icon: "speech-bubble", enabled: !!job.sessionID },
+        { id: "copy", title: "Copy command", icon: "copy" },
+        { id: "select", title: "Select", icon: "check" },
+        { kind: "separator" },
+        ended ? { id: "again", title: "Run again", icon: "refresh" } : { id: "cancel", title: "Cancel command", icon: "circle-x", danger: true },
+      ],
+    })
+    if (choice === "output") output(feed, job)
+    else if (choice === "session") openSession(feed, job.sessionID, "This command")
+    else if (choice === "select") bulk.actions(feed).start(`job:${job.id}`)
+    else if (choice === "again") await act(feed, "rerunJob", { id: job.id }, `Queued "${job.description}" again`, "Could not run the command again")
+    else if (choice === "cancel") await act(feed, "cancelJob", { id: job.id }, `Cancelled "${job.description}"`, "Could not cancel the command")
+    else if (choice === "copy") {
+      const command = await feed.run<{ command?: string }>("jobLog", { id: job.id }).then((log) => log.command, () => undefined)
+      if (command) System.CopyText(command)
+      else Toast.Info("The command is no longer kept")
+    }
+  }
 
   /** Puts a role's symbol and name on an agent that was started without one. */
   const label = async (feed: Feed, agent: AgentInfo) => {
@@ -467,7 +526,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
         { id: "message", title: "Send message", icon: "pencil-line" },
         { id: "changes", title: "View changes", icon: "review" },
         ...(!agent.role || agent.shownAs ? [{ id: "label", title: "Show as", icon: "brain" as const }] : []),
+        ...(stoppedIn(agent).length ? [{ id: "resume", title: "Try now", icon: "refresh" as const }] : []),
+        ...(tab() === "agents" ? [{ id: "select", title: "Select", icon: "check" as const }] : []),
         { kind: "separator" as const },
+        { id: "archive", title: "Archive agent", icon: "archive", enabled: canPutAway(feed, agent) },
         { id: "stop", title: "Stop agent", icon: "stop", danger: true, enabled: agent.busy },
       ],
     })
@@ -475,6 +537,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     else if (choice === "about") openAbout(feed, about!)
     else if (choice === "changes") changes(feed, agent)
     else if (choice === "label") await label(feed, agent)
+    else if (choice === "select") bulk.actions(feed).start(`agent-row:${agent.sessionID}`)
+    else if (choice === "resume") for (const sessionID of stoppedIn(agent)) await act(feed, "resumeAgent", { sessionID, action: "now" }, "Continuing", "Could not do that")
+    else if (choice === "archive") await act(feed, "archiveAgent", { sessionID: agent.sessionID }, `Archived ${agent.name}`, "Could not archive the agent")
     else if (choice === "stop") await act(feed, "stopAgent", { sessionID: agent.sessionID }, `Stopped ${agent.name}`, "Could not stop the agent")
     else if (choice === "message") {
       const text = await compose({
@@ -505,9 +570,10 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     return { folder, choice }
   }
 
-  const startAgent = async (feed: Feed) => {
+  /** `about`: the task to start with, in place of a template. */
+  const startAgent = async (feed: Feed, about?: string) => {
     // An older server has no templates: the task is then written from nothing.
-    const templates = await feed.run<{ templates: Template[] }>("templates", {}).then(
+    const templates = about ? [] : await feed.run<{ templates: Template[] }>("templates", {}).then(
       (result) => result.templates.filter((template) => !template.hidden),
       () => [],
     )
@@ -528,7 +594,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       hint: `It works in ${folder}, in a session of its own.`,
       placeholder: "What should the agent do?",
       label: "Task",
-      initial: template ? fillBlanks(template.task, values) : "",
+      initial: template ? fillBlanks(template.task, values) : (about ?? ""),
       confirm: "Start agent",
       choice,
     })
@@ -596,6 +662,34 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     audit: (feed) => audit.open(feed),
     signIn,
     closed: back,
+    rowMenu: (feed, target, key) => {
+      const { entry } = target
+      const task = entry?.task ? feed.snapshot().tasks.find((candidate) => candidate.id === entry.task) : undefined
+      return [
+        { id: "browser", title: "Open in browser", icon: "arrow-up-right", run: () => openUrl(target.url) },
+        { id: "link", title: "Copy link", icon: "copy", run: () => System.CopyText(target.url) },
+        ...(entry?.sessionID ? [{ id: "session", title: `Go to ${entry.agent ?? "session"}`, icon: "speech-bubble" as const, run: () => openSession(feed, entry.sessionID, "This PR") }] : []),
+        ...(task ? [{ id: "task", title: "Actions for its task", icon: "checklist" as const, run: () => void taskMenu(feed, task, key) }] : []),
+        ...(entry ? [{ id: "remove", title: "Remove from board", icon: "trash" as const, run: () => void removePull(feed, entry) }] : []),
+        { id: "select", title: "Select", icon: "check", run: () => bulk.actions(feed).start(key) },
+      ]
+    },
+  })
+  const removePull = async (feed: Feed, entry: Entry) => {
+    const sure = await answered(Dialog.ConfirmAsync({ title: `Remove "${entry.title}" from the board?`, body: "The PR stays open on its host.", confirmLabel: "Remove" }))
+    if (sure) await act(feed, "remove", { url: entry.url }, `Removed "${entry.title}"`, "Could not remove the PR")
+  }
+  const bulk = createBulk(ctx, {
+    data: (feed) => extras.of(feed),
+    menus,
+    tab: tabOf,
+    roadmap: () => ({ toggled, filter, archived: showArchived }),
+    goalsOver: (feed) => goals.state(feed).showOver,
+    everywhere: () => showsAll({ ...projects.of(shown?.feed.server ?? ""), all: allProjects.Get() }),
+    compose,
+    answered,
+    reload: async (feed) => void (await Promise.all([extras.lists(feed, true), extras.goals(feed), load(feed)])),
+    changed: () => changed.Fire(),
   })
   const audit = createAudit(ctx, ui, {
     data: (feed) => extras.of(feed),
@@ -748,6 +842,9 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       changed.Fire()
     },
     output: (job) => output(feed, job),
+    jobMenu: (job, ended, place) => void jobMenu(feed, job, ended, place),
+    select: bulk.actions(feed),
+    newTask: () => void newTask(feed),
     agentMenu: (agent, place) => void agentMenu(feed, agent, place),
     startAgent: () => void startAgent(feed),
     resume: (sessionID, action) => void act(feed, "resumeAgent", { sessionID, action }, action === "now" ? "Continuing" : "Left stopped", "Could not do that"),
@@ -812,7 +909,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
       })
     const version = [mine, inSettings && settings.version(), changed.Version(), savedTab.Version(), answer.Version(), side.Version(), goals.version(feed), props.width, feed.server, feed.directory].join("|")
     return view.Memo("board", version, () => {
-      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, settings: inSettings ? settings.draw(view) : undefined }
+      const state: PanelState = { tab: tabOf(feed), now: System.Now(), openQuestion, picked: mine ? picked : undefined, asking: mine && asking, sending, showArchived, toggled, filter, extras: extras.of(feed), goals: goals.state(feed), projects: { ...projects.of(feed.server), all: allProjects.Get() }, menus, answer, side, selection: bulk.state(feed), settings: inSettings ? settings.draw(view) : undefined }
       return drawPanel(ui, view, props, feed, state, actionsFor(feed))
     })
   }

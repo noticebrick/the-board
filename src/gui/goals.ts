@@ -6,6 +6,7 @@ import { noTotals, spendWords } from "../usage.js"
 import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { ago, count, dots, taskTone } from "./format.js"
+import type { MenuPlace, Menus } from "./menu.js"
 
 /** The dialog a goal is started in. */
 const START = "goal"
@@ -114,6 +115,7 @@ export type GoalActions = {
   decide(goal: GoalView, step: GoalStep, decision: GoalDecision): void
   openPr(goal: GoalView): void
   viewPr(url: string): void
+  menu(goal: GoalView, place: MenuPlace): void
 }
 
 type Host = {
@@ -125,6 +127,9 @@ type Host = {
   closed(): void
   /** Shows the pull request at this address. */
   view(feed: Feed, url: string): void
+  menus: Menus
+  /** Starts picking rows of the tab, with this one. */
+  select(feed: Feed, key: string): void
 }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -228,6 +233,31 @@ export function createGoals(ctx: WindowContext, ui: UiLibrary, host: Host) {
     },
     approve: (goal) => void run(feed, goal.id, "approveGoal", { id: goal.id }, "Plan approved", "Could not approve the plan"),
     change: (goal) => void change(feed, goal.id),
+    async menu(goal, place) {
+      const done = isOver(goal)
+      const choice = await host.menus.open(place, {
+        minWidth: 200,
+        items: [
+          { id: "open", title: "Open goal", icon: "task" },
+          { id: "copy", title: "Copy text", icon: "copy" },
+          { id: "select", title: "Select", icon: "check" },
+          ...(done
+            ? []
+            : [
+                { kind: "separator" as const },
+                ...(goal.status === "awaiting_approval" ? [] : [goal.status === "paused" ? { id: "resume", title: "Resume goal", icon: "refresh" as const } : { id: "pause", title: "Pause goal", icon: "clock" as const }]),
+                { id: "limit", title: "Change limit", icon: "pencil-line" as const },
+                { id: "cancel", title: "Cancel goal", icon: "circle-x" as const, danger: true },
+              ]),
+        ],
+      })
+      if (choice === "open") this.show(goal.id)
+      else if (choice === "copy") ctx.GetService("System").CopyText(goal.text)
+      else if (choice === "select") host.select(feed, `goal:${goal.id}`)
+      else if (choice === "pause" || choice === "resume") this.pause(goal, choice === "pause")
+      else if (choice === "limit") this.limit(goal)
+      else if (choice === "cancel") this.cancel(goal)
+    },
     openPr: (goal) => void run(feed, goal.id, "openGoalPr", { id: goal.id }, "Pull request opened", "Could not open the pull request"),
     viewPr: (url) => host.view(feed, url),
     pause: (goal, paused) =>
@@ -376,6 +406,11 @@ export type Kit = {
   message(name: IconName, head: string, body?: string, action?: UiNode): UiNode
   inputBar(field: UiNode, button: UiNode): UiNode
   glyph(task: Pick<Task, "status">): UiNode
+  /** While rows are being picked: a press picks the row, and a box takes the place of its icon. */
+  pick(key: string, label: string): { props: UiFrameProps; mark: UiNode } | undefined
+  /** The button at the end of a row that opens its menu. */
+  dotsButton(key: string, label: string, open: (place: MenuPlace) => void): UiNode
+  context(key: string, open: (place: MenuPlace) => void): UiFrameProps
 }
 
 export function drawGoals(
@@ -402,11 +437,14 @@ export function drawGoals(
 
   const goalRow = (goal: GoalView) => {
     const look = lookOf(goal)
+    const key = `goal:${goal.id}`
+    const pick = kit.pick(key, goal.title)
+    const menu = (place: MenuPlace) => act.menu(goal, place)
     return listRow(
-      { key: `goal:${goal.id}`, ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)) },
-      glyph({ status: look.like }),
+      { key, ...(pick?.props ?? { ...pressable(`${goal.title}, ${look.label}`, () => act.show(goal.id)), ...kit.context(key, menu) }) },
+      pick?.mark ?? glyph({ status: look.like }),
       [title(fit(goal.title), { maxLines: 3 }), small(dots(goal.kind && kindName(goal.kind), progressOf(goal), costOf(goal)), { color: "text-muted", tabular: true })],
-      [word(look)],
+      [word(look), pick ? null : kit.dotsButton(key, goal.title, menu)],
     )
   }
 

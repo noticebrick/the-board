@@ -2,9 +2,9 @@ const COMPOSE = "compose"
 
 /** One thing to pick along with the text. `value` is the pick, also after the dialog closed. An option's `hint` takes the draft's place. */
 export type Choice = { label: string; value: string; options: { value: string; label: string; note?: string; hint?: string }[] }
-export type Draft = { title: string; hint?: string; placeholder: string; label: string; initial?: string; confirm: string; choice?: Choice }
+export type Draft = { title: string; hint?: string; placeholder: string; label: string; initial?: string; confirm: string; choice?: Choice; /** An empty text can be sent too. */ empty?: boolean }
 
-/** A dialog that asks for a text of several lines. Resolves with it, or with undefined when it is dismissed or empty. */
+/** A dialog that asks for a text of several lines. Resolves with it, or with undefined when it is dismissed, or empty where a text is needed. */
 export function createCompose(ctx: WindowContext, ui: UiLibrary, closed: () => void) {
   const Dialog = ctx.GetService("Dialog")
   const text = ctx.CreateEditor()
@@ -15,11 +15,11 @@ export function createCompose(ctx: WindowContext, ui: UiLibrary, closed: () => v
     const current = open
     open = undefined
     if (!current) return
-    current.resolve(value?.trim() || undefined)
+    current.resolve(value?.trim() || (value !== undefined && current.draft.empty ? "" : undefined))
     closed()
   }
   const send = () => {
-    if (!text.Text().trim()) return
+    if (!text.Text().trim() && !open?.draft.empty) return
     finish(text.Text())
     Dialog.Close()
   }
@@ -69,7 +69,7 @@ export function createCompose(ctx: WindowContext, ui: UiLibrary, closed: () => v
               Dialog.Close()
             }),
           }),
-          ui.button({ key: "compose-send", text: draft.confirm, variant: "primary", disabled: !text.Text().trim(), onPress: view.Handler(send) }),
+          ui.button({ key: "compose-send", text: draft.confirm, variant: "primary", disabled: !text.Text().trim() && !draft.empty, onPress: view.Handler(send) }),
         ]),
       ])
     },

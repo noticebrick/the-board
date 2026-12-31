@@ -38,7 +38,8 @@ export const statusRow = (ui: UiLibrary, action: Action, findings: Finding[], si
 export type RowActions = {
   open(target: Target): void
   start(target: Target, kind: ActionKind): void
-  menu(target: Target, place: MenuPlace): void
+  /** `key`: of the row, for picking it. */
+  menu(target: Target, place: MenuPlace, key: string): void
   browser(url: string): void
   reload(): void
   signIn(): void
@@ -47,7 +48,7 @@ export type RowActions = {
   startAudit(): void
 }
 
-type ListKit = Kit & { context(key: string, open: (place: MenuPlace) => void): UiFrameProps }
+type ListKit = Kit
 
 const mainButton = (kit: ListKit, target: Target, kind: ActionKind | undefined, act: RowActions) =>
   kind ? kit.ui.button({ key: `${kind}:${target.on}:${target.number}`, text: KINDS[kind].label, label: `${KINDS[kind].label} #${target.number}`, size: "small", variant: "neutral", onPress: kit.on(() => act.start(target, kind)) }) : null
@@ -58,20 +59,22 @@ const mainButton = (kit: ListKit, target: Target, kind: ActionKind | undefined, 
  */
 export function itemRow(kit: ListKit, acts: Acts | undefined, target: Target, key: string, lines: (UiNode | null)[], act: RowActions, offered = true, color: Color = target.item?.draft ? "icon-weak" : "status-success") {
   const { ui, narrow, on } = kit
+  const pick = kit.pick(key, target.title)
+  const open = (place: MenuPlace) => act.menu(target, place, key)
   const work = workFor(acts, target.url)
   const latest = work.working[0] ?? work.latest
-  const button = acts && offered ? mainButton(kit, target, buttonsOf(target, work).main, act) : null
+  const button = acts && offered && !pick ? mainButton(kit, target, buttonsOf(target, work).main, act) : null
   const what = target.on === "issue" ? "issue" : "PR"
   return kit.listRow(
-    { key, ...kit.pressable(target.title, () => act.open(target)), ...(offered ? kit.context(key, (place) => act.menu(target, place)) : {}) },
-    ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }),
+    { key, ...(pick?.props ?? { ...kit.pressable(target.title, () => act.open(target)), ...kit.context(key, open) }) },
+    pick?.mark ?? ui.icon(target.on === "issue" ? "info" : "branch", { size: 16, color }),
     [
       ...lines,
       latest ? statusRow(ui, latest, work.findings, 11) : null,
       holding(acts, target.url).note ? kit.small(holding(acts, target.url).note!, { color: "text-muted" }) : null,
       narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null,
     ],
-    [narrow ? null : button, ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) })],
+    pick ? [] : [narrow ? null : button, narrow ? null : ui.iconButton({ key: `browser:${target.url}`, icon: "arrow-up-right", variant: "ghost-muted", size: "small", label: `Open ${what} in browser`, help: `Open ${what} in browser`, onPress: on(() => act.browser(target.url)) }), kit.dotsButton(key, target.title, open)],
   )
 }
 
@@ -160,7 +163,10 @@ type Host = {
   signIn(): void
   /** A window of this module has closed. */
   closed(): void
+  /** What the menu of a row has besides what the board does to the item. */
+  rowMenu(feed: Feed, target: Target, key: string): MenuExtra[]
 }
+export type MenuExtra = { id: string; title: string; icon: IconName; run(): void }
 
 /** The window of an issue, the dialog that starts work, and what a person does to issues and pull requests. */
 export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
@@ -382,22 +388,23 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   }
 
   /** What is not a button: the other actions, and on a narrow screen the links too. */
-  const menu = async (feed: Feed, target: Target, place: MenuPlace, back: () => void, also: { id: string; title: string; icon: IconName; run(): void }[] = []) => {
+  const menu = async (feed: Feed, target: Target, place: MenuPlace, back: () => void, also: MenuExtra[] = []) => {
     const acts = host.data(feed).acts
-    if (!acts) return
+    // The board cannot act on what is on another repository.
+    const ours = !!acts && (target.on === "issue" || !!target.item)
+    if (!ours && !also.length) return
     const what = target.on === "issue" ? "issue" : "PR"
-    const merging = target.on === "pr" ? holding(acts, target.url) : undefined
+    const merging = ours && target.on === "pr" ? holding(acts, target.url) : undefined
     const choice = await host.menus.open(place, {
       minWidth: 200,
       items: [
-        ...buttonsOf(target, workFor(acts, target.url)).more.map((kind) => ({ id: kind, title: KINDS[kind].label, icon: (kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line") as IconName })),
-        ...(target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" as const }] : []),
-        { id: "comment", title: "Comment", icon: "comment" },
+        ...(ours ? buttonsOf(target, workFor(acts, target.url)).more : []).map((kind) => ({ id: kind, title: KINDS[kind].label, icon: (kind === "investigate" ? "magnifying-glass" : kind === "review" ? "review" : "pencil-line") as IconName })),
+        ...(ours && target.on === "issue" ? [{ id: "goal", title: "Start goal", icon: "task" as const }] : []),
+        ...(ours ? [{ id: "comment", title: "Comment", icon: "comment" as const }] : []),
         ...(merging?.offer ? [{ id: "hold", title: merging.offer, icon: "stop" as const }] : []),
         ...(merging?.skips ?? []).map((check) => ({ id: `skip:${check}`, title: skipLabel(check), icon: "close" as const })),
         ...also.map(({ id, title, icon }) => ({ id, title, icon })),
-        { kind: "separator" as const },
-        { id: "close", title: `Close ${what}`, icon: "circle-x", danger: true },
+        ...(ours ? [{ kind: "separator" as const }, { id: "close", title: `Close ${what}`, icon: "circle-x" as const, danger: true }] : []),
       ],
     })
     if (!choice) return
@@ -595,7 +602,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
     rows: (feed: Feed): RowActions => ({
       open: (target) => (target.on === "issue" ? openIssue(feed, target) : host.pull(feed, target)),
       start: (target, kind) => start(feed, target, kind),
-      menu: (target, place) => void menu(feed, target, place, () => host.closed()),
+      menu: (target, place, key) => void menu(feed, target, place, () => host.closed(), host.rowMenu(feed, target, key)),
       browser: host.browser,
       reload: () => void host.reload(feed, true),
       signIn: host.signIn,

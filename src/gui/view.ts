@@ -15,6 +15,7 @@ import { spendParts, spendWords, tokenCount, type Totals } from "../usage.js"
 import { formatAnswer } from "../view/answer.js"
 import type { Extras } from "./extras.js"
 import type { Feed } from "./feed.js"
+import type { SelectActions, SelectionState } from "./bulk.js"
 import { drawGoals, needsHuman, type GoalActions, type GoalsState, type Kit } from "./goals.js"
 import { spotKey, type MenuPlace, type Menus } from "./menu.js"
 import { drawIssues, drawOtherPulls, entryTarget, issueTarget, itemRow, pullOf, pullTarget, type RowActions } from "./items.js"
@@ -70,6 +71,7 @@ export type PanelState = {
   projects: ProjectsState
   answer: Editor
   side: Editor
+  selection: SelectionState
   /** The settings, while they are shown in place of a tab. */
   settings?: UiNode | null
 }
@@ -93,6 +95,9 @@ export type Actions = {
   retry(): void
   settings(): void
   output(job: OutputJob): void
+  jobMenu(job: OutputJob, ended: boolean, place: MenuPlace): void
+  select: SelectActions
+  newTask(): void
   agentMenu(agent: AgentInfo, place: MenuPlace): void
   /** Continues an agent or subagent that an error stopped, or leaves it stopped. */
   resume(sessionID: string, action: "now" | "stop"): void
@@ -214,6 +219,21 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       ui.box({ w: 6, h: 6, radius: 3, fill }),
       ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true }),
     ])
+
+  const { selection } = state
+  const pick: Kit["pick"] = (key, label) => {
+    if (!selection.keys) return undefined
+    const checked = selection.keys.has(key)
+    return {
+      props: { ...pressable(label, () => act.select.toggle(key)), role: "checkbox", checked, fill: checked ? "surface-selected" : undefined } as UiFrameProps,
+      mark: ui.box({ w: 16, h: 16, center: true }, [ui.checkbox({ text: "", checked, presentation: true, surface: "layer-1" })]),
+    }
+  }
+  const dotsButton: Kit["dotsButton"] = (key, label, open) =>
+    ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })
+  const context: Kit["context"] = (key, open) => ({
+    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
+  })
 
   const message = (name: IconName, head: string, body?: string, action?: UiNode) =>
     ui.col({ w: "full", grow: 1, center: true, px: 24, py: 48 }, [
@@ -372,6 +392,12 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   const questions = () => {
     const open = openQuestions(snapshot)
     if (open.length === 0) return [message("circle-check", "No open questions", "Questions from your agents appear here")]
+    if (selection.keys)
+      return open.map((question) => {
+        const key = `question:${question.id}`
+        const { props, mark } = pick(key, question.question)!
+        return card(key, [listRow({ key: `pick:${key}`, radius: 10, ...props }, mark, [title(question.question, { maxLines: 2, color: "text-strong" }), muted(dots(question.agent, ago(question.askedAt, now)))])])
+      })
     const current = currentQuestion(snapshot, state.openQuestion)
     return open.map((question) =>
       question === current
@@ -452,7 +478,8 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const told = work && workLine(work, now)
     // Its tasks, when they show, say themselves what they are on, and that nothing runs is no news.
     const line = told && (told.alert || opened || (row.folded !== false && !told.text.startsWith("Nothing running"))) ? told : undefined
-    const chips = [
+    const picked = pick(key, task.title)
+    const chips = picked ? [] : [
       ...prsOf(task.id).map((entry) =>
         chip(`chip:${entry.url}`, entry.pr ? `PR #${entry.pr}` : "PR", colorOf(stateTone(stateOf(entry.state)?.urgency ?? 1), "icon-weak"), { my: -2, ...pressable(`Review ${entry.title}`, () => act.review(entry)), help: entry.title }),
       ),
@@ -466,10 +493,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       }),
     ]
     return roadmapRow(
-      { pl: indent(row.depth), help: task.note || undefined, ...opensMenu(key, `${task.title}, ${statusOf(task)}`, (place) => act.taskMenu(task, place)) },
+      { pl: indent(row.depth), help: task.note || undefined, ...(picked ? { key, ...picked.props } : opensMenu(key, `${task.title}, ${statusOf(task)}`, (place) => act.taskMenu(task, place))) },
       row.folded === undefined ? null : foldButton(task.id, row.folded, task.title),
       [
-        glyph(task),
+        picked?.mark ?? glyph(task),
         ui.col({ ...grown, gap: 4 }, [
           ui.frame({ w: "full", direction: "row", wrap: true, gap: 6, align: "center" }, [
             title(task.title, { maxLines: 2, shrink: true, minW: 0, color: closed ? "text-muted" : "text-strong" }),
@@ -480,7 +507,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
           // What the human or something else has to do is worth a line. Other notes are among the details.
           task.note && (opened || (urgent && !closed && !line?.text.includes(task.note))) ? small(task.note, { maxLines: opened ? 12 : 3, color: "text-muted" }) : null,
           line
-            ? ui.box({ key: `work:${task.id}`, w: "full", radius: 4, ...pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task.id}`)) }, [
+            ? ui.box({ key: `work:${task.id}`, w: "full", radius: 4, ...(picked ? {} : pressable(`${opened ? "Hide" : "Show"} progress: ${line.text}`, () => act.fold(`work:${task.id}`))) }, [
                 small(line.text, { ...(opened ? { maxLines: 4 } : { truncate: true, noWrap: true }), color: line.alert ? "status-warning" : "text-faint" }),
               ])
             : null,
@@ -509,11 +536,13 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       [icon("circle-check", "success"), title(`${row.count} ${row.completed ? "completed" : "closed"}`, { color: "text-muted" })],
     )
 
+  const newTask = () => ui.button({ key: "new-task", text: "New task", icon: "plus-small", size: "small", variant: "neutral", onPress: on(act.newTask) })
+
   /** How far the project is: a bar with a part for each kind of status, and the counts, which cut the list down to one kind. */
   const progress = () => {
     const parts = roadmapParts(snapshot.tasks)
     const total = parts.reduce((sum, part) => sum + part.count, 0)
-    if (total === 0) return null
+    if (total === 0) return snapshot.tasks.length ? strip({ key: "progress", direction: "row", px: 16, py: 8, justify: "end" }, [newTask()]) : null
     const done = parts.find((part) => part.tone === "success")?.count ?? 0
     const fill = (tone: TaskTone) => colorOf(tone === "muted" ? undefined : tone, "icon-weak")
     return strip({ key: "progress", direction: "col", gap: 10, px: 16, py: 14 }, [
@@ -522,6 +551,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         muted(`${Math.round((done / total) * 100)}%`, { tabular: true }),
         ui.spacer({ grow: 1 }),
         usage(spend && tokenCount(spend.untied) > 0 ? `${spendWords(spend.untied).tokens} not tied to a task` : undefined),
+        newTask(),
       ]),
       ui.row(
         { w: "full", h: 6, radius: 3, clip: true, role: "img", label: parts.map((part) => `${part.count} ${part.label.toLowerCase()}`).join(", ") },
@@ -544,7 +574,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   }
 
   const roadmap = () => {
-    if (snapshot.tasks.length === 0) return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work")
+    if (snapshot.tasks.length === 0) return message("checklist", "No tasks yet", "Tasks appear here when your agents plan their work", newTask())
     const filter = roadmapParts(snapshot.tasks).some((part) => part.tone === state.filter) ? state.filter : undefined
     const active = outline(snapshot.tasks, state.toggled, filter)
     const archived = filter ? [] : buildRoadmap(snapshot.tasks).flatMap((row): OutlineRow[] => (row.archived ? [{ kind: "task", key: row.task.id, task: row.task, depth: row.depth }] : []))
@@ -558,7 +588,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       minH: 0,
       count: rows.length + (divider < 0 ? 0 : 1),
       estimatedRowHeight: 34,
-      version: `${menuVersion}|${narrow}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
+      version: `${menuVersion}|${narrow}|${selection.keys && [...selection.keys].join()}|${JSON.stringify(spend?.tasks)}|${snapshot.entries.length}|${state.extras.acts?.actions.length}|${state.extras.items?.issues.length}|${feed.loadedAt()}|${state.showArchived}|${filter}|${[...state.toggled].join()}`,
       // The list gives each row this key in place of the row's own, and a menu finds its row by it.
       rowKey: (index) => {
         if (index === divider) return "archived"
@@ -582,14 +612,10 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
 
   // PRs
 
-  const context = (key: string, open: (place: MenuPlace) => void): UiFrameProps => ({
-    onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
-  })
-
   const prRow = (entry: Entry) => {
     const item = pullOf(state.extras.items, entry)
     return itemRow(
-      { ...kit, context },
+      kit,
       state.extras.acts,
       item ? pullTarget(item, entry) : entryTarget(entry),
       `pr:${entry.url}`,
@@ -605,7 +631,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   }
 
   const prs = () => {
-    const others = drawOtherPulls({ ...kit, context }, state.extras, snapshot.entries, act.items)
+    const others = drawOtherPulls(kit, state.extras, snapshot.entries, act.items)
     if (snapshot.entries.length === 0) return [others ?? message("branch", "No open PRs", "Pull requests your agents open appear here")]
     const own = snapshot.states
       .slice()
@@ -677,8 +703,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         const [label, tone] = stateOfAgent(agent)
         const row = `agent-row:${agent.sessionID}`
         const origin = dots(agent.role, agent.startedBy && `by ${agent.startedBy}`)
-        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...opensMenu(row, agent.name, (place) => act.agentMenu(agent, place)) }, [
-          roleMark(agent.role),
+        const picked = pick(row, agent.name)
+        return strip({ direction: "row", gap: 10, px: 16, py: 12, align: "start", ...(picked ? { key: row, ...picked.props } : opensMenu(row, agent.name, (place) => act.agentMenu(agent, place))) }, [
+          picked?.mark ?? roleMark(agent.role),
           ui.col({ ...grown, gap: 6 }, [
             ui.row({ w: "full", gap: 8, align: "start" }, [
               ui.frame({ ...grown, direction: "row", wrap: true, gap: 6, align: "center" }, [title(agent.name, { weight: "medium", color: "text-strong" }), origin ? muted(origin, { color: "text-faint" }) : null]),
@@ -686,8 +713,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
             ]),
             small(dots(lastSeen(agent, now), used && spent(used)), { tabular: true, help: used && spendParts(used).join("\n") }),
             agent.stuck ? muted(`Looks stuck: ${agent.stuck.reason}`, { maxLines: 3, color: "status-warning" }) : null,
-            ...shownStops(agent).map(stopRow),
-            agent.tasks.length
+            // While agents are picked, a row is one thing to press.
+            ...(picked ? [] : shownStops(agent).map(stopRow)),
+            agent.tasks.length && !picked
               ? ui.col({ key: "tasks", w: "full" }, agent.tasks.map((item) => {
                   const key = `agent:${agent.sessionID}:task:${item.id}`
                   const task = snapshot.tasks.find((candidate) => candidate.id === item.id)
@@ -701,7 +729,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
                   )
                 }))
               : null,
-            agent.prs.length
+            agent.prs.length && !picked
               ? ui.frame({ key: "prs", w: "full", direction: "row", wrap: true, gap: 6 }, agent.prs.map((item) => {
                   const entry = snapshot.entries.find((candidate) => sameURL(candidate.url, item.url))
                   const group = stateOf(item.state)
@@ -724,13 +752,17 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
     const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
-    const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
-      listRow(
-        { key, ...pressable(`${label}, ${meta}`, () => act.output({ id: key.slice(4), description: label, sessionID })) },
-        lead,
+    const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined, ended = false) => {
+      const job = { id: key.slice(4), description: label, sessionID }
+      const picked = pick(key, label)
+      const menu = (place: MenuPlace) => act.jobMenu(job, ended, place)
+      return listRow(
+        { key, ...(picked?.props ?? { ...pressable(`${label}, ${meta}`, () => act.output(job)), ...context(key, menu) }) },
+        picked?.mark ?? lead,
         [title(label, { maxLines: 2 }), narrow ? small(meta, { maxLines: 2 }) : null],
-        [narrow ? null : ending(meta)],
+        [narrow ? null : ending(meta), picked ? null : dotsButton(key, label, menu)],
       )
+    }
     const section = (name: string, rows: UiNode[]) => (rows.length ? ui.col({ key: `queue:${name}`, w: "full" }, [listHeading(name, rows.length), ...rows]) : null)
     const meter = (name: string, percent: number) =>
       ui.col({ ...grown, gap: 8 }, [
@@ -811,7 +843,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         "Finished",
         recent.map((job) => {
           const result = outcome(job)
-          return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID)
+          return row(`job:${job.id}`, icon(result.ok ? "circle-check" : "circle-x", result.ok ? "success" : "danger"), job.description, dots(result.text, job.agent, job.weight, ago(job.finishedAt, now)), job.sessionID, true)
         }),
       ),
     ]
@@ -859,7 +891,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Goals
 
   /** The panel's building blocks, for the parts that are drawn in files of their own. */
-  const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark }
+  const kit: Kit = { ui, narrow, now, on, text, title, muted, small, pressable, strip, listRow, listHeading, message, inputBar, glyph, chip, roleMark, pick, dotsButton, context }
   const goals = () => drawGoals(kit, state.extras, state.goals, { ...act.goals, session: act.session, retry: act.retry })
 
   // The panel
@@ -946,18 +978,50 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
         : state.tab === "goals"
         ? goals()
         : state.tab === "issues"
-        ? drawIssues({ ...kit, context }, state.extras, act.items)
+        ? drawIssues(kit, state.extras, act.items)
         : ui.col(
           { key: `body:${state.tab}`, w: "full", grow: 1, minH: 0, scrollY: true, ...(state.tab === "questions" ? { pad: narrow ? 8 : 12, gap: 8 } : {}) },
           state.tab === "questions" ? questions() : state.tab === "prs" ? prs() : state.tab === "agents" ? agents() : queue(),
         )
 
+  /** What can be done with the picked rows, at the foot of the panel. */
+  const selectBar = () => {
+    const { keys, actions, sending } = selection
+    if (!keys || state.settings) return null
+    const inline = actions.length > (narrow ? 2 : 4) ? actions.slice(0, narrow ? 1 : 3) : actions
+    const rest = actions.slice(inline.length)
+    const labelOf = (action: (typeof actions)[number]) => (action.amount < keys.size ? `${action.label} (${action.amount})` : action.label)
+    const close = ui.iconButton({ key: "select-stop", icon: "close", variant: "ghost-muted", size: "small", label: "Stop selecting", help: "Stop selecting", onPress: on(act.select.stop) })
+    const bar = (children: Child[]) =>
+      ui.frame({ key: "select-bar", w: "full", direction: "row", wrap: true, gap: 6, px: narrow ? 8 : 12, py: 8, align: "center", border: "border-weak", borderSides: [0.5, 0, 0, 0], role: "group", label: "Selected rows" }, children)
+    if (sending) return bar([ui.loader({ size: 14 }), muted(`${sending.done} of ${sending.total} done`, { tabular: true, role: "status" })])
+    return bar([
+      close,
+      muted(`${keys.size} selected`, { color: "text-strong", tabular: true, noWrap: true }),
+      ui.button({ key: "select-all", text: selection.all ? "Select none" : "Select all", size: "small", variant: "ghost", onPress: on(act.select.all) }),
+      ui.spacer({ grow: 1 }),
+      ...inline.map((action) => ui.button({ key: `select:${action.id}`, text: labelOf(action), size: "small", variant: action.danger ? "danger" : "neutral", onPress: on(() => act.select.run(action.id, `select:${action.id}`)) })),
+      rest.length ? ui.button({ key: "select-more", text: "More", size: "small", variant: "neutral", menuTrigger: true, onPress: on(() => act.select.more(rest.map((action) => action.id), "select-more")) }) : null,
+    ])
+  }
+
+  const selecting = !!selection.keys
+  const selectButton = () => {
+    if (!selection.offered || state.settings) return null
+    const press = on(() => (selecting ? act.select.stop() : act.select.start()))
+    const variant = selecting ? "neutral" : "ghost-muted"
+    return props.width >= 820
+      ? ui.button({ key: "select", icon: "check", text: "Select", variant, size: "small", label: "Select several", onPress: press })
+      : ui.iconButton({ key: "select", icon: "check", variant, size: "small", label: "Select several", help: "Select several", onPress: press })
+  }
+
   const header = ui.row({ w: "full", align: "center", gap: 4, pr: narrow ? 8 : 12 }, [
     tabs,
+    selectButton(),
     props.width >= 820
       ? ui.button({ key: "settings", icon: "settings-gear", text: "Settings", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", onPress: on(() => act.settings()) })
       : ui.iconButton({ key: "settings", icon: "settings-gear", variant: state.settings ? "neutral" : "ghost-muted", size: "small", label: "Board settings", help: "Board settings", onPress: on(() => act.settings()) }),
   ])
 
-  return root([header, ui.divider(), banner, body])
+  return root([header, ui.divider(), banner, body, selectBar()])
 }

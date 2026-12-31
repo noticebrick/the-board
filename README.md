@@ -491,11 +491,26 @@ the plugin's files. **Settings > Extensions > Plugins** has a switch for the pan
 | --------- | -------------------------------------------------------------------------------------------------------- |
 | Questions | Pick one option, or several where the agent allows it (the recommended ones are picked for you), add your own words, ask the agent a side question, or dismiss. Enter sends, Shift+Enter starts a new line. |
 | Goals     | Start a goal of any [kind](#goals), approve its plan or say what to change, change its limit, pause or cancel it, and decide about a step that keeps failing. A bug shows its theories with their verdicts, one big change how many parts are done. |
-| Roadmap   | Press the line under a task for what it is doing and waiting for. Open a task's menu: go to its session, open its PRs, copy its title, archive or delete it. |
-| PRs       | Open a PR in the browser or go to its session. The ones that need you are first, and the others open on the repository last. |
+| Roadmap   | Press the line under a task for what it is doing and waiting for. Add a task. Open a task's menu: go to its session, open its PRs, set its status, rename or move it, edit its note, add a subtask, put an agent on it, archive, restore or delete it. |
+| PRs       | Open a PR in the browser, go to its session or its task, copy its link, or take it off the board. The ones that need you are first, and the others open on the repository last. |
 | Issues    | Read the open issues and [put an agent on one](#issues-and-pull-requests), comment or close.             |
-| Agents    | See who is working on what, with each agent's role and who started it, start one with a role, and go to an agent's session. |
-| Queue     | See the running, waiting and finished commands, and the load of the machine.                             |
+| Agents    | See who is working on what, with each agent's role and who started it, start one with a role, go to an agent's session, message, stop or archive it. |
+| Queue     | See the running, waiting and finished commands and the load of the machine. Cancel a command, run a finished one again, or copy it. |
+
+**Select** at the top lets you pick several rows of a tab, and the bar at the foot does one thing to all of them:
+
+| Tab       | For several at once                                                        |
+| --------- | -------------------------------------------------------------------------- |
+| Questions | Answer as recommended, dismiss                                             |
+| Goals     | Pause, resume, cancel                                                      |
+| Roadmap   | Set status, archive, restore, move under a task, copy titles, delete       |
+| PRs       | Review, fix, comment, hold, release, copy links, remove from board, close  |
+| Issues    | Implement, investigate, comment, copy links, close                         |
+| Agents    | Message, try now, archive, stop                                            |
+| Queue     | Run again, cancel                                                          |
+
+A number beside an action says how many of the picked rows it is for. What fails stays picked, with the reason. An agent
+sees at its next turn what you changed about its tasks.
 
 A new question shows a system notification with the agent's name and the question, following the app's notification and
 sound settings. While the app is in front it is a toast instead. Clicking either one opens the question. This works with

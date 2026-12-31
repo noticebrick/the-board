@@ -4,6 +4,10 @@
 
 First public release.
 
+- Pick several rows of a tab with **Select** and act on all of them: set the status of tasks, archive or delete them, start
+  agents on issues, review or close PRs, message or stop agents, cancel commands or run them again, answer questions.
+- More in the menu of each row: add, rename, move and restore tasks, set their status, edit their note and put an agent on
+  one, archive an agent, run a command again or copy it, take a PR off the board.
 - The panel in OpenCode Desktop and Web has a calmer look: colored status icons, chips for pull requests, issues and states,
   one line for each entry, a red box with **Try now** on an agent that an error stopped, and the settings in the panel.
 - A pill above an agent's chat in OpenCode Desktop and Web says what the agent waits for, during its turn too, such as
