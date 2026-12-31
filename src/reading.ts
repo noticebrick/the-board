@@ -22,7 +22,7 @@ const SECRET_FOLDER = /^(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|AppData|App
 const SECRET_FILE = /^(\.netrc|_netrc|\.git-credentials|\.npmrc|\.pypirc|\.env(\.(?!(example|sample|template|dist)$).+)?|\.credentials\.json|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/i
 /** Keys and passwords by their names. Source code called `secrets` is what a review has to read. */
 const SECRET_NAME = /\.(pem|key|pfx|p12|kdbx|ppk|tfstate|tfstate\.backup)$|^(credentials.*\.json|\.pgpass|\.htpasswd|\.envrc)$|^secrets\.(?!(.*\.)?(ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|cs|swift|c|cpp|h)$)/i
-const SECRET_PATH = /[\\/](\.git[\\/]config|opencode[\\/](auth\.json|opencode[^\\/]*\.db[^\\/]*)|\.codex[\\/]auth\.json|\.config[\\/]gcloud([\\/]|$))/i
+const SECRET_PATH = /[\\/](opencode[\\/](auth\.json|opencode[^\\/]*\.db[^\\/]*)|\.codex[\\/]auth\.json|\.config[\\/]gcloud([\\/]|$))/i
 /** In a home folder, or above one, whatever is hidden or an application's own is left alone, known or not. */
 const PERSONAL = /^(\..*|AppData|Application Data|Library)$/i
 
@@ -54,6 +54,8 @@ function barred(path: string, folder: Folder) {
   if (!inside(folder.path, path)) return "leads outside your folder"
   const parts = relative(folder.path, path).split(sep).filter(Boolean)
   if (folder.home && parts.some((part) => PERSONAL.test(part))) return "is hidden or an application's own, in a home folder"
+  // A repository's own files hold remote addresses with tokens in them, in more places than `config`.
+  if (parts.some((part) => part.toLowerCase() === ".git")) return "is git's own"
   const name = parts.at(-1) ?? ""
   if (parts.some((part) => SECRET_FOLDER.test(part)) || SECRET_FILE.test(name) || SECRET_NAME.test(name) || SECRET_PATH.test(path) || TOKEN_FILE.test(path)) return "is a place for credentials"
 }
@@ -115,8 +117,8 @@ async function blocker(root: string, folder: Folder, { hidden, only }: { hidden:
     if (!entries) return `${relative(folder.path, folders[at]!) || "."}, which cannot be listed`
     for (const entry of entries) {
       if (++seen > MOST) return `more than ${MOST} files`
-      // OpenCode's search and listing leave these out themselves.
-      if ((!hidden && entry.name.startsWith(".")) || (entry.name === ".git" && entry.isDirectory())) continue
+      // OpenCode's search leaves `.git` folders out itself. A `.git` file, as a copy has one, holds a path and no more.
+      if ((!hidden && entry.name.startsWith(".")) || (entry.name === ".git" && !entry.isSymbolicLink())) continue
       const path = join(folders[at]!, entry.name)
       const name = relative(folder.path, path)
       if (entry.isSymbolicLink()) {

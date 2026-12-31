@@ -119,6 +119,12 @@ describe.skipIf(process.platform === "win32")("a session on the reading rules", 
     await allowed({ repository: call("grep", { pattern: "code", path: "sub" }), example: read(".env.example"), code: call("grep", { pattern: "code", path: "src" }), visible: call("glob", { pattern: "**/*.ts", path: "src" }) })
   })
 
+  test("opens nothing under any .git, and searches a folder that has one", async () => {
+    const { call, read } = await session({ ".git/modules/lib/config": "url = https://u:FAKE@x", ".git/config.worktree": "FAKE", "vendor/.git/HEAD": "ref", "wt/.git": "gitdir: /elsewhere", "wt/a.ts": "code", "vendor/b.ts": "code" })
+    await refused({ module: read(".git/modules/lib/config"), worktree: read(".git/config.worktree"), head: read("vendor/.git/HEAD"), link: read("wt/.git"), list: read(".git"), grep: call("grep", { pattern: "FAKE", path: ".git" }) })
+    await allowed({ search: call("grep", { pattern: "code" }), copy: call("grep", { pattern: "code", path: "wt" }), glob: call("glob", { pattern: "**/*", hidden: true }) })
+  })
+
   test("searches past a credential file with an include that leaves it out", async () => {
     const { call } = await session({ "src/app.ts": "code", ".npmrc": "token", ".env": "KEY=FAKE" })
     await refused({ all: call("grep", { pattern: "code" }) })
