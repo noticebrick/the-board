@@ -1039,7 +1039,7 @@ var startHint = (kind, owner) => ({
   implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
   investigate: "A new agent looks for the cause and reports it here.",
   review: "A new agent checks the pull request and reports its findings here.",
-  fix: owner ? `${owner} has this pull request and gets the work.` : "A new agent fixes the findings, failing checks and review comments, and pushes to the pull request."
+  fix: owner ? `${owner} has this pull request and gets the work.` : "A new agent fixes the findings, failing checks and conflicts, and pushes to the pull request. Comments are not passed on: say below what else to change."
 })[kind];
 var noWriteAccess = (author) => `${author} has no write access to this repository.`;
 var goalFromIssue = (number, title, url) => `Resolve issue #${number}: ${title}
