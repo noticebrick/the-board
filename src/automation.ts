@@ -1,4 +1,4 @@
-import { blocking, counted, elsewhere, LOOP, REVIEWS, type Action, type Finding } from "./action-text.js"
+import { blocking, counted, elsewhere, findingsOf, LOOP, REVIEWS, sameURL, type Action, type Finding } from "./action-text.js"
 import type { Merged, PullSettings } from "./automation-text.js"
 import { few, Later, Moved, ownerIn, type Actions, type StartRequest } from "./actions.js"
 import { oneLine, type NewItem } from "./activity.js"
@@ -38,17 +38,17 @@ const OUTSIDE = "the review got a message the board did not send, so it does not
  * of exactly this commit approved it and nothing is under way or stands. A review narrowed by an instruction does not count.
  */
 function unreviewed(url: string, head: string, { actions, findings }: { actions: Action[]; findings: Record<string, Finding[]> }, base?: string) {
-  const about = actions.filter((action) => action.url === url)
+  const about = actions.filter((action) => sameURL(action.url, url))
   if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return ""
   const reviews = about.filter((action) => !!action.result && action.head === head && asked(action))
   const review = reviews.find(whole)
   if (!review) return reviews.length ? OUTSIDE : ""
-  if ((base !== undefined && review.base !== base) || blocking(findings[url] ?? []).length) return ""
+  if ((base !== undefined && review.base !== base) || blocking(findingsOf(findings, url)).length) return ""
   if (review.result!.verdict === "approve") return undefined
   return review.result!.verdict === "unread" ? "the review could not read all of the change" : "the review did not approve it"
 }
 
-const isHeld = (holds: string[], url: string) => holds.some((item) => item.toLowerCase() === url.toLowerCase())
+const isHeld = (holds: string[], url: string) => holds.some((item) => sameURL(item, url))
 
 /** A loop of fix rounds that is going on by itself: not one that waits for the human or was left to them. */
 const going = (loop: Loop | undefined) => !!loop?.round && !loop.asked && !loop.stopped
@@ -322,16 +322,16 @@ export class Automation {
 
   async hold(url: string, held: boolean) {
     const clean = parsePr(url).url
-    await this.deps.store.change((data) => void (data.holds = [...data.holds.filter((item) => item.toLowerCase() !== clean.toLowerCase()), ...(held ? [clean] : [])]))
+    await this.deps.store.change((data) => void (data.holds = [...data.holds.filter((item) => !sameURL(item, clean)), ...(held ? [clean] : [])]))
     this.deps.changed()
     if (!held) this.kick()
   }
 
   /** A person says that a check which has not reported is not coming for the commit the pull request is at. */
   async skip(url: string, check: string) {
-    const clean = parsePr(url).url.toLowerCase()
+    const clean = parsePr(url).url
     await this.deps.store.change((data) => {
-      const memo = Object.entries(data.prs).find(([item]) => item.toLowerCase() === clean)?.[1]
+      const memo = Object.entries(data.prs).find(([item]) => sameURL(item, clean))?.[1]
       if (!memo?.ci?.missing?.includes(check) || !memo.key.startsWith(memo.ci.head)) throw new Error(`The merge of this pull request does not wait for the check ${check}.`)
       memo.skip = { head: memo.ci.head, names: [...(memo.skip?.head === memo.ci.head ? memo.skip.names : []), check] }
     })
@@ -422,7 +422,7 @@ export class Automation {
       }
       const starting = memo.starting
       if (!starting || inFlight().has(url)) continue
-      const made = actions.find((action) => action.url === url && action.kind === starting.kind && action.head === starting.head && action.startedAt >= starting.at)
+      const made = actions.find((action) => sameURL(action.url, url) && action.kind === starting.kind && action.head === starting.head && action.startedAt >= starting.at)
       await this.deps.store.change((data) => {
         const memo = data.prs[url]!
         delete memo.starting
@@ -467,7 +467,7 @@ export class Automation {
    */
   private async unfixable(repo: Repo, pull: Item) {
     if (pull.author.toLowerCase() !== (await this.me(pull))) return "it is not the board's own pull request"
-    const entry = (await this.deps.entries()).find((entry) => entry.url.toLowerCase() === pull.url.toLowerCase())
+    const entry = (await this.deps.entries()).find((entry) => sameURL(entry.url, pull.url))
     if (!ownerIn(entry, true) && !((await this.holds(repo, pull)) && (await repo.pushes()) === true)) return "it is not on a branch of this repository that the board's account can push to"
     const barred = !pull.fork && pull.branch ? await this.deps.actions().barred(repo, pull.branch) : undefined
     if (barred) return barred
@@ -544,7 +544,7 @@ export class Automation {
     if (memo.old.review?.key === memo.key || memo.reviewed === pull.head || rounds) return
     if (!this.settled(memo)) return
     const done = () => this.deps.store.change((data) => void Object.assign(data.prs[pull.url]!, { reviewed: pull.head, tries: undefined, next: undefined }))
-    const about = actions.filter((action) => action.url === pull.url)
+    const about = actions.filter((action) => sameURL(action.url, pull.url))
     if (about.some((action) => action.head === pull.head && whole(action))) return void (await done())
     // A review or a fix that is under way ends first: a fix moves the head.
     if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return
@@ -685,7 +685,7 @@ export class Automation {
     await this.deps.store.change((data) => {
       const memo = data.prs[url]
       if (memo) Object.assign(memo, { merging: undefined, refused: undefined, loop: undefined, waiting: undefined })
-      data.merged = [...data.merged.filter((item) => item.url !== url), { id: crypto.randomUUID().slice(0, 8), at: this.now(), number, title, url }].slice(-5)
+      data.merged = [...data.merged.filter((item) => !sameURL(item.url, url)), { id: crypto.randomUUID().slice(0, 8), at: this.now(), number, title, url }].slice(-5)
     })
     await this.deps.record({ at: this.now(), agent: null, kind: "pr", url, text: oneLine(`Merged PR #${number} by itself: ${title}`, 200) })
     await this.deps.merged(url).catch(() => undefined)
@@ -701,9 +701,9 @@ export class Automation {
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
     if (!data.settings.fix || !pull.head || memo.old.fix?.key === memo.key || memo.elsewhere === pull.head) return
-    const about = actions.filter((action) => action.url === pull.url)
+    const about = actions.filter((action) => sameURL(action.url, pull.url))
     if (about.some((action) => action.state === "working" && (action.kind === "review" || action.kind === "fix"))) return
-    const found = findings[pull.url] ?? []
+    const found = findingsOf(findings, pull.url)
     const standing = blocking(found)
     const reviewed = about.find((action) => action.kind === "review" && action.result && action.head === pull.head)
     // Clean is the word of a review that counts and read the change, not only the lack of findings.

@@ -1,3 +1,4 @@
+import { sameURL } from "./action-text.js"
 import { JsonStore, type Storage } from "./json-store.js"
 import { STATE_IDS, type StateID } from "./states.js"
 
@@ -60,7 +61,7 @@ export class BoardStore extends JsonStore<Board> {
     const title = input.title.trim()
     if (!title) throw new Error("title is required")
     const url = normalize(input.url)
-    let entry = this.board.entries.find((e) => e.url === url)
+    let entry = this.board.entries.find((e) => sameURL(e.url, url))
     const created = !entry
     if (!entry) {
       entry = { url, pr: prNumber(url), task: input.task, title, state: input.state, note: "", sessionID, updatedAt: Date.now() }
@@ -82,7 +83,7 @@ export class BoardStore extends JsonStore<Board> {
     return this.exclusive(async () => {
       await this.refresh()
       const key = normalize(url)
-      const entry = this.board.entries.find((e) => e.url === key)
+      const entry = this.board.entries.find((e) => sameURL(e.url, key))
       if (!entry) return undefined
       this.board.entries = this.board.entries.filter((e) => e !== entry)
       await this.save()

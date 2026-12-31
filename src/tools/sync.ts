@@ -1,3 +1,4 @@
+import { sameURL } from "../action-text.js"
 import { boardState, parsePr, prInfo } from "../forge.js"
 import type { StateID } from "../states.js"
 import { normalizeTaskId } from "../tasks.js"
@@ -34,8 +35,8 @@ export function createSyncPr({
     const ref = parsePr(url)
     const info = await prInfo(forge, ref.url)
     if (info.state !== "OPEN") {
-      const gone = (await store.list()).find((e) => e.url === ref.url)
-      ended?.(ref.url, info.state === "MERGED" ? "MERGED" : "CLOSED")
+      const gone = (await store.list()).find((e) => sameURL(e.url, ref.url))
+      ended?.(gone?.url ?? ref.url, info.state === "MERGED" ? "MERGED" : "CLOSED")
       await store.remove(ref.url)
       let auto: string | undefined
       if (gone && info.state === "MERGED") {
@@ -46,7 +47,7 @@ export function createSyncPr({
       notify()
       return { info, state: undefined, tracked: false, auto }
     }
-    const existing = (await store.list()).find((e) => e.url === ref.url)
+    const existing = (await store.list()).find((e) => sameURL(e.url, ref.url))
     const taskId = opts.task ? normalizeTaskId(opts.task) : existing?.task
     if (!taskId) {
       if (opts.optional) return { info, state: boardState(info) ?? "waiting_review", tracked: false }

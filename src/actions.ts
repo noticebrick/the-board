@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { digest, fromOutside, type Heard } from "./outside.js"
-import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { AUDIT, counted, defused, elsewhere, headMarker, findingsOf, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, sameURL, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput } from "./copies.js"
@@ -221,7 +221,7 @@ export function createActions({ store, services, directory, waits, record, holdi
 
   const folderOf = (sessionID: string) => async () => (await sessionInfo(sessionID))?.directory ?? directory()
 
-  const entryOf = async (url: string) => (await services.store.list()).find((entry) => entry.url === url)
+  const entryOf = async (url: string) => (await services.store.list()).find((entry) => sameURL(entry.url, url))
 
   const byBoard = (url: string, author: string) => login(forge, parsePr(url)).then((name) => name.toLowerCase() === author.toLowerCase(), () => false)
 
@@ -358,7 +358,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       if (target.state !== "open") throw new Error(`#${number} is ${target.state}.`)
       if (request.head && target.head !== request.head) throw new Moved(`#${number} has new commits.`)
       if (request.updated !== undefined && target.updatedAt !== request.updated) throw new Moved(`#${number} changed after ${asker} asked. Ask again.`)
-      const before = book.actions.filter((item) => item.kind === kind && item.url === target.url)
+      const before = book.actions.filter((item) => item.kind === kind && sameURL(item.url, target.url))
       if (by !== HUMAN && !asker && !request.loop && kind === "fix" && before.length >= AUTO_FIX_ROUNDS) throw new Error(`#${number} had ${before.length} rounds of fixes. A person can start another.`)
       await room(by)
       // The remembered choice is the button's: what starts by itself brings its own, and leaves it alone.
@@ -388,7 +388,7 @@ export function createActions({ store, services, directory, waits, record, holdi
           throw new Error(`#${number} changes files that are loaded or run from a folder (${few(files)}), so the board starts no fix of it. ${ours ? "Press Fix on the board to start one." : "Review it and fix it yourself."}`)
       }
       const info = kind === "fix" ? await prInfo(forge, target.url) : undefined
-      if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !(book.findings[target.url] ?? []).some((finding) => finding.state === "open"))
+      if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !findingsOf(book.findings, target.url).some((finding) => finding.state === "open"))
         throw new Error(`The board knows nothing to fix on #${number}: no open finding, failed check or conflict. Say in the instruction what to change.`)
       const writer = await repo.canWrite(target).catch(() => undefined)
       // A reviewer gets the commit checked out only when a person pressed for it and the board's own account wrote it.
@@ -451,7 +451,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         target: kind === "fix" || (on === "pr" && !button) ? { ...target, comments: [] } : target,
         owned: !!request.loop && !!owner,
         writer,
-        findings: book.findings[target.url],
+        findings: findingsOf(book.findings, target.url),
         failing: info?.checks.failing,
         conflicts: info?.mergeable === "CONFLICTING",
         base: target.base,
@@ -470,7 +470,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     })
 
   const compose = async (action: Action, repo?: Repo) => {
-    const findings = (await store.read()).findings[action.url ?? ""] ?? []
+    const findings = findingsOf((await store.read()).findings, action.url)
     const current = repo && action.on === "pr" ? await repo.head(action.number!) : undefined
     const newer = !!current && !!action.head && current !== action.head
     return { findings, newer }
@@ -640,7 +640,7 @@ export function createActions({ store, services, directory, waits, record, holdi
       // Only these reviews settle what earlier ones found.
       const settles = action.kind === "review" && counted(stored) && !stored.outside
       const audit = action.kind === "audit"
-      const key = audit ? AUDIT : (action.url ?? action.id)
+      const key = audit ? AUDIT : (Object.keys(book.findings).find((key) => sameURL(key, action.url)) ?? action.url ?? action.id)
       const all = (book.findings[key] ??= [])
       const find = (id: string | undefined, ...states: Finding["state"][]) => all.find((item) => item.id === id && states.includes(item.state))
       const fixing = action.kind === "fix"

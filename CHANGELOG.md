@@ -64,6 +64,8 @@ First public release.
   turns off.
 - The web board on OpenCode's port takes no server, password or sample data from its address, so a link to it always
   shows your own server.
+- On a plain-http host, a hold keeps a merge request from being merged, **Do not wait for** a check works, and the row
+  of a pull request shows its work, findings and wait.
 - Each task that is not finished says on its row what it is waiting for or what runs for it: your answer, CI or a review, a
   command and since when, its subagents, another task, or nothing at all. Opening it shows what runs now with each subagent's
   last sign of life, what it waits for, and what was done. A blocked or paused task can name what it waits for with `waitsFor`.

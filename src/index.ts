@@ -74,6 +74,7 @@ import { WISH_EVERYWHERE, WISH_HERE, wishText } from "./wishes.js"
 import { Serial } from "./serial.js"
 import { trackUsage } from "./usage-tracker.js"
 import { ActionStore, createActions, type Actions } from "./actions.js"
+import { sameURL } from "./action-text.js"
 import type { Heard } from "./outside.js"
 import { Automation, AutomationStore } from "./automation.js"
 import type { PullSettings } from "./automation-text.js"
@@ -977,7 +978,7 @@ export default Plugin.define({
         record: (item) => activityLog.record(item),
         changed: notify,
         merged: async (url) => {
-          const entry = (await store.list()).find((item) => item.url.toLowerCase() === url.toLowerCase())
+          const entry = (await store.list()).find((item) => sameURL(item.url, url))
           if (entry) await merged(entry, { entries: () => store.list(), board: () => ({ watchers: prWatchers, syncPr }) })
         },
         settleMs: options.autoSettleMs,

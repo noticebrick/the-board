@@ -1,4 +1,4 @@
-import { KINDS, PRIORITIES, VERDICTS } from "../action-text.js"
+import { KINDS, PRIORITIES, sameURL, VERDICTS } from "../action-text.js"
 import { oneLine } from "../activity.js"
 import type { Actions, HandIn } from "../actions.js"
 import { issueRepo } from "../forge/issues.js"
@@ -29,7 +29,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
       const rows = issues
         .filter((issue) => !wanted || issue.labels.some((label) => label.toLowerCase() === wanted))
         .map((issue) => {
-          const busy = views.actions.find((action) => action.url === issue.url && action.state === "working")
+          const busy = views.actions.find((action) => sameURL(action.url, issue.url) && action.state === "working")
           return `#${issue.number} ${oneLine(issue.title, 200)}${issue.labels.length ? ` [${oneLine(issue.labels.join(", "), 100)}]` : ""} by ${issue.author}, ${day(issue.createdAt)}${busy ? ` (${busy.agent} is ${KINDS[busy.kind].doing} it)` : ""}`
         })
       return text(rows.length ? [`Issues: ${rows.length} open on ${repo.name}`, NOTICE, ...rows].join("\n") : `Issues: no open ones${wanted ? " with that label" : ""} on ${repo.name}.`)

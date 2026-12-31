@@ -153,12 +153,20 @@ export const blocking = (findings: Finding[]) => openFindings(findings.filter((f
 
 export const findingState = (finding: Finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state]
 
-const sameURL = (a: string | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
+const identity = (url: string) => url.replace(/^https?:\/\//i, "").replace("/-/", "/").replace(/\/+$/, "").toLowerCase()
+
+/**
+ * Whether two URLs name the same pull request or issue. A host on plain http lists it with http:// where the board may keep
+ * it with https://, and GitLab also has a form without /-/.
+ */
+export const sameURL = (a: string | undefined, b: string | undefined) => !!a && !!b && identity(a) === identity(b)
+
+export const findingsOf = (findings: Record<string, Finding[]>, url: string | undefined) => Object.entries(findings).flatMap(([key, list]) => (sameURL(key, url) ? list : []))
 
 /** What the board has done and is doing on one issue or pull request. `actions` are newest first. */
 export function workOn(url: string, actions: Action[], findings: Record<string, Finding[]>) {
   const own = actions.filter((action) => sameURL(action.url, url))
-  const found = Object.entries(findings).find(([key]) => sameURL(key, url))?.[1] ?? []
+  const found = findingsOf(findings, url)
   return { actions: own, working: own.filter((action) => action.state === "working"), latest: own[0], findings: found, open: openFindings(found) }
 }
 
