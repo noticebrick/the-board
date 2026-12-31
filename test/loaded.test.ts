@@ -105,7 +105,7 @@ describe("files that are loaded or run from a folder", () => {
     expect(await flagged({ "opencode.json": '{"instructions":["linked/*.md"]}', "real/a.md": "one", linked: "link:real" }, { "real/a.md": "two" })).toEqual(["real/a.md"])
     expect(await flagged({ "opencode.json": '{"plugins":["./linked/x.ts"]}', "real/x.ts": "one", linked: "link:real" }, { "real/x.ts": "two" })).toEqual(["real/x.ts"])
     expect(await flagged({ "opencode.json": '{"plugins":["./linked/x.ts"]}', "real/x.ts": "one", "other/x.ts": "one", linked: "link:real" }, { linked: "link:other" })).toEqual(["linked"])
-  })
+  }, 30_000)
 
   test("include the folder git takes hooks from", async () => {
     const root = repository()

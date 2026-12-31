@@ -229,7 +229,7 @@ describe("an audit of a project that is the home folder or above it", () => {
     git(join(w.root, "repo"), "add", "-A")
     git(join(w.root, "repo"), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start")
     user.home = () => w.root
-    return { w, app: realpathSync(join(w.root, "work/app")) }
+    return { w, app: realpathSync.native(join(w.root, "work/app")) }
   }
   const audit = (w: Awaited<ReturnType<typeof world>>, folder?: string) => w.rpc("startAction", { kind: "audit", ...(folder === undefined ? {} : { folder }) })
 
