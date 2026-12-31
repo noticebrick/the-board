@@ -12,6 +12,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   const writers = new Set([owner, account])
   const checks = new Map<string, Raw[]>()
   const patches = new Map<number, string>()
+  const timeline = new Map<number, Raw[]>()
   const posted: { method: string; path: string; body: any }[] = []
   let ids = 1000
   let base = "http://host"
@@ -20,6 +21,7 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
   /** What the branch endpoint says about main, and whether the account may push. */
   const branch: Raw = { name: "main", user_can_merge: true }
   const merging: { push: boolean; refuse?: string; before?: () => unknown; lost?: boolean } = { push: true }
+  let hidden = false
 
   const at = () => `${base}/${owner}/${repo}`
   const day = (n: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + n * 3_600_000).toISOString()
@@ -32,14 +34,15 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
     posted,
     writers,
     keepWritersSecret: () => void (secretive = true),
+    keepPrivate: () => void (hidden = true),
     checks,
     branch,
     /** What happens at a merge: `before` runs first, `refuse` is the host's no, `lost` merges and answers with an error. */
     merging,
     comments: (number: number) => comments.get(number) ?? [],
     reviews: (number: number) => reviews.get(number) ?? [],
-    issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][] } = {}) {
-      issues.push({ id: ++ids, number, title, body, user: { login: author }, labels: labels.map((name) => ({ name })), created_at: day(number), state: "open" })
+    issue(number: number, title: string, { body = "", author = "stranger", labels = [] as string[], said = [] as [string, string][], created = day(number) } = {}) {
+      issues.push({ id: ++ids, number, title, body, user: { login: author }, labels: labels.map((name) => ({ name })), created_at: created, state: "open" })
       comments.set(number, said.map(([login, text]) => ({ id: ++ids, user: { login }, body: text, created_at: day(number + 1) })))
       return host
     },
@@ -49,6 +52,19 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       comments.set(number, [])
       reviews.set(number, [])
       if (patch) patches.set(number, patch)
+      return host
+    },
+    /** Someone adds a label now, as the host records it. */
+    label(number: number, name: string, by = owner) {
+      const row = [...issues, ...pulls].find((item) => item.number === number)!
+      if (!row.labels.some((label: Raw) => label.name === name)) row.labels.push({ name })
+      row.updated_at = new Date().toISOString()
+      timeline.set(number, [...(timeline.get(number) ?? []), { id: ++ids, type: "label", body: "1", label: { name }, user: { login: by }, created_at: row.updated_at }])
+      return host
+    },
+    /** Someone writes a comment now. */
+    say(number: number, by: string, body: string) {
+      comments.set(number, [...(comments.get(number) ?? []), { id: ++ids, user: { login: by }, body, created_at: new Date().toISOString() }])
       return host
     },
     async fetch(request: Request): Promise<Response> {
@@ -68,11 +84,29 @@ export function standIn({ owner = "me", repo = "app", account = "bot" } = {}) {
       const issueRow = (row: Raw) => ({ ...row, html_url: `${at()}/issues/${row.number}` })
       const pullRow = (row: Raw) => ({ ...row, html_url: `${at()}/pulls/${row.number}` })
       let found: RegExpMatchArray | null
-      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, permissions: { push: merging.push } })
-      if (rest === "issues" && request.method === "GET") return paged(issues.filter((row) => row.state === "open").map(issueRow))
+      if (!rest) return json({ default_branch: "main", allow_merge_commits: true, private: hidden, permissions: { push: merging.push } })
+      if (rest === "issues" && request.method === "GET") {
+        const open = issues.filter((row) => row.state === "open").map(issueRow)
+        // With `since` and no type it lists pull requests too, as Gitea does.
+        const since = url.searchParams.get("since")
+        if (!since) return paged(open)
+        const also = url.searchParams.get("type") ? [] : pulls.filter((row) => row.state === "open").map((row) => ({ ...pullRow(row), pull_request: {} }))
+        return paged([...open, ...also].filter((row: Raw) => String(row.updated_at ?? row.created_at) >= since))
+      }
+      if (rest === "issues/comments") {
+        const since = url.searchParams.get("since") ?? ""
+        return paged(
+          [...comments].flatMap(([number, list]) => {
+            const request = pulls.some((row) => row.number === number)
+            const address = `${at()}/${request ? "pulls" : "issues"}/${number}`
+            return list.filter((row) => row.created_at >= since).map((row) => ({ html_url: `${address}#issuecomment-${row.id}`, ...row, issue_url: request ? "" : address, pull_request_url: request ? address : "" }))
+          }),
+        )
+      }
+      if ((found = rest.match(/^issues\/(\d+)\/timeline$/))) return paged((timeline.get(Number(found[1])) ?? []).filter((row) => row.created_at >= (url.searchParams.get("since") ?? "")))
       if (rest === "issues") {
         const number = Math.max(0, ...issues.map((row) => row.number), ...pulls.map((row) => row.number)) + 1
-        host.issue(number, body.title, { body: body.body, author: account })
+        host.issue(number, body.title, { body: body.body, author: account, created: new Date().toISOString() })
         return json(issueRow(issues.at(-1)!), 201)
       }
       if ((found = rest.match(/^issues\/(\d+)$/))) {

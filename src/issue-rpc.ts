@@ -5,7 +5,7 @@ const str = { type: "string" } as const
 const num = { type: "number" } as const
 const bool = { type: "boolean" } as const
 const strings = { type: "array", items: str } as const
-const kind = { enum: ["implement", "investigate", "review", "fix"] } as const
+const kind = { enum: ["implement", "investigate", "review", "fix", "audit"] } as const
 const on = { enum: ["issue", "pr"] } as const
 const empty = { type: "object", additionalProperties: false } as const
 
@@ -35,7 +35,27 @@ const detail = object(
 )
 
 const finding = object(
-  { id: str, priority: { enum: ["P0", "P1", "P2", "P3"] }, title: str, body: str, fix: str, file: str, line: num, state: { enum: ["open", "fixed", "rejected", "withdrawn"] }, round: num, commit: str, fixedIn: str, reason: str, disputed: bool, claimed: num },
+  {
+    id: str,
+    priority: { enum: ["P0", "P1", "P2", "P3"] },
+    title: str,
+    body: str,
+    fix: str,
+    file: str,
+    line: num,
+    state: { enum: ["open", "fixed", "rejected", "withdrawn", "dismissed"] },
+    round: num,
+    commit: str,
+    fixedIn: str,
+    security: bool,
+    dismissed: str,
+    audit: str,
+    issue: object({ number: num, url: str }, ["number", "url"]),
+    creating: num,
+    reason: str,
+    disputed: bool,
+    claimed: num,
+  },
   ["id", "priority", "title", "body", "state", "round"],
 )
 
@@ -48,6 +68,7 @@ const action = object(
     url: str,
     title: str,
     by: str,
+    asker: str,
     instruction: str,
     post: bool,
     sessionID: str,
@@ -59,6 +80,10 @@ const action = object(
     reason: str,
     head: str,
     round: num,
+    budget: num,
+    limited: bool,
+    spent: num,
+    finding: str,
     result: object({ summary: str, checked: str, findings: strings, fixed: strings, rejected: strings }, ["summary", "checked", "findings", "fixed"]),
     model: str,
     posted: object({ at: num, url: str }, ["at", "url"]),
@@ -81,7 +106,7 @@ export const issueMethods = {
       {
         actions: { type: "array", items: action },
         findings: { type: "object", additionalProperties: { type: "array", items: finding } },
-        post: { type: "object", properties: { investigate: bool, review: bool, fix: bool, implement: bool }, additionalProperties: false },
+        post: { type: "object", properties: { investigate: bool, review: bool, fix: bool, implement: bool, audit: bool }, additionalProperties: false },
         roles: { type: "array", items: role },
         merges: bool,
         holds: strings,
@@ -95,12 +120,19 @@ export const issueMethods = {
     output: object({ repo: str, problem: str, signIn: bool, at: num, issues: { type: "array", items: listed }, pulls: { type: "array", items: listed } }, ["issues", "pulls"]),
   },
   hostItem: { input: object({ on, number: num }, ["on", "number"]), output: detail },
+  // An audit and the fix of one of its findings have no number.
   startAction: {
-    input: object({ kind, number: num, role: str, instruction: str, post: bool }, ["kind", "number"]),
+    input: object({ kind, number: num, role: str, instruction: str, post: bool, budget: num, finding: str }, ["kind"]),
     output: object({ sessionID: str, agent: str, id: str }, ["sessionID", "agent", "id"]),
   },
   commentItem: { input: object({ on, number: num, body: str }, ["on", "number", "body"]), output: object({ url: str }, ["url"]) },
   closeItem: { input: object({ on, number: num, comment: str }, ["on", "number"]), output: empty },
+  /** `ask` names the security findings a person has to say yes to before anyone can read them. */
+  createIssues: {
+    input: object({ ids: strings, publicOK: bool }, ["ids"]),
+    output: object({ created: { type: "array", items: object({ id: str, number: num, url: str }, ["id", "number", "url"]) }, ask: strings, problem: str }, ["created"]),
+  },
+  dismissFinding: { input: object({ id: str, reason: str, reopen: bool }, ["id"]), output: empty },
   resultText: { input: object({ id: str }, ["id"]), output: object({ text: str }, ["text"]) },
   postResult: { input: object({ id: str, text: str }, ["id"]), output: object({ url: str }, ["url"]) },
 } as const

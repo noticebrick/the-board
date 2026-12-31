@@ -1,5 +1,5 @@
-import { ACTION_KINDS, HUMAN, KINDS, type ActionKind } from "./action-text.js"
-import type { Actions } from "./actions.js"
+import { ACTION_KINDS, HUMAN, KINDS } from "./action-text.js"
+import type { Actions, StartRequest } from "./actions.js"
 import { NotSignedInError, prInfo, type Context } from "./forge.js"
 import type { Item, On } from "./forge/issues.js"
 import { NoRemoteError } from "./forge/target.js"
@@ -58,7 +58,7 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
       return { ...found, ...(writer === undefined ? {} : { writer }), ...(info ? { failing: info.checks.failing, conflicts: info.mergeable === "CONFLICTING" } : {}) }
     },
     startAction: async (input: unknown) => {
-      const action = await actions().start({ ...(input as { kind: ActionKind; number: number; role?: string; instruction?: string; post?: boolean }), by: HUMAN })
+      const action = await actions().start({ ...(input as Omit<StartRequest, "by" | "asker">), by: HUMAN })
       return { id: action.id, sessionID: action.sessionID, agent: action.agent }
     },
     commentItem: async (input: unknown) => {
@@ -76,6 +76,18 @@ export function issueHandlers({ actions, forge, roles, rows, notify, now = Date.
       await repo.close(on, number)
       forget()
       notify()
+      return {}
+    },
+    createIssues: async (input: unknown) => {
+      const { ids, publicOK } = input as { ids: string[]; publicOK?: boolean }
+      const made = await actions().createIssues(ids, publicOK === true)
+      // The new issues are on the list right away.
+      if (made.created.length) forget()
+      return made
+    },
+    dismissFinding: async (input: unknown) => {
+      const { id, reason, reopen } = input as { id: string; reason?: string; reopen?: boolean }
+      await actions().dismiss(id, reason, reopen === true)
       return {}
     },
     resultText: async (input: unknown) => ({ text: await actions().preview((input as { id: string }).id) }),

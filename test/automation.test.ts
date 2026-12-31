@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { statusLine } from "../src/action-text.ts"
 import { personsCall, refusalFor } from "../src/guard.ts"
-import { sleep, world } from "./world.ts"
+import { closeWorlds, sleep, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const SETTLE = 250
 const QUICK = { autoPollMs: 40, autoSettleMs: SETTLE }
@@ -370,10 +372,10 @@ const green = (w: World, sha: string, status = "success") => w.forge.checks.set(
 const merged = (w: World) => until(async () => merges(w).length, "the merge")
 
 /** Pull request 7 by the board's account, opened after merging was turned on, with green CI unless said otherwise. */
-async function candidate({ change = { merge: true } as object, checks = "success" as string | null, author = "bot" } = {}) {
+async function candidate({ change = { merge: true } as object, checks = "success" as string | null, author = "bot", from = "me/app" } = {}) {
   const w = await world(QUICK)
   await on(w, change)
-  const sha = w.request(7, fresh(author))
+  const sha = w.request(7, { ...fresh(author), from })
   if (checks) green(w, sha, checks)
   return { w, sha }
 }
@@ -516,6 +518,15 @@ describe("merging by itself", () => {
     await judged(w)
     await quiet()
     expect(merges(w)).toEqual([])
+  }, 30_000)
+
+  test("leaves a pull request from a fork to the human", async () => {
+    const { w } = await candidate({ author: "bot", from: "bot/app" })
+    await judged(w)
+    await quiet()
+    expect(merges(w)).toEqual([])
+    w.forge.pulls[0]!.head.repo.full_name = "me/app"
+    await merged(w)
   }, 30_000)
 
   test("is stopped by a hold until it is released", async () => {

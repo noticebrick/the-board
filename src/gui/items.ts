@@ -1,11 +1,11 @@
-import { buttonsFor, findingState, goalFromIssue, holding, HELD, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
+import { auditLine, auditOf, buttonsFor, findingState, FINDING_HINT, goalFromIssue, holding, HELD, otherPulls, rowButtons, KINDS, noWriteAccess, numberIn, POST_BUTTON, POST_CHECKBOX, startHint, statusLine, toneOf, workOn, type Action, type ActionKind, type Finding, type Work } from "../action-text.js"
 import type { Detail, Item, On } from "../forge/issues.js"
 import type { Entry } from "../store.js"
 import type { Acts, Extras, HostItems } from "./extras.js"
 import type { Feed } from "./feed.js"
 import { fileParts } from "./files.js"
 import { age, ago, count, dots } from "./format.js"
-import { fitted, type Kit } from "./goals.js"
+import { fitted, parseLimit, type Kit } from "./goals.js"
 import type { MenuPlace, Menus } from "./menu.js"
 
 const ISSUE = "issue"
@@ -28,7 +28,7 @@ const buttonsOf = (target: Target, work: Work) => rowButtons(target.on, work, ta
 
 const TONES = { working: "accent", stopped: "status-warning", findings: "status-warning", done: "status-success" } as const
 
-const statusRow = (ui: UiLibrary, action: Action, findings: Finding[], size: number, end?: UiNode) =>
+export const statusRow = (ui: UiLibrary, action: Action, findings: Finding[], size: number, end?: UiNode) =>
   ui.row({ w: "full", gap: 6, align: "start" }, [
     ui.box({ w: 6, h: 6, radius: 3, mt: size === 11 ? 4 : 6, fill: TONES[toneOf(action, findings)] }),
     ui.text(fitted(statusLine(action, findings), 40), { size, lineHeight: size === 11 ? 14 : 18, color: "text-muted", wrap: true, maxLines: 3, grow: 1, shrink: true, minW: 0 }),
@@ -42,6 +42,9 @@ export type RowActions = {
   browser(url: string): void
   reload(): void
   signIn(): void
+  /** Opens the codebase audit. */
+  audit(): void
+  startAudit(): void
 }
 
 type ListKit = Kit & { context(key: string, open: (place: MenuPlace) => void): UiFrameProps }
@@ -83,14 +86,31 @@ export const hostLines = (kit: Kit, item: Item) => [
   badges(kit.ui, item.labels),
 ]
 
+/** The row that opens the codebase audit. */
+function auditRow(kit: ListKit, acts: Acts, act: RowActions): UiNode {
+  const { ui, narrow, on } = kit
+  const audit = auditOf(acts.actions, acts.findings)
+  const latest = audit.latest
+  const button = audit.working ? null : ui.button({ key: "audit:start", text: "Audit", label: "Audit the codebase", size: "small", variant: "neutral", onPress: on(act.startAudit) })
+  return kit.listRow(
+    { key: "audit", ...kit.pressable("Codebase audit", act.audit) },
+    ui.icon("magnifying-glass", { size: 16, color: "icon-weak" }),
+    [kit.title("Codebase audit"), latest && latest.state !== "done" ? statusRow(ui, latest, audit.all, 11) : kit.small(auditLine(audit)), narrow && button ? ui.row({ w: "full", pt: 4 }, [button]) : null],
+    [narrow ? null : button],
+  )
+}
+
 /** The Issues tab. */
 export function drawIssues(kit: ListKit, data: Pick<Extras, "items" | "acts">, act: RowActions): UiNode {
   const { ui, on } = kit
   const { items, acts } = data
   const body = (children: (UiNode | null)[]) => ui.col({ key: "body:issues", w: "full", grow: 1, minH: 0, scrollY: true }, children)
   if (!items) return body([ui.col({ w: "full", grow: 1, center: true, py: 48 }, [ui.loader({ size: 16 })])])
+  // An audit reads the folder, so it is there without the host too.
+  const audit = acts ? auditRow(kit, acts, act) : null
   if (items.problem)
     return body([
+      audit,
       kit.message(
         "info",
         items.signIn ? "Not signed in" : "The issues did not load",
@@ -104,8 +124,8 @@ export function drawIssues(kit: ListKit, data: Pick<Extras, "items" | "acts">, a
     kit.muted(fitted(items.repo ?? "", 36), { grow: 1, shrink: true, minW: 0 }),
     ui.iconButton({ key: "issues-reload", icon: "refresh", variant: "ghost-muted", size: "small", label: "Read the issues again", help: "Read the issues again", onPress: on(act.reload) }),
   ])
-  if (!items.issues.length) return body([head, kit.message("info", "No open issues", "Open issues of the repository appear here")])
-  return body([head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))])
+  if (!items.issues.length) return body([audit, head, kit.message("info", "No open issues", "Open issues of the repository appear here")])
+  return body([audit, head, ...items.issues.map((item) => itemRow(kit, acts, issueTarget(item), `issue:${item.number}`, hostLines(kit, item), act))])
 }
 
 /** The open pull requests nobody on the board opened, under the board's own. */
@@ -132,6 +152,7 @@ type Host = {
   task(feed: Feed): void
   pull(feed: Feed, target: Target): void
   goal(feed: Feed, text: string): void
+  audit(feed: Feed): void
   signIn(): void
   /** A window of this module has closed. */
   closed(): void
@@ -145,6 +166,7 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   const System = ctx.GetService("System")
   const changed = ctx.CreateSignal()
   const instruction = ctx.CreateEditor()
+  const limit = ctx.CreateEditor()
   const { muted, heading, note, card } = fileParts(ui)
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -171,16 +193,20 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   /** Results that were folded or unfolded against what is shown by itself. */
   const toggled = new Set<string>()
 
-  type Starting = { feed: Feed; target: Target; kind: ActionKind; role: string; post: boolean; sending: boolean; back?: () => void }
+  /** Without a target it is an audit, or with a finding its fix. */
+  type Starting = { feed: Feed; target?: Target; finding?: Finding; kind: ActionKind; role: string; post: boolean; sending: boolean; back?: () => void }
   let starting: Starting | undefined
 
-  const start = (feed: Feed, target: Target, kind: ActionKind, back?: () => void) => {
-    const acts = host.data(feed).acts
-    starting = { feed, target, kind, role: acts?.roles.find((item) => item.kind === kind)?.standard ?? "", post: acts?.post[kind] ?? false, sending: false, back }
+  const openStart = (next: Pick<Starting, "feed" | "target" | "finding" | "kind" | "back">) => {
+    const acts = host.data(next.feed).acts
+    starting = { ...next, role: acts?.roles.find((item) => item.kind === next.kind)?.standard ?? "", post: (next.target && acts?.post[next.kind]) ?? false, sending: false }
     instruction.SetText("")
+    limit.SetText("")
     Dialog.Open(START)
-    void read(feed, target)
+    if (next.target) void read(next.feed, next.target)
   }
+  const start = (feed: Feed, target: Target, kind: ActionKind, back?: () => void) => openStart({ feed, target, kind, back })
+  const startProject = (feed: Feed, finding?: Finding, back?: () => void) => openStart({ feed, kind: finding ? "fix" : "audit", finding, back })
 
   const leaveStart = () => {
     const from = starting
@@ -193,25 +219,30 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
   const submit = async () => {
     const mine = starting
     if (!mine || mine.sending) return
+    const { feed, target, finding, kind } = mine
+    const budget = kind === "audit" ? parseLimit(limit.Text()) : undefined
+    if (Number.isNaN(budget)) return
     mine.sending = true
     changed.Fire()
-    const { feed, target, kind } = mine
     const typed = instruction.Text().trim()
+    const what = target ? `#${target.number}` : (finding?.id ?? "the codebase")
     try {
       const { agent } = await feed.run<{ agent: string }>("startAction", {
         kind,
-        number: target.number,
+        ...(target ? { number: target.number } : {}),
+        ...(finding ? { finding: finding.id } : {}),
         ...(mine.role ? { role: mine.role } : {}),
         ...(typed ? { instruction: typed } : {}),
-        ...(kind === "implement" ? {} : { post: mine.post }),
+        ...(budget === undefined ? {} : { budget }),
+        ...(target && kind !== "implement" ? { post: mine.post } : {}),
       })
-      Toast.Success(`${agent} is ${KINDS[kind].doing} #${target.number}`)
+      Toast.Success(`${agent} is ${KINDS[kind].doing} ${what}`)
       if (starting === mine) {
         Dialog.Close()
         leaveStart()
       }
     } catch (error) {
-      Toast.Error(`Could not ${KINDS[kind].label.toLowerCase()} #${target.number}`, reason(error))
+      Toast.Error(`Could not ${KINDS[kind].label.toLowerCase()} ${what}`, reason(error))
       mine.sending = false
       changed.Fire()
     }
@@ -229,16 +260,18 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
       host.version()
       const mine = starting
       if (!mine) return null
-      const { feed, target, kind } = mine
+      const { feed, target, finding, kind } = mine
       const acts = host.data(feed).acts
       const roles = acts?.roles.find((item) => item.kind === kind)?.roles ?? []
-      const owner = kind === "fix" ? target.entry?.agent : undefined
-      const detail = details.get(keyOf(feed, target))?.detail
+      const owner = kind === "fix" ? target?.entry?.agent : undefined
+      const detail = target && details.get(keyOf(feed, target))?.detail
+      const about = target?.title ?? finding?.title
+      const title = target ? `${KINDS[kind].label} ${target.on === "issue" ? "issue" : "PR"} #${target.number}` : finding ? `Fix finding ${finding.id}` : "Audit the codebase"
       return ui.col({ w: "full", gap: 12, px: 20, pt: 16, pb: 20 }, [
         ui.col({ w: "full", gap: 4 }, [
-          ui.text(`${KINDS[kind].label} ${target.on === "issue" ? "issue" : "PR"} #${target.number}`, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
-          ui.text(fitted(target.title, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }),
-          ui.text(startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
+          ui.text(title, { size: 15, lineHeight: 20, weight: "medium", color: "text-strong", role: "heading", wrap: true }),
+          about ? ui.text(fitted(about, 36), { size: 13, lineHeight: 18, color: "text-chrome", wrap: true, maxLines: 2 }) : null,
+          ui.text(finding ? FINDING_HINT : startHint(kind, owner), { size: 13, lineHeight: 18, color: "text-muted", wrap: true }),
         ]),
         detail?.writer === false ? note(noWriteAccess(detail.author), "warning") : null,
         roles.length && !owner
@@ -258,7 +291,13 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
             ])
           : null,
         ui.field({ key: "start-instruction", w: "full", minH: 72, maxH: 200, editor: instruction, multiline: true, placeholder: "Anything to add (optional)", label: "Instruction", onSubmit: view.Handler(() => void submit()) }),
-        kind === "implement"
+        kind === "audit"
+          ? ui.col({ w: "full", gap: 6 }, [
+              ui.text("Spending limit in dollars", { size: 12, lineHeight: 16, color: "text-muted" }),
+              ui.field({ key: "start-limit", w: 160, editor: limit, placeholder: "No limit", label: "Spending limit in dollars", invalid: Number.isNaN(parseLimit(limit.Text())), onSubmit: view.Handler(() => void submit()) }),
+            ])
+          : null,
+        !target || kind === "implement"
           ? null
           : ui.checkbox({
               key: "start-post",
@@ -538,7 +577,10 @@ export function createItems(ctx: WindowContext, ui: UiLibrary, host: Host) {
       browser: host.browser,
       reload: () => void host.reload(feed, true),
       signIn: host.signIn,
+      audit: () => host.audit(feed),
+      startAudit: () => startProject(feed, undefined, () => host.closed()),
     }),
+    startProject,
     openIssue,
     read,
     detail: (feed: Feed, target: Target) => details.get(keyOf(feed, target))?.detail,

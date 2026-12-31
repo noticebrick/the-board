@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,7 +9,9 @@ import { issueRepo } from "../src/forge/issues.ts"
 import { personsCall, rawIssueCommand } from "../src/guard.ts"
 import { authored, signed, unsigned, writing } from "../src/made-with.ts"
 import { commit, git, repository } from "./repository.ts"
-import { sleep, world } from "./world.ts"
+import { closeWorlds, sleep, world } from "./world.ts"
+
+afterAll(closeWorlds)
 
 const LINE = "Generated with [OpenCode](https://opencode.ai) and [The Board](https://github.com/noticebrick/the-board)"
 const count = (text: string, part: string) => text.split(part).length - 1
@@ -352,6 +354,44 @@ describe("review", () => {
     expect(findings.map((f: any) => [f.id, f.state])).toEqual([["F1", "fixed"], ["F2", "open"]])
     expect(await w.task("fix-pr-7")).toMatchObject({ status: "completed", parent: "work" })
   })
+})
+
+describe("asked for on the host", () => {
+  test("a label and a comment start their work, which says who asked, and a stranger's starts nothing", async () => {
+    const w = await world()
+    w.forge.issue(1, "Crash on start", { body: "Boom" }).issue(2, "Slow", {}).issue(3, "Typo", {})
+    await w.rpc("saveRule", {
+      name: "Label or comment",
+      trigger: { type: "asked", labels: { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" }, people: [], post: true },
+      role: "",
+      task: "",
+      perDay: 5,
+      anyone: false,
+    })
+    w.forge.label(1, "board:implement").say(2, "me", "/board investigate since when?").say(3, "stranger", "/board implement")
+    // The rules look first a few seconds after the start.
+    let actions: any[] = []
+    for (let i = 0; i < 300 && actions.length < 2; i++) {
+      await sleep(30)
+      actions = (await w.rpc("actions")).actions
+    }
+    await sleep(300)
+    actions = (await w.rpc("actions")).actions
+    expect(actions.map((action) => [action.kind, action.number, action.asker, action.by, action.post]).sort()).toEqual([
+      ["implement", 1, "me", "Label or comment", false],
+      ["investigate", 2, "me", "Label or comment", true],
+    ])
+    const investigate = actions.find((action) => action.kind === "investigate")
+    const prompt = await w.told(investigate.sessionID, "Investigate issue #2")
+    expect(prompt).toContain("## Instruction from me\n\nsince when?")
+    expect(prompt).toContain('me asked for this on the issue, and the rule "Label or comment"')
+    expect((await w.rpc("rules")).rules[0]).toMatchObject({ roleName: "", passed: "stranger asked to implement issue #3 and has no write access" })
+    // The result goes to the issue, and what the board posts asks for nothing.
+    await w.call("board_result", investigate.sessionID, { summary: "Since the last release.", checked: "Read the log." })
+    expect(w.forge.comments(2).at(-1)!.body).toContain("Since the last release.")
+    // The person's own button still remembers its own choice.
+    expect((await w.rpc("actions")).post).toEqual({})
+  }, 20_000)
 })
 
 describe("a goal started from an issue", () => {

@@ -68,7 +68,8 @@ export class RuleStore extends JsonStore<Data> {
       if (!entry || !run) return
       Object.assign(run, outcome)
       const counted = entry.state.starts.lastIndexOf(run.startedAt!)
-      if (outcome.status === "failed" && counted >= 0) entry.state.starts.splice(counted, 1)
+      if (outcome.status !== "started" && counted >= 0) entry.state.starts.splice(counted, 1)
+      if (outcome.status === "waiting") delete run.startedAt
     })
   }
 }

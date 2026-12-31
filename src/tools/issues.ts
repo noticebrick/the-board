@@ -91,7 +91,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
     name: "board_result",
     options: { codemode: false },
     description:
-      "Hand in the result of work the board started you for (a review, an investigation or a fix), once and complete. The board shows it and posts it where asked; a reply alone hands nothing in.",
+      "Hand in the result of work the board started you for (a review, an investigation, a fix or an audit), once and complete. The board shows it and posts it where asked; a reply alone hands nothing in.",
     input: {
       type: "object",
       properties: {
@@ -99,7 +99,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
         checked: { type: "string", description: "What you checked and what you could not." },
         findings: {
           type: "array",
-          description: "Problems found. A review always passes it, empty when there are none.",
+          description: "Problems found. A review and an audit always pass it, empty when there are none.",
           items: {
             type: "object",
             properties: {
@@ -109,6 +109,7 @@ export function registerIssueTools(editor: Editor, { ctx, forge, options, sessio
               fix: { type: "string", description: "Suggested fix." },
               file: line,
               line: { type: "number", description: "Line in the new version of the file." },
+              security: { type: "boolean", description: "An audit sets it for a security hole." },
             },
             required: ["priority", "title", "body"],
             additionalProperties: false,

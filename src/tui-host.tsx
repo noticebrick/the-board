@@ -86,6 +86,8 @@ export function boardApi(context: Context, sessionID: () => string): BoardApi {
     holdPr: (input) => raw.holdPr(input, where()),
     resultText: (input) => raw.resultText(input, where()) as ReturnType<NonNullable<BoardApi["resultText"]>>,
     postResult: (input) => raw.postResult(input, where()),
+    createIssues: (input) => raw.createIssues(input, where()) as ReturnType<NonNullable<BoardApi["createIssues"]>>,
+    dismissFinding: (input) => raw.dismissFinding(input, where()),
     onUpdated: (listener) => raw.events.on("updated", listener),
   }
 }

@@ -2,10 +2,13 @@
 import { TextAttributes } from "@opentui/core"
 import { createSignal, For, Show } from "solid-js"
 import {
+  auditLine,
+  FINDING_HINT,
   KINDS,
   noWriteAccess,
   numberIn,
   otherPulls,
+  parseLimit,
   POST_BUTTON,
   POST_CHECKBOX,
   rowButtons,
@@ -25,6 +28,7 @@ import {
 import type { Item, On } from "../forge/issues.js"
 import { errorText as message } from "../refusal.js"
 import type { Entry } from "../store.js"
+import { createAuditWindow } from "./Audit.js"
 import type { BoardHost, HostDetail } from "./host.js"
 import type { ReviewEntry } from "./Review.js"
 
@@ -32,6 +36,9 @@ import type { ReviewEntry } from "./Review.js"
 export type Target = { on: On; number: number; url: string; title: string; head?: string; state?: string; sessionID?: string | null; item?: Item }
 
 const issueTarget = (item: Item): Target => ({ on: "issue", number: item.number, url: item.url, title: item.title, item })
+
+/** Where the selection is when it is on the audit: no issue has the number 0. */
+const AUDIT_ROW = 0
 
 type Keys = { main(kind: ActionKind): void; more(): void; browser(): void; reload(): void }
 
@@ -236,30 +243,36 @@ export function createItems(input: {
     )
   }
 
-  /** The dialog that starts work: the role, an instruction, and whether the result is posted. */
-  const start = (target: Target, kind: ActionKind, back: () => void) => {
+  /** The dialog that starts work: the role, an instruction, and whether the result is posted or what an audit may spend. Without a target it is an audit, or with a finding its fix. */
+  const start = (target: Target | undefined, kind: ActionKind, back: () => void, finding?: Finding) => {
     const known = acts()?.roles.find((item) => item.kind === kind)
-    const owner = kind === "fix" ? input.entries().find((entry) => entry.url === target.url)?.agent : undefined
+    const owner = kind === "fix" && target ? input.entries().find((entry) => entry.url === target.url)?.agent : undefined
     const roles = owner ? [] : (known?.roles ?? [])
     const [role, setRole] = createSignal(known?.standard ?? "")
     const [instruction, setInstruction] = createSignal("")
-    const [post, setPost] = createSignal(acts()?.post[kind] ?? false)
-    const title = `${KINDS[kind].label} ${what(target.on)} #${target.number}`
+    const [post, setPost] = createSignal((target && acts()?.post[kind]) ?? false)
+    const [limit, setLimit] = createSignal("")
+    const title = target ? `${KINDS[kind].label} ${what(target.on)} #${target.number}` : finding ? `Fix finding ${finding.id}` : "Audit the codebase"
+    const about = target?.title ?? finding?.title ?? "The whole repository"
+    const named = target ? `#${target.number}` : (finding?.id ?? "the codebase")
     let sending = false
     const submit = async () => {
       if (sending) return
       sending = true
       try {
+        const budget = parseLimit(limit())
         const { agent } = await api.startAction!({
           kind,
-          number: target.number,
+          ...(target ? { number: target.number } : {}),
+          ...(finding ? { finding: finding.id } : {}),
           ...(role() && !owner ? { role: role() } : {}),
           ...(instruction() ? { instruction: instruction() } : {}),
-          ...(kind === "implement" ? {} : { post: post() }),
+          ...(budget ? { budget } : {}),
+          ...(target && kind !== "implement" ? { post: post() } : {}),
         })
-        host.toast(`${agent} is ${KINDS[kind].doing} #${target.number}`, "success")
+        host.toast(`${agent} is ${KINDS[kind].doing} ${named}`, "success")
       } catch (error) {
-        host.toast(`Could not ${KINDS[kind].label.toLowerCase()} #${target.number}: ${message(error)}`, "error")
+        host.toast(`Could not ${KINDS[kind].label.toLowerCase()} ${named}: ${message(error)}`, "error")
       }
       shut()
       await load(true)
@@ -271,13 +284,28 @@ export function createItems(input: {
         label: instruction() ? `Instruction: ${clip(instruction(), 60)}` : "Add an instruction",
         run: () => {
           shut()
-          void input.ask({ question: title, context: target.title }, "Anything to add:", "Optional").then((typed) => {
+          void input.ask({ question: title, context: about }, "Anything to add:", "Optional").then((typed) => {
             if (typed) setInstruction(typed)
             show()
           })
         },
       },
-      ...(kind === "implement" ? [] : [{ label: `${post() ? "[x]" : "[ ]"} ${POST_CHECKBOX[kind]}`, run: () => void setPost(!post()) }]),
+      ...(kind === "audit"
+        ? [
+            {
+              label: `Spending limit: ${limit() ? `$${parseLimit(limit())}` : "none"}`,
+              run: () => {
+                shut()
+                void input.ask({ question: title, context: "Spending limit in dollars" }, "Dollars:", "Empty for no limit").then((typed) => {
+                  if (typed !== undefined && !Number.isNaN(parseLimit(typed))) setLimit(typed.trim().replace(/^\$/, ""))
+                  else if (typed) host.toast("The spending limit is a number of dollars above 0.", "error")
+                  show()
+                })
+              },
+            },
+          ]
+        : []),
+      ...(!target || kind === "implement" ? [] : [{ label: `${post() ? "[x]" : "[ ]"} ${POST_CHECKBOX[kind]}`, run: () => void setPost(!post()) }]),
       { label: KINDS[kind].label, run: () => void submit() },
       { label: "Cancel", run: () => (shut(), back()) },
     ]
@@ -285,15 +313,15 @@ export function createItems(input: {
       choose(
         title,
         () => {
-          const found = detail(target.url)
-          return [{ text: target.title }, { text: startHint(kind, owner) }, ...(found?.writer === false ? [{ text: noWriteAccess(found.author), warn: true }] : [])]
+          const found = target && detail(target.url)
+          return [{ text: about }, { text: finding ? FINDING_HINT : startHint(kind, owner) }, ...(found?.writer === false ? [{ text: noWriteAccess(found.author), warn: true }] : [])]
         },
         rows,
         rows().length - 2,
         back,
       )
     show()
-    void read(target)
+    if (target) void read(target)
   }
 
   const close = async (target: Target, back: () => void) => {
@@ -633,19 +661,74 @@ export function createItems(input: {
   )
 
   const issues = () => items()?.issues ?? []
-  const index = () => Math.max(0, issues().findIndex((item) => item.number === selected()))
+  /** The row of the selected issue, or -1 on the row of the audit. */
+  const index = () => (selected() === AUDIT_ROW && acts() ? -1 : Math.max(0, issues().findIndex((item) => item.number === selected())))
   const move = (delta: number) => {
-    const list = issues()
-    if (!list.length) return
-    const next = (index() + delta + list.length) % list.length
+    const rows = [...(acts() ? [AUDIT_ROW] : []), ...issues().map((item) => item.number)]
+    if (!rows.length) return
+    const now = index() === -1 ? AUDIT_ROW : issues()[index()]?.number
+    const next = rows[(Math.max(0, rows.indexOf(now ?? AUDIT_ROW)) + delta + rows.length) % rows.length]!
     input.setKeyed(true)
-    setSelected(list[next]!.number)
-    queueMicrotask(() => input.reveal(`issue-row-${next}`))
+    setSelected(next)
+    queueMicrotask(() => input.reveal(next === AUDIT_ROW ? "audit-row" : `issue-row-${issues().findIndex((item) => item.number === next)}`))
+  }
+
+  const audits = createAuditWindow({
+    host,
+    acts,
+    load: () => load(true),
+    narrow: input.narrow,
+    scrollbar: input.scrollbar,
+    Button,
+    tone,
+    window: (dialogKeys, render) => {
+      shut()
+      input.setDialogKeys(dialogKeys)
+      display(render, () => {})
+    },
+    shut,
+    ask: input.ask,
+    start: (finding, back) => start(undefined, finding ? "fix" : "audit", back, finding),
+    openIssue: (issue) => openIssue({ on: "issue", ...issue }),
+    openPull: (url, title) => openUrl(url, title),
+    openSession: input.openSession,
+    revealTask: input.revealTask,
+  })
+
+  /** The row that opens the codebase audit. */
+  const AuditRow = () => {
+    const lit = () => input.lit(selected() === AUDIT_ROW)
+    const latest = () => audits.audit().latest
+    return (
+      <Show when={acts()}>
+        <box id="audit-row" border borderStyle="rounded" borderColor={theme.border} paddingLeft={1} paddingRight={1} flexDirection="column" flexShrink={0} onMouseMove={() => setSelected(AUDIT_ROW)} onMouseUp={audits.open}>
+          <box flexDirection="row" justifyContent="space-between" gap={2} backgroundColor={lit() ? theme.selected.background : undefined}>
+            <text flexShrink={1} wrapMode="none" fg={lit() ? theme.selected.text : theme.text.base}>
+              Codebase audit
+            </text>
+            <Show when={!audits.audit().working}>
+              <Button label="Audit" run={() => start(undefined, "audit", () => {})} />
+            </Show>
+          </box>
+          <box flexDirection="row" flexShrink={0} maxWidth="100%">
+            <Show when={latest() && latest()!.state !== "done"}>
+              <text flexShrink={0} fg={tone(latest()!, audits.audit().all)}>
+                {"● "}
+              </text>
+            </Show>
+            <text flexShrink={1} wrapMode="word" fg={theme.text.muted}>
+              {auditLine(audits.audit())}
+            </text>
+          </box>
+        </box>
+      </Show>
+    )
   }
 
   /** The Issues tab. */
   const Issues = () => (
     <box flexDirection="column" gap={1}>
+      <AuditRow />
       <Show when={items()} fallback={<text fg={theme.text.muted}>Loading…</text>}>
         <Show
           when={!items()!.problem}
@@ -750,7 +833,8 @@ export function createItems(input: {
 
   /** The issue or pull request the board started work on, from its task or its agent. */
   const about = (match: (action: Action) => boolean) => {
-    const found = acts()?.actions.find((action) => action.url && action.number !== undefined && match(action))
+    const found = acts()?.actions.find((action) => (action.on === "project" || (action.url && action.number !== undefined)) && match(action))
+    if (found?.on === "project") return { title: "Open audit", open: audits.open }
     return found && { title: `Open ${what(found.on === "issue" ? "issue" : "pr")} #${found.number}`, open: () => open({ on: found.on === "issue" ? "issue" : "pr", number: found.number!, url: found.url!, title: found.title }) }
   }
 
@@ -766,8 +850,9 @@ export function createItems(input: {
     review,
     about,
     move,
-    hasIssues: () => issues().length > 0,
+    hasIssues: () => issues().length > 0 || !!acts(),
     openSelected: () => {
+      if (index() === -1 || (!issues().length && acts())) return audits.open()
       const item = issues()[index()]
       if (item) openIssue(issueTarget(item))
     },

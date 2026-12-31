@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path"
 import { commentOnPr, closePr, conversations, createPr, describe, editPr, replyToThread, viewPr } from "../forge.js"
+import { noCommand } from "../made-with.js"
 import { STATES, STATE_IDS, type StateID } from "../states.js"
 import { normalizeTaskId } from "../tasks.js"
 import { text, urlProperty, type Editor, type Services } from "./context.js"
@@ -259,7 +260,7 @@ export function registerPrTools(editor: Editor, { ctx, tasks, sessionInfo, owner
       // A reply in a thread cannot start a review: Claude reads comments on the PR, not replies. Ask with board_pr_comment.
       if (/(^|[^\w@/])@claude(?![\w-])/i.test(args.body))
         throw new Error('Do not ask Claude for a review in a thread reply: Claude does not act on it. Answer the thread without "@claude", then ask for the review with board_pr_comment, starting the comment with "@claude review".')
-      const reply = await replyToThread(forge, args.url, args.thread, args.body, args.resolve === true)
+      const reply = await replyToThread(forge, args.url, args.thread, noCommand(args.body), args.resolve === true)
       const done = [`Replied${reply.resolved ? " and resolved the thread" : ""}: ${reply.link}`, ...(reply.note ? [reply.note] : [])]
       return text(
         await written(done.join("\n"), async () => {

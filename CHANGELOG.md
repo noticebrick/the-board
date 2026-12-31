@@ -4,6 +4,13 @@
 
 First public release.
 
+- Codebase audit. **Audit** on the Issues tab, or a rule on a schedule, has a Reviewer read the whole repository and hand
+  in findings, with an optional spending limit. Each finding can become an issue, be fixed by a Worker or be dismissed, and
+  a later audit knows what was reported.
+- Start by label or comment. A project that turns on **Labels and comments** in Settings gets agents on its issues and pull
+  requests when someone with write access, or someone the rule names, adds `board:implement`, `board:investigate`,
+  `board:review` or `board:fix`, or comments `/board implement|investigate|review|fix` with an instruction. Off until you
+  turn it on.
 - Issues and pull requests. An **Issues** tab lists the repository's open issues, and the PRs tab the pull requests nobody on
   the board opened, on GitHub, GitLab, Gitea and Forgejo. Buttons put an agent on them: **Implement**, **Investigate** or
   **Start goal** on an issue, **Review** or **Fix** on a pull request, and **Comment** and **Close** on both. A result is read

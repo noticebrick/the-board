@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import type { Issue, RuleSource } from "./forge/events.js"
+import { judge, labelsOf, type Judged } from "./asks.js"
+import { NotTold, type Issue, type RuleSource } from "./forge/events.js"
 import { globalState } from "./json-store.js"
 import type { Entry, RuleStore } from "./rule-store.js"
 import { branchNews, ciHappening, cleanRule, emptyState, isSchedule, lastSlot, MAX_BODY, startsToday, type Happening, type Rule, type RuleInput, type RuleState, type Run } from "./rules.js"
@@ -13,6 +14,9 @@ const START_MS = 2 * 60_000
 export const MAX_WAITING = 50
 /** How many of the newest issues Run now looks at for one by a person with write access. */
 const LOOKED_AT = 10
+/** Comments and labels are read this far back again, for a host whose clock or index is behind. */
+const OVERLAP_MS = 10 * 60_000
+const MAX_WORDS = 4000
 
 /** The runs this process is starting. Kept for every plugin instance, so none of them calls another's start cut off. */
 export const starting = () => globalState("rule-starts", () => new Set<string>())
@@ -26,6 +30,8 @@ export type RuleDeps = {
   /** Whether another OpenCode server runs the board's queue: that one watches. */
   standby?: () => boolean
   changed?: () => void
+  /** Why something that was asked for starts nothing. */
+  note?: (text: string) => unknown
   now?: () => number
 }
 
@@ -41,6 +47,20 @@ const issueHappening = (issue: Issue): Happening => ({
 })
 
 const labelled = (issue: Issue, label: string | undefined) => !label || issue.labels.some((name) => name.toLowerCase() === label.toLowerCase())
+
+const askedHappening = ({ told, ask }: Judged): Happening => ({
+  key: told.key,
+  text: `${ask!.kind[0]!.toUpperCase()}${ask!.kind.slice(1)} ${told.on === "issue" ? "issue" : "PR"} #${told.number}, asked by ${ask!.asker}`,
+  url: told.url,
+  number: told.number,
+  ask: ask!,
+})
+
+/** What makes it another rule as far as the past goes. */
+const past = (rule: { trigger: Rule["trigger"]; anyone: boolean }) => {
+  const trigger = rule.trigger.type === "asked" ? { ...rule.trigger, post: false } : rule.trigger
+  return JSON.stringify([trigger, rule.anyone])
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -60,6 +80,7 @@ function restart(entry: Entry, now: number) {
   delete entry.state.red
   delete entry.state.problem
   delete entry.state.passed
+  delete entry.state.cursor
 }
 
 export class RuleEngine {
@@ -110,9 +131,11 @@ export class RuleEngine {
       const entry = data[id]
       if (input.id && !entry) throw new Error("No such rule.")
       if (Object.values(data).some((other) => other.rule.id !== id && other.rule.name.toLowerCase() === clean.name.toLowerCase())) throw new Error(`There is already a rule called "${clean.name}".`)
+      if (clean.trigger.type === "asked" && Object.values(data).some((other) => other.rule.id !== id && other.rule.trigger.type === "asked"))
+        throw new Error("There is already a rule for what someone asks. Change that one.")
       if (!entry) return void (data[id] = { rule: { ...clean, id, enabled: true, since: now }, state: emptyState() })
       // Another event, or other people, is another rule as far as the past goes.
-      const moved = JSON.stringify([entry.rule.trigger, entry.rule.anyone]) !== JSON.stringify([clean.trigger, clean.anyone])
+      const moved = past(entry.rule) !== past(clean)
       entry.rule = { ...entry.rule, ...clean }
       if (moved) restart(entry, now)
     })
@@ -193,20 +216,22 @@ export class RuleEngine {
 
   /** Runs `change` on the rule as it is now, unless it was turned off or restarted while the host was read. */
   private apply(rule: Rule, change: (entry: Entry) => void) {
+    // The board is not told of every look.
+    const shown = (entry: Entry) => JSON.stringify({ ...entry, state: { ...entry.state, cursor: undefined } })
     return this.deps.store.change((data) => {
       const entry = data[rule.id]
       if (!entry?.rule.enabled || entry.rule.since !== rule.since) return false
-      const before = JSON.stringify(entry)
+      const before = shown(entry)
       change(entry)
-      return JSON.stringify(entry) !== before
+      return shown(entry) !== before
     })
   }
 
   private async poll(rule: Rule, source: Promise<RuleSource>, now: number) {
     let changed = false
     try {
-      if (rule.trigger.type === "ci") await this.pollBranch(rule, await source, now).then((moved) => (changed = moved))
-      else await this.pollIssues(rule, await source, now).then((moved) => (changed = moved))
+      const look = rule.trigger.type === "ci" ? this.pollBranch : rule.trigger.type === "asked" ? this.pollAsked : this.pollIssues
+      changed = await look.call(this, rule, await source, now)
       this.failures.delete(rule.id)
       this.due.set(rule.id, now + POLL_MS)
     } catch (error) {
@@ -262,6 +287,45 @@ export class RuleEngine {
     return moved
   }
 
+  /** Each comment and label is taken once: its key is noted before anything starts. */
+  private async pollAsked(rule: Rule, source: RuleSource, now: number) {
+    if (rule.trigger.type !== "asked") return false
+    const { state } = await this.deps.store.get(rule.id)
+    const seen = new Set(state.seen)
+    const told = await source.asked(Math.max(rule.since, (state.cursor ?? 0) - OVERLAP_MS), labelsOf(rule.trigger))
+    const { judged, failed } = await judge(
+      told.filter((item) => item.at >= rule.since && !seen.has(item.key)),
+      rule.trigger,
+      (author, authorID) => source.canWrite({ author, ...(authorID === undefined ? {} : { authorID }) }),
+      (error) => error instanceof NotTold,
+    )
+    const passed: string[] = []
+    const moved = await this.apply(rule, ({ state }) => {
+      delete state.problem
+      // What could not be asked about is read again the next time.
+      if (failed === undefined) state.cursor = now
+      for (const item of judged) {
+        const { key, number } = item.told
+        if (state.seen.includes(key)) continue
+        // What waits for the same thing takes the new words with it.
+        const waiting = item.ask && state.runs.find((run) => run.status === "waiting" && run.number === number && run.ask?.kind === item.ask!.kind)
+        if (item.ask && !waiting) {
+          add(state, askedHappening(item), now)
+          continue
+        }
+        state.seen.push(key)
+        if (waiting && item.ask!.words) waiting.ask!.words = [waiting.ask!.words, item.ask!.words].filter(Boolean).join("\n\n").slice(-MAX_WORDS)
+        if (item.passed) {
+          state.passed = item.passed
+          passed.push(item.passed)
+        }
+      }
+    })
+    for (const text of passed) await this.deps.note?.(`Not started: ${text}`)
+    if (failed !== undefined) throw failed
+    return moved
+  }
+
   /** Starts what waits, the longest waiting first, until there is no room. */
   async drain() {
     const now = this.now()
@@ -288,6 +352,8 @@ export class RuleEngine {
       if (!failed) throw new Error("That run is not there to try again.")
       const again: Run = { ...failed, reason: undefined }
       happened = again
+    } else if (rule.trigger.type === "asked") {
+      throw new Error("This rule starts when someone asks, with a label or a comment.")
     } else if (rule.trigger.type === "issue") {
       happened = issueHappening(await this.newest(rule, rule.trigger.label))
     } else if (rule.trigger.type === "ci") {

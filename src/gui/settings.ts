@@ -470,7 +470,8 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
       { id: "templates", title: "Task templates", description: "Saved tasks that start an agent", keywords: "agent prompt" },
       { id: "made-with", title: "Say it was made with OpenCode and The Board", description: "A line under what agents write on a git host", keywords: "footer attribution signature pull request issue comment review" },
       { id: "pulls", title: "Pull requests", description: "Review them by itself", keywords: "pull request automatic review merge fix" },
-      { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron" },
+      { id: "asks", title: "Labels and comments", description: "Start work when asked on an issue or pull request", keywords: "label comment /board implement investigate review fix automatic" },
+      { id: "rules", title: "Start agents on events", description: "New issues, failing CI and schedules", keywords: "rule trigger automation issue ci cron audit" },
     ],
     render: () => {
       changed.Version()
@@ -614,6 +615,7 @@ export function addSettings(ctx: WindowContext, ui: UiLibrary, input: { feed: ()
           ),
         ]),
         pulls.section(feed),
+        rules.asks(feed),
         rules.section(feed),
       ])
     },

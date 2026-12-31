@@ -38,6 +38,8 @@ export type BoardOptions = Partial<QueueOptions> & {
   /** How long a pull request's head has to stand still before an automatic review, and how often the host is asked. */
   autoSettleMs?: number
   autoPollMs?: number
+  /** How often the spending of an audit is compared with its limit. For tests. */
+  auditTickMs?: number
 }
 
 export type Services = {

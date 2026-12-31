@@ -1,6 +1,6 @@
 import { blocking, HUMAN, type Action, type Finding } from "./action-text.js"
 import type { Merged, PullSettings } from "./automation-text.js"
-import { NoRoom, Moved, type Actions, type StartRequest } from "./actions.js"
+import { Later, Moved, type Actions, type StartRequest } from "./actions.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { login, parsePr, type Context } from "./forge.js"
 import type { Item, Repo } from "./forge/issues.js"
@@ -397,7 +397,7 @@ export class Automation {
       })
       return action
     } catch (error) {
-      const later = error instanceof NoRoom || error instanceof Moved
+      const later = error instanceof Later || error instanceof Moved
       const given = await this.deps.store.change((data) => {
         const memo = data.prs[pull.url]!
         delete memo.starting
@@ -454,7 +454,8 @@ export class Automation {
     const data = await this.deps.store.read()
     const memo = data.prs[pull.url]!
     const sha = pull.head
-    if (!data.settings.merge || !sha || pull.draft || memo.old.merge?.key === memo.key || isHeld(data.holds, pull.url)) return
+    // A review of another repository's commit reads it and runs nothing, so merging it is left to the human.
+    if (!data.settings.merge || !sha || pull.draft || pull.fork || memo.old.merge?.key === memo.key || isHeld(data.holds, pull.url)) return
     if (memo.refused?.head === sha && (memo.refused.tries >= TRIES || memo.refused.next > this.now())) return
     if (this.now() - memo.at < this.settleMs || !passed(pull.url, sha, round) || inFlight().has(pull.url)) return
     inFlight().add(pull.url)
@@ -490,7 +491,7 @@ export class Automation {
     }
     unless(header.conflicts === "none" && header.review !== "CHANGES_REQUESTED" && header.checks.every((check) => check.state === "pass"))
     const item = await repo.read("pr", pull.number)
-    unless(item.state === "open" && !item.draft && item.head === header.head)
+    unless(item.state === "open" && !item.draft && !item.fork && item.head === header.head)
     unless((item.author.toLowerCase() === (await this.me(pull)) ? await repo.pushes() : await repo.canWrite(item)) === true)
     unless(passed(pull.url, header.head, await this.deps.actions().views(), header.base))
     unless(this.lead && !this.deps.holding())

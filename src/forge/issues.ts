@@ -57,6 +57,10 @@ export type Repo = {
   close(on: On, number: number): Promise<void>
   /** The text of everything said on it, for finding what the board has already posted. */
   said(on: On, number: number): Promise<{ body: string; url: string }[]>
+  /** The issue made since then with `marker` in its text, for one the board may have made before it was cut off. */
+  made(marker: string, since: number): Promise<{ number: number; url: string } | undefined>
+  /** Whether people without access can read its issues. True when the host does not say. */
+  isPublic(): Promise<boolean>
   /** A review of type comment, with comments on changed lines. Never an approval or a request for changes. */
   review(number: number, head: string, body: string, lines: (LineComment & { marker: string })[]): Promise<string>
 }
@@ -123,6 +127,15 @@ function githubLike(api: ForgeApi, path: string, gitea: boolean, web: string): C
     async close(on, number) {
       await api.rest("PATCH", `${repo}/${on === "issue" ? "issues" : "pulls"}/${number}`, { state: "closed" })
     },
+    async made(marker, since) {
+      const rows = await all(api, `${repo}/issues?state=all${gitea ? "&type=issues" : ""}&since=${new Date(since).toISOString()}`, size)
+      const found = rows.find((row) => !row.pull_request && String(row.body ?? "").includes(marker))
+      return found && { number: found.number, url: String(found.html_url) }
+    },
+    async isPublic() {
+      const row = await api.rest("GET", repo)
+      return !(row?.private === true || row?.internal === true)
+    },
     async said(on, number) {
       const comments = await said(number)
       if (on === "issue") return comments
@@ -187,6 +200,15 @@ function gitlab(api: ForgeApi, path: string, web: string): Calls {
     },
     async close(on, number) {
       await api.rest("PUT", at(on, number), { state_event: "close" })
+    },
+    async made(marker, since) {
+      const rows = await all(api, `${project}/issues?scope=all&created_after=${new Date(since).toISOString()}`, "per_page")
+      const found = rows.find((row) => String(row.description ?? "").includes(marker))
+      return found && { number: found.iid, url: String(found.web_url) }
+    },
+    async isPublic() {
+      // An internal project is read by everyone who has an account there.
+      return (await api.rest("GET", project))?.visibility !== "private"
     },
     async said(on, number) {
       return (await notes(on, number)).map((note) => ({ body: String(note.body ?? ""), url: link(on, number, note.id) }))

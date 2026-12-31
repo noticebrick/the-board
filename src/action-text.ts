@@ -1,11 +1,11 @@
 /**
- * The actions on issues and pull requests: their words, which of them fit and the message one ends in. Everything here is
+ * The actions on issues, pull requests and the whole codebase: their words, which of them fit and the message one ends in. Everything here is
  * pure and imports only types, so the panel, the web board and the terminal view read the same words from it.
  */
 
 import type { Item } from "./forge/issues.js"
 
-export type ActionKind = "implement" | "investigate" | "review" | "fix"
+export type ActionKind = "implement" | "investigate" | "review" | "fix" | "audit"
 export type ActionState = "working" | "done" | "stopped"
 /** `project` is for work on no issue or pull request, such as an audit. */
 export type On = "issue" | "pr" | "project"
@@ -17,8 +17,17 @@ export const KINDS: Record<ActionKind, { label: string; doing: string; done: str
   investigate: { label: "Investigate", doing: "investigating", done: "investigated", role: "builtin:reviewer", access: ["check", "plan"] },
   review: { label: "Review", doing: "reviewing", done: "reviewed", role: "builtin:reviewer", access: ["check"] },
   fix: { label: "Fix", doing: "fixing", done: "fixed", role: "builtin:worker", access: ["full"] },
+  audit: { label: "Audit", doing: "auditing", done: "audited", role: "builtin:reviewer", access: ["check"] },
 }
 export const ACTION_KINDS = Object.keys(KINDS) as ActionKind[]
+
+/** What a label or a `/board` comment on the host can ask for (see asks.ts). */
+export type AskKind = Exclude<ActionKind, "audit">
+/** What the findings of audits are kept under, where the others are under their pull request's or issue's URL. */
+export const AUDIT = "audit"
+export const ASK_KINDS: AskKind[] = ["implement", "investigate", "review", "fix"]
+export const ASK_ON: Record<AskKind, "issue" | "pr"> = { implement: "issue", investigate: "issue", review: "pr", fix: "pr" }
+export const ASK_LABELS: Record<AskKind, string> = { implement: "board:implement", investigate: "board:investigate", review: "board:review", fix: "board:fix" }
 
 export const PRIORITIES = ["P0", "P1", "P2", "P3"] as const
 export type Priority = (typeof PRIORITIES)[number]
@@ -32,7 +41,7 @@ export type Finding = {
   file?: string
   line?: number
   /** "rejected" by a fix, until a review has judged the reason; "withdrawn" once a review agreed with it. */
-  state: "open" | "fixed" | "rejected" | "withdrawn"
+  state: "open" | "fixed" | "rejected" | "withdrawn" | "dismissed"
   /** Why a fix rejected it. */
   reason?: string
   /** It was rejected once already, which is not done twice. */
@@ -43,6 +52,15 @@ export type Finding = {
   round: number
   commit?: string
   fixedIn?: string
+  security?: boolean
+  /** Why a person dismissed it. */
+  dismissed?: string
+  /** The audit that found it first. */
+  audit?: string
+  /** The issue made from it. */
+  issue?: { number: number; url: string }
+  /** When an issue was being made, so that one cut off is looked for before another is made. */
+  creating?: number
 }
 
 export type Result = { summary: string; checked: string; findings: string[]; fixed: string[]; rejected?: string[] }
@@ -56,6 +74,8 @@ export type Action = {
   title: string
   /** Who or what started it: HUMAN, or the name of the automatic start. */
   by: string
+  /** Who asked for it with a label or a comment on the host. */
+  asker?: string
   instruction?: string
   /** Post the result on the host when it is handed in. */
   post: boolean
@@ -70,6 +90,14 @@ export type Action = {
   head?: string
   base?: string
   round: number
+  /** The spending limit of an audit, in dollars. */
+  budget?: number
+  /** The agent was told that the limit is reached. */
+  limited?: boolean
+  /** What it has used of the limit, filled in while it works. */
+  spent?: number
+  /** The finding of an audit that is being fixed. */
+  finding?: string
   result?: Result
   model?: string
   posted?: { at: number; url: string }
@@ -97,7 +125,7 @@ export const openFindings = (findings: Finding[]) => findings.filter(stands).toS
 /** What keeps a pull request from being clean: a P3 does not, and a fix nobody has reviewed still does. */
 export const blocking = (findings: Finding[]) => openFindings(findings.filter((finding) => finding.priority !== "P3").map((finding) => (finding.claimed ? { ...finding, state: "open" as const } : finding)))
 
-export const findingState = (finding: Finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn" })[finding.state]
+export const findingState = (finding: Finding) => ({ open: "", fixed: "fixed", rejected: "rejected by the fix", withdrawn: "withdrawn", dismissed: "dismissed" })[finding.state]
 
 const sameURL = (a: string | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
 
@@ -158,26 +186,83 @@ export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || 
 
 /** The colour of an action's dot: a finished review with findings still open asks for attention. */
 export const toneOf = (action: Action, findings: Finding[] = []) =>
-  action.state !== "done" ? action.state : action.kind === "review" && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
+  action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
 
 /** One line on what an action is doing or came to. */
 export function statusLine(action: Action, findings: Finding[] = []): string {
+  return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings)
+}
+
+function standing(action: Action, findings: Finding[]): string {
+  const which = action.finding ? ` ${action.finding}` : ""
   const round = action.loop ? `round ${action.loop.round} of ${action.loop.of}` : ""
-  if (action.state === "working") return [`${action.agent} is ${KINDS[action.kind].doing}`, round].filter(Boolean).join(" · ")
+  if (action.state === "working") return [`${action.agent} is ${KINDS[action.kind].doing}${which}`, round].filter(Boolean).join(" · ")
   if (action.state === "stopped") return `${action.agent} stopped: ${action.reason ?? "no result"}`
-  const head = `${KINDS[action.kind].done[0]!.toUpperCase()}${KINDS[action.kind].done.slice(1)} by ${action.agent}`
-  if (action.kind === "implement") return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head
+  const head = `${KINDS[action.kind].done[0]!.toUpperCase()}${KINDS[action.kind].done.slice(1)}${which} by ${action.agent}`
+  if (action.kind === "implement" || action.finding) return action.pr ? `${head} in PR #${numberIn(action.pr)}` : head
   const own = findings.filter((finding) => action.result?.findings.includes(finding.id))
+  // A later audit reports what is new.
+  if (action.kind === "audit") return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`
   const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
   return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
 }
 
-export const POST_CHECKBOX: Record<ActionKind, string> = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR" }
-export const POST_BUTTON: Record<ActionKind, string> = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result" }
+export const POST_CHECKBOX: Record<ActionKind, string> = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" }
+export const POST_BUTTON: Record<ActionKind, string> = { implement: "", investigate: "Post as comment", review: "Post review", fix: "Post result", audit: "" }
+
+/** The audits of the project, newest first, and what they found. `actions` are newest first. */
+export function auditOf(actions: Action[], findings: Record<string, Finding[]>) {
+  const found = findings[AUDIT] ?? []
+  const runs = actions.filter((action) => action.kind === "audit")
+  return {
+    latest: runs[0],
+    /** The newest one that handed in: its summary and what it covered. */
+    handedIn: runs.find((action) => action.result),
+    working: runs.find((action) => action.state === "working"),
+    open: openFindings(found),
+    closed: found.filter((finding) => !stands(finding)),
+    all: found,
+    /** The newest fix of a finding. */
+    fix: (id: string) => actions.find((action) => action.finding === id),
+  }
+}
+
+export type Audit = ReturnType<typeof auditOf>
+
+/** The line under the heading of the audit, also where it opens from. */
+export function auditLine(audit: Audit): string {
+  if (!audit.latest) return "An agent reads the whole repository and reports what is wrong."
+  if (audit.latest.state !== "done") return standing(audit.latest, audit.all)
+  return audit.open.length ? `${audit.open.length} open: ${PRIORITIES.map((priority) => [audit.open.filter((f) => f.priority === priority).length, priority] as const).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")}` : "No open findings"
+}
+
+/** What is asked before an issue of a security finding is made where everyone can read it. */
+export const publicQuestion = (ids: string[]) => `${ids.join(", ")} ${ids.length === 1 ? "is a security finding" : "are security findings"} and the repository is public, so anyone can read the issue.`
+
+const titleWords = (title: string) => new Set(title.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
+
+/** Whether two findings of audits are about the same thing: the same file, and much the same title or the same lines. */
+export function sameFinding(a: Pick<Finding, "title" | "file" | "line">, b: Pick<Finding, "title" | "file" | "line">) {
+  if ((a.file ?? "") !== (b.file ?? "")) return false
+  const [x, y] = [titleWords(a.title), titleWords(b.title)]
+  const overlap = [...x].filter((word) => y.has(word)).length / Math.max(x.size, y.size, 1)
+  return overlap >= 0.8 || (overlap >= 0.4 && a.line !== undefined && b.line !== undefined && Math.abs(a.line - b.line) <= 3)
+}
 
 /** What pressing the button does, for the dialog that asks. `owner` is the board's agent that has the pull request. */
+/** A limit as typed, in dollars: undefined is none, NaN is not an amount. */
+export function parseLimit(typed: string): number | undefined {
+  const text = typed.trim().replace(/^\$/, "").trim()
+  if (!text) return undefined
+  const amount = Number(text)
+  return amount > 0 && Number.isFinite(amount) ? amount : NaN
+}
+
+export const FINDING_HINT = "A Worker fixes this finding in a copy of the repository and opens a pull request."
+
 export const startHint = (kind: ActionKind, owner?: string | null) =>
   ({
+    audit: "An agent reads the whole repository in a copy of its own, changes nothing and reports what is wrong here.",
     implement: "A new agent works in a copy of the repository and opens a pull request that closes the issue.",
     investigate: "A new agent looks for the cause and reports it here.",
     review: "A new agent checks the pull request and reports its findings here.",
@@ -230,6 +315,17 @@ const headline = (finding: Finding) => `**${finding.id} · ${finding.priority} �
 
 export const findingText = (finding: Finding) => [headline(finding), finding.body, finding.fix ? `Suggested fix: ${finding.fix}` : ""].filter(Boolean).join("\n\n")
 
+/** The text of the issue made from a finding of an audit, without the last line. */
+export const issueText = (finding: Finding) =>
+  [
+    finding.body,
+    finding.file ? `Where: \`${finding.file}${finding.line ? `:${finding.line}` : ""}\`` : "",
+    finding.fix ? `Suggested fix: ${finding.fix}` : "",
+    `Found by a codebase audit${finding.commit ? ` at commit \`${finding.commit.slice(0, 7)}\`` : ""}.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+
 /**
  * The message a result is, without the last line. Findings in `onLines` are commented on their line, so only their headline
  * is here.
@@ -240,7 +336,7 @@ export function message(action: Action, findings: Finding[], { onLines, newer }:
   const sorted = own.toSorted((a, b) => a.priority.localeCompare(b.priority))
   const listed = sorted.map((finding) => (onLines?.has(finding.id) ? `${headline(finding)}: commented on the line` : findingText(finding)))
   const number = action.number === undefined ? "" : ` #${action.number}`
-  const heading = { review: `Review of${number}: ${tally(sorted)}`, investigate: `Investigation of${number}`, fix: `Fixes for${number}`, implement: `Work on${number}` }[action.kind]
+  const heading = { review: `Review of${number}: ${tally(sorted)}`, investigate: `Investigation of${number}`, fix: `Fixes for${number}`, implement: `Work on${number}`, audit: "Codebase audit" }[action.kind]
   return [
     `## ${heading}`,
     result.summary,

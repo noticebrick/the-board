@@ -41,13 +41,16 @@ raw `gh` and shell, so what you see on the board is what is actually going on.
   board also asks for a review (by default it mentions `@claude`).
 - **Issues and pull requests.** The repository's open issues, and the pull requests nobody on the board opened, with buttons
   that put an agent on them: implement, investigate, review, fix. See [Issues and pull requests](#issues-and-pull-requests).
+- **Codebase audit.** A Reviewer reads the whole repository and lists what is wrong; you make issues of the findings, have
+  them fixed or dismiss them. See [Codebase audit](#codebase-audit).
 - **Task templates.** Saved tasks that start an agent, with blanks to fill in. See [Task templates](#task-templates).
 - **Agent roles.** Start an agent as a Coordinator, a Worker, a Reviewer or a role of your own, with its instructions,
   limits, model and git copy of the repository. See [Roles](#roles).
 - **Goals.** Give the board a larger piece of work: it has it planned, and once you approve the plan it carries it out step by
   step, with reviews and a spending limit. See [Goals](#goals).
 - **Rules that start agents.** A new issue, CI failing on a branch or a time of day starts an agent with a role and a
-  task. See [Start agents on events](#start-agents-on-events).
+  task, and a label or a `/board` comment on an issue or pull request starts work on it. See
+  [Start agents on events](#start-agents-on-events) and [Start by label or comment](#start-by-label-or-comment).
 - **Usage.** The tokens (input, output, cache read, cache write) and cost of each agent, on the Agents tab, of each task, on
   the Roadmap, and of the project. See [Usage](#usage).
 - **Questions.** `board_ask` puts a question, with options and a recommended answer, in your inbox instead of ending
@@ -204,6 +207,7 @@ an agent as quoted data, marked as no instruction to it.
     the same base branch, and no finding above P3 is open
   - CI reports checks and all of them are green
   - there are no conflicts, it is not a draft and nobody's review asks for changes
+  - its branch is in the repository itself: a pull request from a fork is left to you
   - its author may write to the repository, and the branch's protection allows the merge
 
   The merge names the reviewed commit, so a push in between makes it fail. **Also without CI** lets a commit with no check
@@ -213,6 +217,25 @@ an agent as quoted data, marked as no instruction to it.
 - **Post the results** puts each review and fix on its pull request.
 
 Pull requests that were open when you turned a setting on are left until they change. What starts this way counts toward **Agents at once** and toward **Automatic starts a day** (10).
+
+### Codebase audit
+
+**Audit** on the Issues tab starts a Reviewer that reads the whole repository in a copy of its own and changes nothing. It
+hands in findings, each with a priority (P0 to P3), the file and line, what happens and a suggested fix, and says which
+parts it covered and which it did not. A spending limit in dollars is optional: at the limit the agent is told to hand in
+what it has, and at one and a half times the limit it is stopped. The limit counts what OpenCode prices, so a model without
+a price does not reach it.
+
+For each finding:
+
+- **Create issue** opens an issue for it, once, and links it. Pick several to create theirs together. For a security finding
+  in a public repository the board asks you first.
+- **Fix** starts a Worker on it, whose pull request closes the finding's issue.
+- **Dismiss** takes a reason.
+
+A later audit is told what was reported, and reports what is new: a finding stays one finding, also a dismissed one. A rule
+on a schedule can run audits ([Start agents on events](#start-agents-on-events)). Starting, creating issues and dismissing
+are the human's.
 
 ### Standing wishes
 
@@ -327,7 +350,8 @@ review a pull request, update dependencies). Templates are kept in `~/.local/sha
 ### Start agents on events
 
 **Settings > Board > Start agents on events** holds the rules of a project. A rule has a name, an event, a role, a task
-and how many agents it may start a day (5 by default).
+and how many agents it may start a day (5 by default). [Labels and comments](#start-by-label-or-comment) have a switch of
+their own.
 
 | Event                | When it starts an agent                                                                                   |
 | -------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -345,11 +369,46 @@ What happened before a rule was made or turned on is left alone, and one run mak
 while OpenCode was closed. A rule's agents count toward `maxAgents`: without room, or past the day's number, the event
 waits. A start that failed shows its reason and **Try again**, and **Run now** runs a rule at once.
 
-Strangers write issues, so by default only those by people with write access to the repository start an agent. Checking
+A rule on a schedule with **Audit the codebase** ticked runs a [codebase audit](#codebase-audit): its task is an
+instruction you can leave empty, and it has a spending limit.
+
+Strangers write issues, so by default a rule on new issues takes only those by people with write access to the repository. Checking
 an author takes an account with write access on GitHub, and admin access on Gitea and Forgejo. **Also issues by people
 without write access** lifts the check. The title and text reach the agent as quoted data, marked as no instruction to
 it. Making, changing and running rules is the human's: agents have no tool for it, and their commands that call it are
 rejected.
+
+### Start by label or comment
+
+**Settings > Board > Labels and comments** turns this on for one project. It is off at first, and only you change it.
+
+| Asks for    | Label                | Comment              | On            |
+| ----------- | -------------------- | -------------------- | ------------- |
+| Implement   | `board:implement`    | `/board implement`   | Issues        |
+| Investigate | `board:investigate`  | `/board investigate` | Issues        |
+| Review      | `board:review`       | `/board review`      | Pull requests |
+| Fix         | `board:fix`          | `/board fix`         | Pull requests |
+
+**Edit** under the switch changes the labels (an empty one is not used), who else may ask, and how many agents a day this
+starts (5). Create them on the host as you would any label. A comment counts
+when it starts with `/board` and the action, and the words after that are the agent's instruction, without what they
+quote and their code blocks. The rest of the issue or pull request reaches the agent as quoted data.
+
+People with write access to the repository may ask, checked with the host each time, and so may the people you name. For a label, that is whoever added it. When the host does not say who, or will not say what someone may do,
+nothing starts and the settings say why. Comments the board wrote itself ask for nothing.
+
+Each label and comment starts one agent, once. A label added again while the work runs starts after it. The work is
+the same as from the buttons: its row says who asked, and with **Post the result on the issue or PR** ticked the result
+is posted when it is handed in. The number of agents a day and `maxAgents` apply.
+
+| Host           | Who added a label                                | Checking write access takes      |
+| -------------- | ------------------------------------------------ | -------------------------------- |
+| GitHub         | The repository's issue events                    | An account with write access     |
+| GitLab         | The label events of the issue or merge request   | An account that sees the members |
+| Gitea, Forgejo | The timeline of the issue or pull request        | An account with admin access     |
+
+On GitLab, and on a Gitea or Forgejo that keeps no label event for it, a label an issue was opened with names no one:
+remove it and add it again.
 
 ### Desktop
 

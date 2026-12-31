@@ -935,6 +935,7 @@ export default Plugin.define({
       record: (item) => activityLog.record(item),
       holding: () => restart.holding,
       madeWith,
+      spend: async (sessionID) => (await usage.answer(undefined)).data!.agents[sessionID]?.cost ?? 0,
     })
     automation = new Automation(
       {
@@ -964,6 +965,8 @@ export default Plugin.define({
       ruleScope,
     )
     automation.start()
+    const limits = setInterval(() => void actions?.watch().catch(() => undefined), options.auditTickMs ?? 20_000)
+    limits.unref?.()
     // What an agent's tool call writes on a git host says what it was made with.
     const signing = (editor: Editor) =>
       ({
@@ -1002,7 +1005,8 @@ export default Plugin.define({
       {
         store: ruleBook,
         source: readHost,
-        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item) }),
+        start: ruleStarter(services, { store: ruleBook, directory: folder, holding: () => restart.holding, record: (item) => activityLog.record(item), act: (request) => actions!.start(request) }),
+        note: (text) => activityLog.record({ at: Date.now(), agent: null, kind: "agent", tone: "warning", text: text.slice(0, 200) }),
         standby: () => queue.standby,
         changed: notify,
       },
@@ -1019,6 +1023,7 @@ export default Plugin.define({
       clearTimeout(wakeSoon)
       clearTimeout(sweepSoon)
       clearInterval(sweeper)
+      clearInterval(limits)
       prWatchers.stop()
       goalRunner.dispose()
       ruleEngine.stop()
