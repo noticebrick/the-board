@@ -63,6 +63,8 @@ export type Action = {
   head?: string
   /** The board's account is the author of the pull request. */
   ours?: boolean
+  /** A review of a commit that is on no branch of this repository, by an agent that runs and edits nothing. */
+  foreign?: boolean
   round: number
   result?: Result
   model?: string

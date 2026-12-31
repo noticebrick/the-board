@@ -170,6 +170,11 @@ Each row has the button that fits it now, and the rest are in its menu:
 The agent that has a pull request is the one that opened it with `board_pr_create`, or one that tracks a pull request the
 board's account wrote. It gets the fix and the reviews.
 
+A commit that is on no branch of this repository may be a stranger's, and is never checked out: OpenCode runs the plugins
+and MCP servers that the files of a session's folder name. Its reviewer works in a session that only reads (no shell,
+edit, Code Mode, subagent or other agent), with the diff in its first message and `board_change_read` for the rest.
+Agents' `gh pr checkout` and its counterparts in `glab`, `tea` and `fj` are rejected.
+
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
 "Review PR #7". Merging stays where it was: yours, in the review window.
 
@@ -415,6 +420,7 @@ starts with one line that says what was done. A permission rule that allows or d
 | `board_pr_status`                                                       | Read CI, review and conflict state, and update the board row.        |
 | `board_issue_list`, `board_issue_view`, `board_issue_comment`, `board_issue_create`         | List, read, comment on and open issues.                              |
 | `board_result`                                                    | Hand in a review, an investigation or a fix the board asked for.     |
+| `board_change_read`                                                 | For a review of another repository's commit: a file of it, or its diff, as text. |
 | `board_ask`                                                       | Ask the human a question with options, or propose a [standing wish](#standing-wishes); the answer arrives as a message. |
 | `board_run_queued`, `board_queue_status`, `board_queue_cancel`                      | Run, inspect and cancel queued commands; results arrive as messages.   |
 | `board_agent_send`                                                      | Send a message to another agent by name; it arrives as a wake-up prompt. |

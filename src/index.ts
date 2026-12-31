@@ -4,7 +4,7 @@ import { Plugin } from "@opencode/plugin"
 import { askedStore } from "./asked.js"
 import { projectEnvFile, queueSingleton, type Wake } from "./queue.js"
 import { ToolTracker } from "./busy.js"
-import { RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
+import { CHECKOUT_MESSAGE, checksOut, RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
 import type { Sessions } from "./changes.js"
 import { reviewHandlers } from "./review-handlers.js"
@@ -826,6 +826,7 @@ export default Plugin.define({
         if (refusal) throw new Error(refusal)
       }),
       ctx.shell.hook("create.before", (event) => {
+        if (checksOut(event.command)) throw new Error(CHECKOUT_MESSAGE)
         if (rawPrCommand(event.command)) throw new Error(RAW_PR_MESSAGE)
         if (rawIssueCommand(event.command)) throw new Error(RAW_ISSUE_MESSAGE)
         if (readsToken(event.command)) throw new Error(TOKEN_MESSAGE)

@@ -59,6 +59,7 @@ const action = object(
     reason: str,
     head: str,
     ours: bool,
+    foreign: bool,
     round: num,
     result: object({ summary: str, checked: str, findings: strings, fixed: strings }, ["summary", "checked", "findings", "fixed"]),
     model: str,

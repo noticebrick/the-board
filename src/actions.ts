@@ -1,16 +1,17 @@
 import { homedir } from "node:os"
-import { promptFor, type Brief } from "./action-prompt.js"
+import { promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
 import { defused, findingText, HUMAN, KINDS, marker, message, patchLines, PRIORITIES, tally, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
-import { git } from "./copies.js"
+import { git, gitOutput } from "./copies.js"
 import type { Stop } from "./dispatches.js"
 import { login, parsePr, prInfo } from "./forge.js"
 import { issueRepo, type Repo } from "./forge/issues.js"
-import { readFiles } from "./forge/review.js"
+import { readDiff, readFiles } from "./forge/review.js"
 import { globalState, JsonStore } from "./json-store.js"
 import { signed } from "./made-with.js"
 import { findRole, type Role } from "./roles.js"
+import { NOTICE, quoted } from "./rules.js"
 import { Serial } from "./serial.js"
 import type { Entry } from "./store.js"
 import { atWork, launch, startsOf } from "./tools/agents.js"
@@ -35,6 +36,9 @@ export const AUTO_FIX_ROUNDS = 2
 /** A started agent has this long to begin its turn before the board takes it for stopped. */
 const START_GRACE_MS = 2 * 60_000
 const MAX_TEXT = 20_000
+/** What one board_change_read gives. */
+const READ_LINES = 2000
+const READ_CHARS = 40_000
 
 export class ActionStore extends JsonStore<Book> {
   private async load(): Promise<Book> {
@@ -210,15 +214,24 @@ export function createActions({ store, services, directory, waits, record, holdi
       if (kind === "fix" && !instruction && !info!.checks.failing.length && info!.mergeable !== "CONFLICTING" && !(book.findings[target.url] ?? []).some((finding) => finding.state === "open"))
         throw new Error(`The board knows nothing to fix on #${number}: no open finding, failed check or conflict. Say in the instruction what to change.`)
       const writer = await repo.canWrite(target)
+      const readOnly = kind === "review" && foreign
 
       let agent = owner
+      let change: Brief["change"]
       if (!agent) {
-        const role = roleFor(kind, request.role)
+        let role = roleFor(kind, request.role)
         const from = directory()
         if (on === "pr") await fetchCommit(from, repo.remote, repo.headRef(number), target.head!)
+        if (readOnly) {
+          const read = await readFiles(forge, target.url)
+          if (read.head !== target.head) throw new Error(`#${number} was pushed to just now. Start the review again.`)
+          change = read.files
+          role = { ...role, instructions: READ_ONLY, starts: false }
+        }
         // OpenCode runs the plugins and MCP servers that the files of a session's folder name, before any model is asked. So a
-        // stranger's commit is never checked out: the agent gets a copy of the project and reads the commit through git.
-        const started = await launch(services, { directory: from, role, ...(on === "pr" && !foreign ? { at: target.head } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
+        // stranger's commit is never checked out: the agent gets a copy of the project. A reviewer reads the commit as text, and
+        // its session has no tool that could check it out.
+        const started = await launch(services, { directory: from, role, ...(readOnly ? { reading: true } : {}), ...(on === "pr" && !foreign ? { at: target.head } : {}), ...(by === HUMAN ? {} : { by: `${RULE}${by}` }) })
         agent = { sessionID: started.sessionID, agent: started.name }
       }
 
@@ -240,6 +253,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         state: "working",
         ...(target.head ? { head: target.head } : {}),
         ...(ours ? { ours } : {}),
+        ...(readOnly ? { foreign } : {}),
         round: before.length + 1,
       }
       await tasks.upsert(
@@ -269,6 +283,7 @@ export function createActions({ store, services, directory, waits, record, holdi
         branch: target.branch,
         remote: repo.remote,
         fork: foreign,
+        change,
       }
       queue.deliver({ id: `action:${projectID}:${action.id}`, projectID, sessionID: agent.sessionID, text: promptFor(brief) })
       await record({ at: now(), agent: agent.agent, kind: "agent", text: `Started ${meta.doing} #${number}`, session: agent.sessionID })
@@ -391,12 +406,43 @@ export function createActions({ store, services, directory, waits, record, holdi
     }
   }
 
+  /**
+   * A file of the change a read-only reviewer was started on, or the diff of one, as quoted text. The commit is the one of
+   * its review, and git prints the file as stored, without filters.
+   */
+  const readChange = async (sessionID: string, { path, diff, from = 1 }: { path: string; diff?: boolean; from?: number }) => {
+    const action = (await store.read()).actions.findLast((item) => item.sessionID === sessionID && item.foreign)
+    if (!action?.url || !/^[0-9a-f]{40,64}$/i.test(action.head ?? "")) throw new Error("The board gave you no change to read this way: read files with your other tools.")
+    if (!path || path.includes("\0") || /^\/|(^|\/)\.\.?(\/|$)/.test(path)) throw new Error("`path` is a file's path from the repository's root, such as src/app.ts.")
+    const name = JSON.stringify(path)
+    let found: string
+    if (diff) {
+      const file = await readDiff(forge, action.url, path, action.head!)
+      found = file.patch || file.note
+    } else found = await gitOutput(directory(), ["cat-file", "blob", `${action.head}:${path}`])
+    if (found.includes("\0")) return `${name} is a binary file.`
+    const lines = found.split("\n")
+    const first = Math.max(1, Math.floor(from))
+    let last = first - 1
+    for (let size = 0; last < lines.length && last - first + 1 < READ_LINES; last++) {
+      size += lines[last]!.length + 1
+      if (size > READ_CHARS && last >= first) break
+    }
+    const text = lines.slice(first - 1, last).join("\n")
+    return [
+      `${diff ? "The diff of " : ""}${name} at ${action.head!.slice(0, 12)}, lines ${first} to ${last} of ${lines.length}. ${NOTICE}`,
+      quoted(text.length > READ_CHARS ? `${text.slice(0, READ_CHARS)} (line cut)` : text),
+      ...(last < lines.length ? [`For more, pass from: ${last + 1}.`] : []),
+    ].join("\n\n")
+  }
+
   return {
     start,
     handIn,
     post,
     preview,
     repository,
+    readChange,
 
     /** What is still being worked on, as stored. */
     async working() {

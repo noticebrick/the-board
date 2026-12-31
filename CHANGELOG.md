@@ -10,8 +10,11 @@ First public release.
   on the board and posted when you say so, or at once if you tick it at the start. Agents get `board_issue_list`,
   `board_issue_view`, `board_issue_comment`, `board_issue_create` and `board_result`. A fine-grained GitHub token also needs
   Issues (read and write).
-- A pull request from another repository is never checked out: its Reviewer gets a copy of the project and reads the
-  commit through git, so OpenCode loads no plugin or MCP server from it. Its author fixes it, not an agent of the board.
+- A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its
+  Reviewer gets a copy of the project and a session that only reads: no shell, edit, Code Mode, subagent or other agent.
+  The diff is in its first message, and `board_change_read` gives it files as text. Its author fixes it, not an agent of
+  the board.
+- `gh pr checkout`, `glab mr checkout`, `tea pr checkout`, `fj pr checkout` and their short forms are rejected for agents.
 - A pull request's fix and reviews go to the agent that opened it, or that tracks one the board's account wrote. Looking
   at someone else's with `board_pr_status` gives an agent no part in it.
 - Fix works from the board's findings, failing checks, conflicts and your instruction. What others wrote on the pull request is not
