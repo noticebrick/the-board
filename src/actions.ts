@@ -887,6 +887,11 @@ export function createActions({ store, services, directory, waits, record, holdi
       return (await store.read()).actions.filter((item) => item.state === "working")
     },
 
+    /** Whether what the board started the session for was stopped. */
+    async over(sessionID: string) {
+      return (await store.read()).actions.findLast((item) => item.sessionID === sessionID)?.state === "stopped"
+    },
+
     /** The issue an agent was started to implement. */
     async closes(sessionID: string) {
       const { actions, findings } = await store.read()

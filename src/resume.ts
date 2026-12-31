@@ -316,7 +316,7 @@ export class ResumeControl {
         if (who.parent && (told || resumable(old))) await host.send(who.parent, leftNote(who.subagent!, sessionID, why), true).catch(() => undefined)
       }
       if ((await host.may(sessionID, who.root)) === "drop") {
-        await note("Its goal has moved on.")
+        await note("What it was part of is over.")
         return false
       }
       // OpenCode's own "model unavailable" names the model, and no request went out for it.
@@ -555,7 +555,7 @@ export class ResumeControl {
     const may = await host.may(entry.sessionID, entry.root)
     if (may === "drop") {
       this.drop(entry.sessionID)
-      await this.tell(entry, "Its goal has moved on.", true)
+      await this.tell(entry, "What it was part of is over.", true)
     }
     if (may !== "go") return false
     if (entry.key !== entry.provider && !(await host.listed(entry.provider, entry.model))) {

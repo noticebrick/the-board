@@ -974,6 +974,8 @@ export default Plugin.define({
           if (member.role === "former" || member.goal.status === "done" || member.goal.status === "cancelled") return "drop"
           if (member.goal.status === "paused") return "wait"
         }
+        // What was stopped stays so, also when a command or a subagent of it wakes it later.
+        if (await actions?.over(root)) return "drop"
         if (!(await dispatches.all())[sessionID]) return "go"
         return (await atWork(goalDeps)).length >= maxAgents() ? "wait" : "go"
       },
