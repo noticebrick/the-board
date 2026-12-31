@@ -6,6 +6,7 @@ import { projectEnvFile, queueSingleton, type Wake } from "./queue.js"
 import { ToolTracker } from "./busy.js"
 import { ASKS_MESSAGE, asksBoard, CHECKOUT_MESSAGE, checksOut, RAW_ISSUE_MESSAGE, RAW_PR_MESSAGE, TOKEN_MESSAGE, personsCall, rawIssueCommand, rawPrCommand, readsToken, refusalFor, renamedTool } from "./guard.js"
 import { changesHandlers } from "./changes-handlers.js"
+import { panelHandlers } from "./panel-handlers.js"
 import type { Sessions } from "./changes.js"
 import { merged, reviewHandlers } from "./review-handlers.js"
 import { ruleSource } from "./forge/events.js"
@@ -343,6 +344,7 @@ export default Plugin.define({
     const startsIn = () => startFolder(ctx.location.directory, ctx.location.project.canonical)
     let actions: Actions | undefined
     let automation: Automation | undefined
+    const reviewing = async (sessionID: string) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review")
     const automationStore = new AutomationStore(ctx.storage, `automation/${ruleScope}`)
     const actionStore = new ActionStore(ctx.storage, `actions/${ruleScope}`)
     const readHost = () => ruleSource(forge, folder, options.gitlabHosts)
@@ -501,6 +503,21 @@ export default Plugin.define({
         return {}
       },
       ...changesHandlers({ agentOf, agentRoles, sessions: ctx.session as unknown as Sessions, prompt }),
+      ...panelHandlers({
+        projectID,
+        queue,
+        tasks,
+        names: () => names.all(),
+        agentOf,
+        agentRoles,
+        sessionInfo,
+        archiveSession: (sessionID) => ctx.session.update({ sessionID, archived: true }),
+        inToolCall: (sessionID) => inToolCall(sessionID),
+        reviewing: (sessionID) => reviewing(sessionID),
+        record: (item) => activityLog.record(item),
+        notify: () => notify(),
+        forget: (sessionID) => void timesCache.delete(sessionID),
+      }),
       messageAgent: async (input) => {
         const { sessionID, text } = input as { sessionID: string; text: string }
         const name = await agentOf(sessionID)
@@ -800,7 +817,10 @@ export default Plugin.define({
     const waitingSince = async (sessionID: string) => asked.since(sessionID, (await sessionInfo(sessionID))?.time)
 
     const wake: Wake = async (sessionID, message, about) => {
-      if (inToolCall(sessionID)) {
+      // A quiet note starts no turn, so a running tool call is no reason to wait with it.
+      const quiet = about?.quiet === true
+      if (quiet && (await sessionInfo(sessionID))?.time?.archived) return
+      if (!quiet && inToolCall(sessionID)) {
         // A tool call whose end event never came (the turn was interrupted, or the tool failed in a way that skipped the hook) would keep a
         // session unreachable for ten minutes. OpenCode knows better: when it says the turn has ended, no tool is running.
         const time = ((await ctx.session.get({ sessionID }).catch(() => undefined)) as { time?: SessionTimes } | undefined)?.time
@@ -808,14 +828,14 @@ export default Plugin.define({
       }
       // A reminder about the roadmap is routine news too.
       const none = { text: undefined, mark: () => {} }
-      const reminder = (await waitingSince(sessionID)) === undefined ? await reminders(sessionID).catch(() => none) : none
+      const reminder = !quiet && (await waitingSince(sessionID)) === undefined ? await reminders(sessionID).catch(() => none) : none
       const news = {
         sessionID,
         // The output of a queued command is in here.
         text: accounts.redact(reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message),
         metadata: { source: "the-board", kind: "wake", ...(about?.human ? { human: true } : {}) },
         delivery: "steer" as const,
-        resume: true,
+        resume: !quiet,
       }
       // Before it arrives: a review counts only what is noted here.
       if (about?.own) await actionStore.sending(sessionID, news.text)
@@ -1161,7 +1181,7 @@ export default Plugin.define({
       })
       .catch(() => undefined)
 
-    const services: Services = { ctx, forge, outsider, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing: async (sessionID) => !!(await actions?.working())?.some((action) => action.sessionID === sessionID && action.kind === "review") }
+    const services: Services = { ctx, forge, outsider, options, reviewRequest, projectID, queue, store, questions, tasks, names, dispatches, roles, agentRoles, maxAgents, agents, reply, envFile, notify, owner: (sessionID) => ownerOf(sessionInfo, sessionID), sessionInfo, wishes, wishScope, reviewing }
     actions = createActions({
       store: actionStore,
       services,

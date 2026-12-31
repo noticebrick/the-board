@@ -33,9 +33,12 @@ describe("the board's calls that are a person's", () => {
 
 test("roles, settings and the panel's agent buttons are the human's too, and reading the board is not", () => {
   const call = (method: string) => `curl -X POST http://127.0.0.1:4096/api/rpc/the-board/${method} -d '{"input":{}}'`
-  for (const method of ["saveRole", "removeRole", "hideRole", "saveWish", "removeWish", "saveSettings", "startAgent", "messageAgent", "stopAgent", "resumeAgent", "update"]) expect(personsCall(call(method))).toBe(PANEL_MESSAGE)
+  for (const method of ["saveRole", "removeRole", "hideRole", "saveWish", "removeWish", "saveSettings", "startAgent", "messageAgent", "stopAgent", "resumeAgent", "update", "saveTask", "unarchive", "rerunJob", "archiveAgent"]) {
+    expect([method, personsCall(call(method))]).toEqual([method, PANEL_MESSAGE])
+    expect(refusalFor("execute", { code: `await client.rpc(TheBoard).${method}({ id })` })).toBeDefined()
+  }
   expect(personsCall(call("commentAgent"))).toBe(COMMENT_MESSAGE)
-  for (const method of ["list", "roles", "settings", "goals", "agentChanges"]) expect(personsCall(call(method))).toBeUndefined()
+  for (const method of ["list", "roles", "settings", "goals", "agentChanges", "jobLog"]) expect(personsCall(call(method))).toBeUndefined()
 })
 test("OpenCode's question tool is refused with a pointer to board_ask, and board_ask is not", () => {
   expect(asksOffBoard("question")).toBe(true)
