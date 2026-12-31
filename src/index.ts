@@ -149,10 +149,17 @@ export default Plugin.define({
       if (refusal) throw new Error(refusal)
     })
     // A hook that throws sends no request.
+    // Sessions seen not to be reading ones: one failed lookup does not stop them.
+    const ordinary = new Set<string>()
     const hold = async (request: Parameters<typeof keepToFolder>[0] & { sessionID: string }) => {
-      const info = await sessionInfo(request.sessionID)
-      if (!info) throw new Error("The board could not check what this session may be told. Try again.")
-      if (isReading(info.permissions)) keepToFolder(request, heldTo(info.permissions) ?? info.directory, info.directory)
+      const info = (await sessionInfo(request.sessionID)) ?? (await sessionInfo(request.sessionID))
+      if (!info) {
+        if (ordinary.has(request.sessionID)) return
+        throw new Error("The board could not check what this session may be told. Try again.")
+      }
+      if (!isReading(info.permissions)) return void ordinary.add(request.sessionID)
+      ordinary.delete(request.sessionID)
+      keepToFolder(request, heldTo(info.permissions) ?? info.directory, info.directory)
     }
     const holding = await Promise.all([
       ctx.session.hook("context", hold),

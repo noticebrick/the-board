@@ -341,6 +341,29 @@ describe("what a reading session is told", () => {
     await expect(told(w, "context", "gone")).rejects.toThrow("could not check")
   })
 
+  test("is looked up again before it is held back, and a session known to be an ordinary one goes on", async () => {
+    const w = await world()
+    const alma = w.session("alma")
+    const reader = w.session("reader")
+    w.sessions.get(reader).permissions = READING_RULES
+    for (const id of [alma, reader]) await told(w, "context", id)
+    const get = w.sessions.get.bind(w.sessions)
+    /** How often the next lookups of a session fail. */
+    const failures = new Map<string, number>()
+    w.sessions.get = (id: string) => {
+      const left = failures.get(id) ?? 0
+      failures.set(id, left - 1)
+      return left > 0 ? undefined : get(id)
+    }
+    const bo = w.session("bo")
+    failures.set(bo, 1)
+    expect((await told(w, "context", bo)).system).toContain("FAKESECRET-global")
+    failures.set(alma, Infinity)
+    expect((await told(w, "context", alma)).system).toContain("FAKESECRET-global")
+    failures.set(reader, Infinity)
+    await expect(told(w, "context", reader)).rejects.toThrow("could not check")
+  })
+
   test("is left to other sessions", async () => {
     const w = await world()
     const { system, messages } = await told(w, "context", w.session("alma"))
