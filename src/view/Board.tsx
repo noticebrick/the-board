@@ -1759,6 +1759,9 @@ export function Board(props: { host: BoardHost }) {
         paddingRight={1}
         flexShrink={0}
       >
+        <Show when={q().error}>
+          <text wrapMode="word" fg={color("danger")}>{q().error}</text>
+        </Show>
         <scrollbox
           ref={(el: any) => queueMicrotask(() => el?.scrollTo?.(Infinity))}
           height={5}

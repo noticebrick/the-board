@@ -279,3 +279,75 @@ test("a saved queue that cannot be moved aside is not written over", () => {
     queue.dispose()
   }
 })
+
+test("a queue that cannot be saved goes on, says so, and saves once it can without sending anything twice", async () => {
+  const logDir = dir()
+  const marker = join(logDir, "go")
+  const queue = open({ logDir })
+  const sent = collect(queue)
+  try {
+    queue.runInBackground(input(`while [ ! -e "${sh(marker)}" ]; do sleep 0.1; done; echo finished-first`))
+    queue.runInBackground(input("sleep 30", { timeoutSec: 2 }))
+    // The state is written to this name first.
+    mkdirSync(join(logDir, "state.json.tmp"))
+    writeFileSync(marker, "")
+    await until(() => sent.join().includes("finished-first") && sent.join().includes("(q2)"))
+    queue.deliver({ id: "news", projectID: "p", sessionID: "ses_x", text: "told-meanwhile" })
+    queue.runInBackground(input("echo queued-meanwhile"))
+    await until(() => sent.join().includes("told-meanwhile") && sent.join().includes("(q3)"))
+    expect(queue.snapshot("p").error).toContain("could not be saved")
+    rmSync(join(logDir, "state.json.tmp"), { recursive: true })
+    await until(() => queue.snapshot("p").error === undefined)
+    expect(stateOf(logDir)).toMatchObject({ counter: 3, jobs: [], undelivered: [] })
+    for (const part of ["(q1)", "(q2)", "told-meanwhile", "(q3)"]) expect([part, sent.join().split(part).length - 1]).toEqual([part, 1])
+    queue.dispose()
+    const next = open({ logDir })
+    const again = collect(next)
+    await sleep(1500)
+    next.dispose()
+    expect(again).toEqual([])
+  } finally {
+    queue.dispose()
+  }
+}, 40_000)
+
+test("a job whose round fails does not take the round of the others with it", async () => {
+  const queue = open()
+  const sent = collect(queue)
+  const read = proc.readExit
+  const broken = spyOn(proc, "readExit").mockImplementation((file) => {
+    if (file.endsWith("q1.exit")) throw new Error("the disk is gone")
+    return read(file)
+  })
+  try {
+    queue.runInBackground(input("sleep 30"))
+    queue.runInBackground(input("echo second-job"))
+    await until(() => sent.join().includes("second-job"))
+    expect(queue.snapshot("p").error).toContain("the disk is gone")
+    broken.mockRestore()
+    await until(() => queue.snapshot("p").error === undefined)
+  } finally {
+    broken.mockRestore()
+    queue.stop("q1", "p")
+    queue.dispose()
+  }
+}, 30_000)
+
+test("a queue replaced while it cannot be saved hands over what only it holds", async () => {
+  const logDir = dir()
+  const first = open({ logDir })
+  mkdirSync(join(logDir, "state.json.tmp"))
+  first.runInBackground(input("sleep 1; echo handed-over"))
+  const next = open({ logDir })
+  next.adopt(first)
+  first.dispose()
+  const sent = collect(next)
+  try {
+    expect(next.snapshot("p").jobs.map((job) => job.id)).toEqual(["q1"])
+    rmSync(join(logDir, "state.json.tmp"), { recursive: true })
+    await until(() => sent.join().includes("handed-over") && next.snapshot("p").error === undefined)
+    expect(stateOf(logDir)).toMatchObject({ counter: 1, jobs: [], undelivered: [] })
+  } finally {
+    next.dispose()
+  }
+}, 30_000)

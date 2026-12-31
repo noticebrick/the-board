@@ -100,6 +100,8 @@ First public release.
 - Fixed: a slow storage call could lose a task, answer or setting without an error, because the next change started after
   10 seconds while the first was still running. A change now waits its turn until the one before is done, and a call that
   does not answer in 30 seconds fails with a message.
+- Fixed: a command queue that could not be saved, for example on a full disk, stopped partway through its round. It now
+  goes on from memory, saves again once it can, and the queue panel says why it cannot.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

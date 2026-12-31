@@ -676,7 +676,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
   // Queue
 
   const queue = () => {
-    const { jobs, recent, cpuPercent, memPercent, used, capacity } = snapshot.queue
+    const { jobs, recent, cpuPercent, memPercent, used, capacity, error } = snapshot.queue
     const running = jobs.filter((job) => job.state === "running")
     const waiting = jobs.filter((job) => job.state !== "running")
     const row = (key: string, lead: UiNode, label: string, meta: string, sessionID: string | undefined) =>
@@ -742,6 +742,7 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       strip({ key: "load", direction: "col", gap: 12, px: 16, py: 16 }, [
         ui.row({ w: "full", gap: 24 }, [meter("CPU", cpuPercent), meter("Memory", memPercent)]),
         title(`${used} of ${capacity} slots in use`, { color: "text-muted" }),
+        error ? small(error, { color: "status-danger" }) : null,
       ]),
       newVersion(),
       restart(),

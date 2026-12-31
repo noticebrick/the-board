@@ -21,6 +21,8 @@ export type Snapshot = {
     used: number
     freeMemoryMb: number
     memPercent: number
+    /** The queue cannot be saved, or a round of it failed. */
+    error?: string
     cpuPercent: number
     jobs: JobRow[]
     recent: RecentRow[]

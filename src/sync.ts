@@ -21,7 +21,7 @@ export type Counts = {
   /** To be told about. Here, which a board in the background reads, and not a part of its own that an older server would refuse. */
   merged?: Snapshot["merged"]
 }
-export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent" | "restart"> & Pick<Snapshot, "work">
+export type Usage = Pick<Snapshot["queue"], "capacity" | "used" | "freeMemoryMb" | "memPercent" | "cpuPercent" | "restart" | "error"> & Pick<Snapshot, "work">
 
 /** A waiting or running command, with what the board draws of it. The command line and folder stay on the server. */
 export type JobRow = Pick<JobInfo, "id" | "description" | "weight" | "sessionID" | "state" | "queuedAt" | "startedAt" | "restored" | "paused"> & {
@@ -64,6 +64,7 @@ const usageOf = (queue: Snapshot["queue"]): Usage => ({
   cpuPercent: queue.cpuPercent,
   // Here and not a part of its own: a server that does not know the part would refuse the whole request.
   ...(queue.restart ? { restart: queue.restart } : {}),
+  ...(queue.error ? { error: queue.error } : {}),
 })
 
 export const toJobRow = (job: JobRow): JobRow => ({

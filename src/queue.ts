@@ -306,6 +306,10 @@ export class CommandQueue {
   private lastRefresh = 0
   /** A saved queue that could not be read is still in its place. */
   private inTheWay = false
+  /** Why the queue is not on disk. What is in memory stays, and the timer tries again. */
+  private unsaved: string | undefined
+  /** Why the last round did not finish. */
+  private failure: string | undefined
 
   constructor(options: Partial<QueueOptions> = {}) {
     this.options = { ...DEFAULTS, ...options, minFreeMb: { ...DEFAULTS.minFreeMb, ...options.minFreeMb },
@@ -388,7 +392,16 @@ export class CommandQueue {
 
   /** Takes over what projects have registered with the queue this one replaces, so none of them loses it. */
   adopt(previous: CommandQueue | undefined) {
-    const old = previous as unknown as { wakers?: Map<string, Wake | Wake[]>; finishers?: Map<string, Finisher>; listeners?: Set<() => void>; undelivered?: Undelivered[]; inflight?: Set<string>; killed?: Map<string, Reason> } | undefined
+    const old = previous as unknown as { wakers?: Map<string, Wake | Wake[]>; finishers?: Map<string, Finisher>; listeners?: Set<() => void>; undelivered?: Undelivered[]; inflight?: Set<string>; killed?: Map<string, Reason>; unsaved?: string; jobs?: Persisted[]; recent?: Recent[]; counter?: number; learned?: Map<string, Learned> } | undefined
+    // What the old queue could not save is only in its memory: the file is behind.
+    if (old?.unsaved) {
+      this.unsaved = old.unsaved
+      this.jobs = old.jobs!
+      this.recent = old.recent!
+      this.counter = old.counter!
+      this.learned = old.learned!
+      this.undelivered = []
+    }
     // The very same messages, so a send that is still on its way removes what it sent and is not sent twice.
     const carried = old?.undelivered ?? []
     this.undelivered = [...carried, ...this.undelivered.filter((u) => !carried.some((c) => c.id === u.id))]
@@ -403,6 +416,7 @@ export class CommandQueue {
     for (const [project, finish] of old?.finishers ?? []) if (!this.finishers.has(project)) this.finishers.set(project, finish)
     for (const listener of old?.listeners ?? []) this.listeners.add(listener)
     this.heldSince = (previous as unknown as { heldSince?: number | null } | undefined)?.heldSince ?? null
+    this.ensureTimer()
     this.flush()
   }
 
@@ -541,8 +555,21 @@ export class CommandQueue {
 
   private save() {
     if (!this.owner) return
+    const before = this.unsaved
+    try {
+      this.write()
+      this.unsaved = undefined
+    } catch (error) {
+      this.unsaved = `The queue could not be saved: ${error instanceof Error ? error.message : String(error)}`
+      this.note("unsaved", this.unsaved, 60_000)
+      this.ensureTimer()
+    }
+    if (this.unsaved !== before) this.emit()
+  }
+
+  private write() {
     if (this.inTheWay) this.setAside()
-    if (this.inTheWay) return
+    if (this.inTheWay) throw new Error(`${this.stateFile} is damaged and cannot be moved aside`)
     const tmp = `${this.stateFile}.tmp`
     writeFileSync(
       tmp,
@@ -585,6 +612,7 @@ export class CommandQueue {
       used: this.usedCost(),
       freeMemoryMb: freeMemoryMb(),
       ...systemUsage(),
+      ...(this.unsaved || this.failure ? { error: this.unsaved ?? this.failure } : {}),
       recent: this.recent.filter(mine).map(({ command: _, ...row }): Recent => row),
       jobs: this.jobs.filter(mine).map(
         (j): JobInfo => ({
@@ -848,7 +876,13 @@ export class CommandQueue {
       // A watcher's pick does not say who waits, so it leaves the clock alone.
       if (pick.start?.weight !== "watch") for (const id of [...this.blockedSince.keys()]) if (id !== pick.blocked?.id) this.blockedSince.delete(id)
       if (!pick.start) break
-      this.start(this.jobs.find((j) => j.id === pick.start!.id)!)
+      try {
+        this.start(this.jobs.find((j) => j.id === pick.start!.id)!)
+      } catch (error) {
+        this.fail(`start ${pick.start.id}`, error)
+        this.emit()
+        break
+      }
     }
   }
 
@@ -933,7 +967,9 @@ export class CommandQueue {
     this.killed.delete(job.id)
     if (WINDOWS) {
       closeJob(job.jail)
-      rmSync(scriptFile(job), { force: true })
+      try {
+        rmSync(scriptFile(job), { force: true })
+      } catch {}
     } else removeJail(job.jail)
     const now = Date.now()
     const startedAt = job.startedAt ?? now
@@ -1130,9 +1166,14 @@ export class CommandQueue {
   }
 
   private ensureTimer() {
-    if (this.timer || (this.owner && this.jobs.length === 0 && this.undelivered.length === 0)) return
+    if (this.timer || (this.owner && !this.unsaved && this.jobs.length === 0 && this.undelivered.length === 0)) return
     this.timer = setInterval(() => this.tick(), 1000)
     this.timer.unref?.()
+  }
+
+  private fail(what: string, error: unknown) {
+    this.failure = `The queue could not ${what}: ${error instanceof Error ? error.message : String(error)}`
+    this.note("round", this.failure, 60_000)
   }
 
   private tick() {
@@ -1144,54 +1185,61 @@ export class CommandQueue {
         return
       }
     }
+    const before = this.failure
+    this.failure = undefined
+    if (this.unsaved) this.save()
     let changed = false
     for (const job of [...this.jobs]) {
-      if (job.state === "queued") {
-        if (this.heldSince === null && now - job.queuedAt > this.options.maxWaitSec * 1000) this.drop(job, `waited more than ${this.options.maxWaitSec}s in the queue`)
-        continue
-      }
-      const code = readExit(job.exitFile)
-      if (code !== undefined) {
-        this.complete(job, code)
-        continue
-      }
-      if (!isAlive(job)) {
-        // It may have written its exit code and ended since the read above.
-        const late = readExit(job.exitFile)
-        if (late !== undefined) this.complete(job, late)
-        else if (this.killed.has(job.id) || (WINDOWS ? hitLimit(job.jail, null) : readJail(job.jail).kills > 0)) this.complete(job, null)
-        else if (job.attempts < MAX_ATTEMPTS) {
-          job.state = "queued"
-          // It waits again from now: the time it ran is not time in the queue.
-          job.queuedAt = now
-          job.startedAt = null
-          job.pid = null
-          job.pidStart = null
-          job.restored = true
+      try {
+        if (job.state === "queued") {
+          if (this.heldSince === null && now - job.queuedAt > this.options.maxWaitSec * 1000) this.drop(job, `waited more than ${this.options.maxWaitSec}s in the queue`)
+          continue
+        }
+        const code = readExit(job.exitFile)
+        if (code !== undefined) {
+          this.complete(job, code)
+          continue
+        }
+        if (!isAlive(job)) {
+          // It may have written its exit code and ended since the read above.
+          const late = readExit(job.exitFile)
+          if (late !== undefined) this.complete(job, late)
+          else if (this.killed.has(job.id) || (WINDOWS ? hitLimit(job.jail, null) : readJail(job.jail).kills > 0)) this.complete(job, null)
+          else if (job.attempts < MAX_ATTEMPTS) {
+            job.state = "queued"
+            // It waits again from now: the time it ran is not time in the queue.
+            job.queuedAt = now
+            job.startedAt = null
+            job.pid = null
+            job.pidStart = null
+            job.restored = true
+            changed = true
+          } else this.complete(job, null, true)
+          continue
+        }
+        if (this.killed.has(job.id) || job.paused) continue
+        if (job.pauseAfterMs !== undefined && now > (job.activeSince ?? job.startedAt ?? now) + job.pauseAfterMs) {
+          this.pause(job)
           changed = true
-        } else this.complete(job, null, true)
-        continue
-      }
-      if (this.killed.has(job.id) || job.paused) continue
-      if (job.pauseAfterMs !== undefined && now > (job.activeSince ?? job.startedAt ?? now) + job.pauseAfterMs) {
-        this.pause(job)
-        changed = true
-        continue
-      }
-      const usage = WINDOWS ? jobUsage(job.jail) : sessionUsage(job.pid as number)
-      if (usage.mb > job.peakMb) {
-        job.peakMb = usage.mb
-        changed = true
-      }
-      if (usage.mb > this.budget(job.weight)) {
-        this.killed.set(job.id, "budget")
-        this.kill(job)
-      } else if (job.pauseAfterMs === undefined && job.startedAt !== null && now > job.startedAt + job.timeoutMs) {
-        this.killed.set(job.id, "timeout")
-        this.kill(job)
-      } else if (existsSync(job.logFile) && statSync(job.logFile).size > this.options.maxLogMb * 1024 * 1024) {
-        this.killed.set(job.id, "output")
-        this.kill(job)
+          continue
+        }
+        const usage = WINDOWS ? jobUsage(job.jail) : sessionUsage(job.pid as number)
+        if (usage.mb > job.peakMb) {
+          job.peakMb = usage.mb
+          changed = true
+        }
+        if (usage.mb > this.budget(job.weight)) {
+          this.killed.set(job.id, "budget")
+          this.kill(job)
+        } else if (job.pauseAfterMs === undefined && job.startedAt !== null && now > job.startedAt + job.timeoutMs) {
+          this.killed.set(job.id, "timeout")
+          this.kill(job)
+        } else if (existsSync(job.logFile) && statSync(job.logFile).size > this.options.maxLogMb * 1024 * 1024) {
+          this.killed.set(job.id, "output")
+          this.kill(job)
+        }
+      } catch (error) {
+        this.fail(`check ${job.id}`, error)
       }
     }
     if (changed) {
@@ -1200,7 +1248,8 @@ export class CommandQueue {
     }
     this.pump()
     if (this.undelivered.length > 0 && now - this.lastFlush > FLUSH_EVERY_MS) this.flush()
-    if (this.owner && this.jobs.length === 0 && this.undelivered.length === 0 && this.timer) {
+    if (this.failure !== before) this.emit()
+    if (this.owner && !this.unsaved && !this.failure && this.jobs.length === 0 && this.undelivered.length === 0 && this.timer) {
       clearInterval(this.timer)
       this.timer = undefined
     }
