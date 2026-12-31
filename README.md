@@ -182,9 +182,10 @@ the rest. A commit that is on no branch of this repository may be a stranger's a
 counterparts in `glab`, `tea` and `fj` are rejected.
 
 An action that is running shows its agent, and the same one cannot be started twice. Each gets a roadmap task, such as
-"Review PR #7". Merging is yours, in the review window, or the board's where you turn on
-[Merge when all is green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent. A review whose session got anything the board did not
-send, such as a message you typed there, is shown as not counting: it settles no finding and merges nothing.
+"Review PR #7". Merging is yours, in the review window, or the board's where you turn on [Merge when all is
+green](#pull-requests-by-themselves). An agent that reviews takes no message from another agent. A review whose session
+got anything the board did not send, such as a message you typed there, is shown as not counting: it settles no finding
+and merges nothing.
 
 A result stays on the board until you post it: **Post review** or **Post as comment** shows the text to edit first. A review
 is posted as a comment review with the findings on their lines, and neither approves nor requests changes. **Post the
@@ -228,12 +229,13 @@ an agent as quoted data, marked as no instruction to it.
   - its author may write to the repository, and the branch's protection allows the merge
   - it leaves CI definitions and the files that are loaded or run from a folder as they are
 
-  The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes it
-  fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A check
-  that is expected and not coming, such as a job that runs for some paths only, has **Do not wait for** it in the row's
-  menu, which holds for that commit. A comment does not hold a pull request back, and neither does a review you asked for on the host and
-  have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this on, hold, release or drop a check. Each merge
-  is in the activity feed, the panel and the web page notify you, and the pull request's task completes.
+  The row of a pull request says what a merge waits for. The merge names the reviewed commit, so a push in between makes
+  it fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A
+  check that is expected and not coming, such as a job that runs for some paths only, has **Do not wait for** it in the
+  row's menu, which holds for that commit. A comment does not hold a pull request back, and neither does a review you
+  asked for on the host and have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot turn this
+  on, hold, release or drop a check. Each merge is in the activity feed, the panel and the web page notify you, and the
+  pull request's task completes.
 - **Post the results** puts each review and fix on its pull request.
 
 #### What a pull request cannot do on your machine
