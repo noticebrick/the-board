@@ -229,8 +229,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       mark: ui.box({ w: 16, h: 16, center: true }, [ui.checkbox({ text: "", checked, presentation: true, surface: "layer-1" })]),
     }
   }
+  // The button is taller than a line, and must not make its row so.
   const dotsButton: Kit["dotsButton"] = (key, label, open) =>
-    ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })
+    ui.box({ my: -4 }, [ui.iconButton({ key: `more:${key}`, icon: "outline-dots", variant: "ghost-muted", size: "small", menuTrigger: true, label: `Actions for ${label}`, help: "More actions", onPress: on(() => open(`more:${key}`)) })])
   const context: Kit["context"] = (key, open) => ({
     onContextMenu: view.Handler(({ x, y }) => open(x === undefined || y === undefined ? key : { x, y })),
   })

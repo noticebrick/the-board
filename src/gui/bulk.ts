@@ -427,5 +427,5 @@ export function createBulk(ctx: WindowContext, host: Host) {
 
 /** The agent and its subagents that an error stopped. */
 export const stoppedIn = (agent: AgentInfo) => shownStops(agent).filter((row) => row.state === "stopped").map((row) => row.sessionID)
-/** An agent that does nothing and has no command left in the queue. */
-export const canPutAway = (feed: Feed, agent: AgentInfo) => !isActive(agent) && !feed.snapshot().queue.jobs.some((job) => job.sessionID === agent.sessionID)
+/** An agent that does nothing, waits for no answer and has no command left in the queue. */
+export const canPutAway = (feed: Feed, agent: AgentInfo) => !isActive(agent) && !openQuestions(feed.snapshot()).some((question) => question.sessionID === agent.sessionID) && !feed.snapshot().queue.jobs.some((job) => job.sessionID === agent.sessionID)
