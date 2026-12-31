@@ -37,8 +37,8 @@ First public release.
   linked folder that leads to a named path, and `.drone.yml`, `.travis.yml` and `.buildkite/` as CI.
 - A merge expects the checks that pull requests had and those of the base branch. **Do not wait for** a check, in the
   row's menu, lets the merge of one commit go without it, and for a check that only the base branch had, such as a
-  deployment, the merges of later pull requests too, until one of them reports it. The wait for further checks starts
-  again when a result changes.
+  deployment, the merges of later pull requests too, until one of them reports it. Settings lists those under **Merge
+  when all is green**, each with **Wait for it**. The wait for further checks starts again when a result changes.
 - A Reviewer with a checkout compares with the base branch as the host has it. A Reviewer of more than 300 files is told
   that some are left out.
 - A pull request from another repository is never checked out, so OpenCode loads no plugin or MCP server from it. Its

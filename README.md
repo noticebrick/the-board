@@ -236,7 +236,8 @@ an agent as quoted data, marked as no instruction to it.
   it fail. **Also without CI** lets a commit on which no check ran through; it is off each time you turn merging on. A
   check that is expected and not coming, such as a job that runs for some paths only, has **Do not wait for** it in the
   row's menu, which holds for that commit. For a check that only the base branch has had, such as a deployment, it holds
-  for later pull requests too, until one of them reports it. A comment does not hold a pull request back, and neither does
+  for later pull requests too, until one of them reports it: the settings list those under the switch, each with **Wait
+  for it**. A comment does not hold a pull request back, and neither does
   a review you asked for on the host and have not got yet: use **Hold: do not merge by itself** in its menu. Agents cannot
   turn this on, hold, release or drop a check. Each merge is in the activity feed, the panel and the web page notify you,
   and the pull request's task completes.

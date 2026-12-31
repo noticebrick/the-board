@@ -26,6 +26,8 @@ export const automationMethods = {
         passed: { type: "string" },
         /** The day's starts are used up. */
         spent: { type: "boolean" },
+        /** The checks that later pull requests are merged without. */
+        unwaited: { type: "array", items: { type: "object", properties: { base: { type: "string" }, check: { type: "string" } }, required: ["base", "check"], additionalProperties: false } },
       },
       required: ["review", "post", "fix", "rounds", "merge", "mergeWithoutCI", "perDay", "spent"],
       additionalProperties: false,
@@ -36,4 +38,6 @@ export const automationMethods = {
   holdPr: { input: { type: "object", properties: { url: { type: "string" }, held: { type: "boolean" } }, required: ["url", "held"], additionalProperties: false }, output: none },
   /** Lets the board's merge of one commit do without a check that has not reported. */
   skipCheck: { input: { type: "object", properties: { url: { type: "string" }, check: { type: "string" } }, required: ["url", "check"], additionalProperties: false }, output: none },
+  /** Waits again for a check that later pull requests were merged without. */
+  waitForCheck: { input: { type: "object", properties: { base: { type: "string" }, check: { type: "string" } }, required: ["base", "check"], additionalProperties: false }, output: none },
 } as const

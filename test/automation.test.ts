@@ -1074,6 +1074,32 @@ describe("CI a merge waits for", () => {
     expect(unwaitedKey("https://git.lan/me/app/pull/7", "main")).not.toBe(unwaitedKey("https://git.lan/me/other/pull/7", "main"))
   })
 
+  test("lists what later pull requests go without, and waits for it again when told", async () => {
+    const { w } = await twice()
+    expect((await w.rpc("automation")).unwaited).toEqual([{ base: "main", check: "deploy" }])
+    await w.rpc("waitForCheck", { base: "main", check: "deploy" })
+    expect((await w.rpc("automation")).unwaited).toBeUndefined()
+    w.forge.checks.set(w.request(8, fresh("bot")), [ok(1, "ci")])
+    const action = await w.rpc("startAction", { kind: "review", number: 8 })
+    await handIn(w, action.sessionID)
+    await until(async () => (await w.rpc("actions")).waiting?.[w.url("pulls/8")]?.includes("waits for the check deploy to report"), "pull request 8 to wait")
+    expect(merges(w)).toHaveLength(1)
+  })
+
+  // Told before it merged, so that the commit it was dropped for waits again too.
+  test("waits again for a check of the pull request it was dropped for", async () => {
+    const { w, sha } = await candidate()
+    w.forge.history.set("main", ["base1"])
+    w.forge.checks.set("base1", [ok(1, "deploy")])
+    w.forge.checks.set(sha, [ok(1, "ci", "pending")])
+    await judged(w)
+    await waits(w, "Merge waits for the check deploy to report")
+    await w.rpc("skipCheck", { url: w.url("pulls/7"), check: "deploy" })
+    await waits(w, "Merge waits for the check ci")
+    await w.rpc("waitForCheck", { base: "main", check: "deploy" })
+    await waits(w, "Merge waits for the check deploy to report")
+  })
+
   test("waits for it again once a pull request has reported it", async () => {
     const { w, next } = await twice()
     await next(["ci", "deploy"])

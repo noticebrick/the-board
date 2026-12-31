@@ -285,8 +285,10 @@ export class Automation {
   async view() {
     const data = await this.deps.store.read()
     const { repository, problem, passed } = data
+    const unwaited = Object.entries(data.unwaited).flatMap(([key, names]) => names.map((check) => ({ base: key.slice(key.indexOf("@") + 1), check })))
     return {
       ...data.settings,
+      ...(unwaited.length ? { unwaited } : {}),
       ...(repository ? { repository } : {}),
       ...(problem ? { problem } : {}),
       ...(passed ? { passed } : {}),
@@ -349,6 +351,16 @@ export class Automation {
         const key = unwaitedKey(clean, memo.ci.base)
         data.unwaited[key] = [...new Set([...(data.unwaited[key] ?? []), check])]
       }
+    })
+    this.deps.changed()
+    this.kick()
+  }
+
+  /** Takes back a "Do not wait for" that held for later pull requests, and for the ones open now. */
+  async waitFor(base: string, check: string) {
+    await this.deps.store.change((data) => {
+      for (const [key, names] of Object.entries(data.unwaited)) if (key.slice(key.indexOf("@") + 1) === base) data.unwaited[key] = names.filter((name) => name !== check)
+      for (const { ci, skip } of Object.values(data.prs)) if (skip && ci?.base === base) skip.names = skip.names.filter((name) => name !== check)
     })
     this.deps.changed()
     this.kick()

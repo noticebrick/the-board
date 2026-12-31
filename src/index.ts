@@ -349,6 +349,11 @@ export default Plugin.define({
         await automation!.skip(url, check)
         return {}
       },
+      waitForCheck: async (input) => {
+        const { base, check } = input as { base: string; check: string }
+        await automation!.waitFor(base, check)
+        return {}
+      },
       goals: async () => ({ goals: await goals.views() }),
       startGoal: (input) => goals.start({ ...(input as { text: string; title?: string; budget?: number; kind?: GoalKind }), directory: startsIn() }),
       approveGoal: async (input) => {

@@ -4,7 +4,7 @@ import { dots } from "./format.js"
 
 /** The "Pull requests" section of the Board settings page: what the board does with them by itself. */
 
-type Loaded = PullSettings & { repository?: string; problem?: string; passed?: string; spent: boolean }
+type Loaded = PullSettings & { repository?: string; problem?: string; passed?: string; spent: boolean; unwaited?: { base: string; check: string }[] }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -86,6 +86,25 @@ export function createPullSettings(
     )
   }
 
+  const waitFor = async (feed: Feed, base: string, check: string) => {
+    try {
+      await feed.run("waitForCheck", { base, check })
+      Toast.Success(`Waiting for ${check} again`)
+    } catch (error) {
+      Toast.Error("Could not change what the merge waits for", reason(error))
+    }
+    await load(feed)
+  }
+
+  /** What "Do not wait for" dropped for later pull requests too. */
+  const dropped = (feed: Feed) =>
+    (loaded!.unwaited ?? []).map(({ base, check }, i) =>
+      ui.settingsRow(
+        { key: `row:pulls-unwaited:${base}:${check}`, id: `pulls-unwaited-${i}`, title: `Not waiting for ${check}`, description: `Pull requests into ${base}, until one reports it` },
+        ui.button({ key: `pulls-wait-${i}`, text: "Wait for it", variant: "neutral", onPress: () => void waitFor(feed, base, check) }),
+      ),
+    )
+
   const section = (feed: Feed | undefined) => {
     if (!feed || (!loaded && !failed)) return null
     if (!loaded) return ui.settingsList({ key: "pulls", title: "Pull requests" }, [ui.settingsRow({ key: "row:pulls-review", id: "pulls", title: "Pull requests", description: failed })])
@@ -103,6 +122,7 @@ export function createPullSettings(
       fix ? number(feed, "rounds", "Rounds of fixes, at most", "Then, or when a round fixes nothing, the board asks you", [1, 2, 3, 5]) : null,
       toggle(feed, "merge", "Merge when all is green", dots("Merges a pull request that a board review of its latest commit approved, with passing CI and nothing against it", merge && !starts && "Only what you have reviewed, while nothing is reviewed by itself")),
       merge ? toggle(feed, "mergeWithoutCI", "Also without CI", "Merges a commit on which no check ran") : null,
+      ...(merge ? dropped(feed) : []),
       starts ? toggle(feed, "post", "Post the results", "Each review and fix goes on its pull request as a comment") : null,
       starts ? number(feed, "perDay", "Automatic starts a day, at most", spent ? "Today's are used up" : "In this project", [1, 2, 3, 5, 10, 20, 50]) : null,
     ])
