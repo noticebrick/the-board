@@ -3,7 +3,7 @@
  * posted. OpenCode's own rules check a path as it is written, so a link leads anywhere, and they know nothing of what a
  * folder holds. The board therefore looks at every call of such a session itself.
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs"
+import { readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -172,17 +172,17 @@ export function keepToFolder(request: { system: { type: "text"; text: string }[]
 }
 
 /**
- * Removes the instruction files of a copy made for a reading session that are links to what it may not open: OpenCode
- * reads the ones in the session's folder before any tool is called.
+ * Removes the links of a copy made for a reading session that lead to what it may not open. OpenCode's own rules, which
+ * are all that holds the session while the plugin is not loaded, let a link in the folder lead anywhere.
  */
-export function dropOutsideInstructions(copy: string) {
+export function dropOutsideLinks(copy: string) {
   const folder = { path: realpathSync.native(copy), home: false }
   const folders = [folder.path]
   for (let at = 0; at < folders.length; at++)
     for (const entry of readdirSync(folders[at]!, { withFileTypes: true })) {
       const path = join(folders[at]!, entry.name)
       if (entry.isDirectory() && entry.name !== ".git") folders.push(path)
-      if (!INSTRUCTIONS.some((name) => name.toLowerCase() === entry.name.toLowerCase()) || !lstatSync(path).isSymbolicLink()) continue
+      if (!entry.isSymbolicLink()) continue
       const target = real(path)
       if (!target || barred(target, folder)) unlinkSync(path)
     }

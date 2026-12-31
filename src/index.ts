@@ -134,8 +134,16 @@ export default Plugin.define({
       return info && { ...info, ...(info.time ? { time: endCut(info.time) } : {}), directory: info.location?.directory }
     }
 
-    // What a session that only reads is told, see reading.ts. Registered before the board adds its own words to a
-    // request, which therefore stay. A hook that throws sends no request.
+    // A session that only reads is held to its folder, and told nothing of the human's, see reading.ts. Both are
+    // registered first, so that they stand while the rest of setup runs, and the board's own words come after the second.
+    const guarding = await ctx.tool.hook("execute.before", async (event) => {
+      const info = await sessionInfo(event.sessionID)
+      const refusal = !info
+        ? FILE_TOOLS.includes(event.tool) ? "The board could not check what this session may read. Try again." : undefined
+        : isReading(info.permissions) ? await readingRefusal(event.tool, event.input, info.directory) : undefined
+      if (refusal) throw new Error(refusal)
+    })
+    // A hook that throws sends no request.
     const hold = async (request: Parameters<typeof keepToFolder>[0] & { sessionID: string }) => {
       const info = await sessionInfo(request.sessionID)
       if (!info) throw new Error("The board could not check what this session may be told. Try again.")
@@ -879,16 +887,9 @@ export default Plugin.define({
     queue.stopTagged(projectID, (tag) => tag.kind === "pr-watch")
     prWatchers.start()
 
-    // A session that only reads is held to its folder here, see reading.ts.
-    const readingOf = async (event: { tool: string; input: unknown; sessionID: string }) => {
-      const info = await sessionInfo(event.sessionID)
-      if (!info) return FILE_TOOLS.includes(event.tool) ? "The board could not check what this session may read. Try again." : undefined
-      return isReading(info.permissions) ? readingRefusal(event.tool, event.input, info.directory) : undefined
-    }
-
     const rawGuards = await Promise.all([
-      ctx.tool.hook("execute.before", async (event) => {
-        const refusal = refusalOf(event) ?? (await readingOf(event))
+      ctx.tool.hook("execute.before", (event) => {
+        const refusal = refusalOf(event)
         if (!refusal) return
         // A refused call gets no execute.after.
         tracker.end(event.id)
@@ -1092,6 +1093,7 @@ export default Plugin.define({
       recorder.dispose()
       usage.stop()
       userActive.abort()
+      void guarding.dispose()
       for (const guard of rawGuards) void guard.dispose()
       for (const hook of holding) void hook.dispose()
       void rules?.dispose()

@@ -132,6 +132,12 @@ describe.skipIf(process.platform === "win32")("a session on the reading rules", 
     await allowed({ plain: read("d/code.ts") })
   })
 
+  test("is held to its folder by the first hook the board registers", async () => {
+    const { w, id } = await session({ "a.ts": "code" })
+    const first = w.hooks.get("execute.before")![0]!
+    await expect((async () => first({ id: "first", sessionID: id, tool: "read", input: { path: join(outside(), "netrc") }, info: {} }))()).rejects.toThrow("only reads")
+  })
+
   test("is the only one held to this", async () => {
     const out = outside()
     const { call, read } = await session({ "a.ts": "code" }, { permissions: null })
@@ -281,7 +287,8 @@ describe("what the board starts to read only", () => {
     expect(from).toBe(0)
   }, 30_000)
 
-  test.skipIf(process.platform === "win32")("a review copy loses the instruction links that lead out of it", async () => {
+  // Without the plugin, OpenCode's own rules keep a reading session in its folder, and follow a link in it.
+  test.skipIf(process.platform === "win32")("a review copy loses the links that lead out of it", async () => {
     const w = await world()
     const out = outside()
     mkdirSync(join(w.root, "docs"))
@@ -289,6 +296,10 @@ describe("what the board starts to read only", () => {
     symlinkSync(join(out, "netrc"), join(w.root, "docs/CLAUDE.md"))
     symlinkSync("../README.md", join(w.root, "docs/AGENTS.md"))
     writeFileSync(join(w.root, "README.md"), "readme\n")
+    symlinkSync(join(out, "netrc"), join(w.root, "docs/notes.txt"))
+    symlinkSync(join(out, "dir"), join(w.root, "vendor"))
+    symlinkSync("nowhere", join(w.root, "broken"))
+    symlinkSync("docs", join(w.root, "manual"))
     git(w.root, "add", "-A")
     commit(w.root, "links.txt", "x")
     w.request(7)
@@ -302,7 +313,8 @@ describe("what the board starts to read only", () => {
         return false
       }
     }
-    expect([there("AGENTS.md"), there("docs/CLAUDE.md"), there("docs/AGENTS.md")]).toEqual([false, false, true])
+    expect([there("AGENTS.md"), there("docs/CLAUDE.md"), there("docs/notes.txt"), there("vendor"), there("broken")]).toEqual([false, false, false, false, false])
+    expect([there("docs/AGENTS.md"), there("manual"), there("README.md")]).toEqual([true, true, true])
     expect(existsSync(join(w.root, "AGENTS.md"))).toBe(true)
   }, 30_000)
 })
