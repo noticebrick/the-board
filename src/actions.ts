@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { auditPrompt, findingPrompt, promptFor, READ_ONLY, type Brief } from "./action-prompt.js"
-import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, tally, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
+import { AUDIT, counted, defused, elsewhere, headMarker, findingText, HUMAN, issueText, KINDS, LOOP, marker, message, patchLines, PRIORITIES, REVIEWS, sameFinding, outcome, VERDICTS, withoutFolders, type Action, type ActionKind, type Finding } from "./action-text.js"
 import { oneLine, type NewItem } from "./activity.js"
 import { activity, RULE } from "./agents.js"
 import { git, gitOutput } from "./copies.js"
@@ -653,7 +653,7 @@ export function createActions({ store, services, directory, waits, record, holdi
     })
     await move(done.action, "completed")
     const name = action.kind === "audit" ? "Audit" : `${KINDS[action.kind].label} #${action.number}`
-    await record({ at: now(), agent: action.agent, kind: "agent", text: `${name} handed in${action.kind === "review" || action.kind === "audit" ? `: ${tally(done.added)}` : ""}`, session: sessionID })
+    await record({ at: now(), agent: action.agent, kind: "agent", text: `${name} handed in${action.kind === "review" || action.kind === "audit" ? `: ${outcome(done.added, given.verdict)}` : ""}`, session: sessionID })
     notify()
 
     // The agent that has the pull request gets the review once, from here: its watcher skips what the board's account writes.

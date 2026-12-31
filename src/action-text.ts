@@ -213,7 +213,11 @@ export const numberIn = (url: string) => Number(url.match(/(\d+)\/?$/)?.[1]) || 
 
 /** The colour of an action's dot: a finished review with findings still open asks for attention. */
 export const toneOf = (action: Action, findings: Finding[] = []) =>
-  action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? ("findings" as const) : ("done" as const)
+  action.state !== "done"
+    ? action.state
+    : (action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve") || ((action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)))
+      ? ("findings" as const)
+      : ("done" as const)
 
 /** One line on what an action is doing or came to. */
 export function statusLine(action: Action, findings: Finding[] = []): string {
@@ -230,7 +234,7 @@ function standing(action: Action, findings: Finding[]): string {
   const own = findings.filter((finding) => action.result?.findings.includes(finding.id))
   // A later audit reports what is new.
   if (action.kind === "audit") return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`
-  const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
+  const what = action.kind === "review" ? outcome(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : ""
   return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ")
 }
 
@@ -311,6 +315,12 @@ export const tally = (findings: Finding[]) =>
         .join(", ")})`
     : "no findings"
 
+/** What a review came to: one that does not approve says so also with nothing listed. */
+export const outcome = (findings: Finding[], verdict?: string) => {
+  if (verdict === "unread") return findings.length ? `${tally(findings)}, not all read` : "could not read all of it"
+  return verdict === "changes" && !findings.length ? "not approved" : tally(findings)
+}
+
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g
 
 /**
@@ -381,7 +391,7 @@ export function message(action: Action, findings: Finding[], { onLines, newer }:
   const sorted = own.toSorted((a, b) => a.priority.localeCompare(b.priority))
   const listed = sorted.map((finding) => (onLines?.has(finding.id) ? `${headline(finding)}: commented on the line` : findingText(finding)))
   const number = action.number === undefined ? "" : ` #${action.number}`
-  const heading = { review: `Review of${number}: ${tally(sorted)}`, investigate: `Investigation of${number}`, fix: `Fixes for${number}`, implement: `Work on${number}`, audit: "Codebase audit" }[action.kind]
+  const heading = { review: `Review of${number}: ${outcome(sorted, action.result?.verdict)}`, investigate: `Investigation of${number}`, fix: `Fixes for${number}`, implement: `Work on${number}`, audit: "Codebase audit" }[action.kind]
   return [
     `## ${heading}`,
     result.summary,

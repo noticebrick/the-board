@@ -984,7 +984,7 @@ var BROKEN = ["resolving_conflicts", "fixing_ci"];
 var rowButtons = (on, work, head, state) => buttonsFor(on, work, { head, broken: BROKEN.includes(state ?? "") });
 var otherPulls = (items, entries) => items?.pulls.filter((item) => !entries.some((entry) => sameURL(entry.url, item.url))) ?? [];
 var numberIn = (url) => Number(url.match(/(\d+)\/?$/)?.[1]) || undefined;
-var toneOf = (action, findings = []) => action.state !== "done" ? action.state : (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
+var toneOf = (action, findings = []) => action.state !== "done" ? action.state : action.kind === "review" && action.result?.verdict && action.result.verdict !== "approve" || (action.kind === "review" || action.kind === "audit") && findings.some((f) => stands(f) && action.result?.findings.includes(f.id)) ? "findings" : "done";
 function statusLine(action, findings = []) {
   return action.asker ? `${standing(action, findings)} · Asked by ${action.asker}` : standing(action, findings);
 }
@@ -1001,7 +1001,7 @@ function standing(action, findings) {
   const own = findings.filter((finding) => action.result?.findings.includes(finding.id));
   if (action.kind === "audit")
     return `${head} · ${own.length || action.round === 1 ? tally(own) : "no new findings"}`;
-  const what = action.kind === "review" ? tally(own) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
+  const what = action.kind === "review" ? outcome2(own, action.result?.verdict) : action.kind === "fix" && action.result?.fixed.length ? `${action.result.fixed.length} fixed` : "";
   return [head, round, what, action.posted ? "posted" : "not posted"].filter(Boolean).join(" · ");
 }
 var POST_CHECKBOX = { implement: "", investigate: "Post the result on the issue", review: "Post the review on the PR", fix: "Post the result on the PR", audit: "" };
@@ -1047,6 +1047,11 @@ var goalFromIssue = (number, title, url) => `Resolve issue #${number}: ${title}
 ${url}`;
 var issueOfGoal = (text) => Number(/^Resolve issue #(\d+):[^\n]*\n\S+\/issues\/\1(?!\d)/.exec(text)?.[1]) || undefined;
 var tally = (findings) => findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"} (${PRIORITIES.map((priority) => [findings.filter((f) => f.priority === priority).length, priority]).filter(([count]) => count).map(([count, priority]) => `${count} ${priority}`).join(", ")})` : "no findings";
+var outcome2 = (findings, verdict) => {
+  if (verdict === "unread")
+    return findings.length ? `${tally(findings)}, not all read` : "could not read all of it";
+  return verdict === "changes" && !findings.length ? "not approved" : tally(findings);
+};
 var SEP = String.raw`(?:\\|/|%5c|%2f)`;
 
 // src/goals.ts
