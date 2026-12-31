@@ -106,10 +106,12 @@ const HELD = "board_folder"
 export function readingRules(directory: string, held = directory): PermissionRule[] {
   const below = held === directory ? "" : relative(realpathSync.native(directory), held).replaceAll("\\", "/")
   return [
-    ...READING_RULES,
+    ...READING_RULES.filter((rule) => rule !== NO_EDIT && rule !== NO_SHELL),
     // OpenCode names what `read` opens from the session's folder; what `grep` and `glob` are asked for is a pattern, no path.
-    ...(below ? (["*", below, `${below}/*`] as const).map((resource): PermissionRule => ({ action: "read", resource, effect: resource === "*" ? "deny" : "allow" })) : []),
-    { action: HELD, resource: held, effect: "allow" },
+    ...(below ? ["*", below, `${below}/*`].map((resource): PermissionRule => ({ action: "read", resource, effect: resource === "*" ? "deny" : "allow" })) : []),
+    { action: HELD, resource: held, effect: "deny" },
+    NO_EDIT,
+    NO_SHELL,
   ]
 }
 export const heldTo = (rules: PermissionRule[] | undefined) => rules?.find((rule) => rule.action === HELD)?.resource
