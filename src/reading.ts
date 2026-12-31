@@ -33,8 +33,8 @@ const MOST = 100_000
 
 type Folder = { path: string; home: boolean }
 
-/** As Node has it: $HOME where there is one. Bun keeps the value it started with. */
-const userHome = () => (process.platform !== "win32" && process.env.HOME) || homedir()
+/** As Node has it: $HOME where there is one. Bun keeps the value it started with. In an object for the tests, as Windows has no such variable. */
+export const user = { home: () => (process.platform !== "win32" && process.env.HOME) || homedir() }
 
 const fold = (path: string) => (process.platform === "linux" ? path : path.toLowerCase())
 const inside = (folder: string, path: string) => {
@@ -61,13 +61,13 @@ function barred(path: string, folder: Folder) {
 }
 
 /** Whether a folder holds all that is the person's: a whole drive, their home folder or one above it. */
-export function tooWide(directory: string, home = userHome()) {
+export function tooWide(directory: string, home = user.home()) {
   const path = real(directory) ?? directory
   return dirname(path) === path || inside(path, real(home) ?? home)
 }
 
 /** The folder an audit reads where the project is too wide, as typed in the Audit form. */
-export function auditFolder(typed: string | undefined, directory: string, home = userHome()) {
+export function auditFolder(typed: string | undefined, directory: string, home = user.home()) {
   const text = typed?.trim()
   if (!text) throw new Error("This project is your home folder or above it. Give a folder below it to audit.")
   const project = real(directory) ?? directory
@@ -151,7 +151,7 @@ function instructions(path: string, directory: string, folder: Folder) {
  * Why a call of a reading session is refused, or undefined when it may run. `directory` is where the session is, which
  * its relative paths are taken from, and `held` the folder it was started for.
  */
-export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = userHome(), held = directory): Promise<string | undefined> {
+export async function readingRefusal(tool: string, input: unknown, directory: string | undefined, home = user.home(), held = directory): Promise<string | undefined> {
   if (!TOOLS.includes(tool)) return `This session only reads: it has ${TOOLS.join(", ")}.`
   const { path, pattern, include, hidden, wish } = (input ?? {}) as Record<string, unknown>
   if (tool === "board_ask") return wish === undefined ? undefined : "A session that only reads proposes no standing wish: ask without `wish`."

@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, parse } from "node:path"
+import { user } from "../src/reading.ts"
 import { READING_RULES, readingRules } from "../src/roles.ts"
 import { commit, git } from "./repository.ts"
 import { closeWorlds, world } from "./world.ts"
@@ -216,8 +217,8 @@ describe("a reading session and keys by their names", () => {
 })
 
 describe("an audit of a project that is the home folder or above it", () => {
-  const home = process.env.HOME
-  afterEach(() => void (process.env.HOME = home))
+  const { home } = user
+  afterEach(() => void (user.home = home))
 
   /** A project without git that is the home folder, with a folder to audit and notes beside it. */
   async function atHome() {
@@ -227,7 +228,7 @@ describe("an audit of a project that is the home folder or above it", () => {
     git(join(w.root, "repo"), "init", "-q")
     git(join(w.root, "repo"), "add", "-A")
     git(join(w.root, "repo"), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start")
-    process.env.HOME = w.root
+    user.home = () => w.root
     return { w, app: realpathSync(join(w.root, "work/app")) }
   }
   const audit = (w: Awaited<ReturnType<typeof world>>, folder?: string) => w.rpc("startAction", { kind: "audit", ...(folder === undefined ? {} : { folder }) })
