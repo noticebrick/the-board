@@ -153,7 +153,7 @@ for (let i = 0; i < 200 && pid() === old; i++) await Bun.sleep(50)
 describe("the checks of a commit", () => {
   const forge = (answers: Record<string, unknown>, token: string | undefined = "t") => ({
     projectID: "p",
-    accounts: { instances: () => [{ kind: "github" as const, host: "github.com" }], resolve: () => (token ? { id: "a", token, kind: "github", http: false } : undefined), reject: () => {} } as never,
+    accounts: { instances: () => [{ kind: "github" as const, host: "github.com" }], resolve: () => (token ? { id: "a", token, kind: "github", http: false } : undefined), reject: () => {}, redact: <T>(value: T) => value } as never,
     fetch: (async (url: string) => {
       const found = Object.entries(answers).find(([part]) => String(url).includes(part))
       return new Response(JSON.stringify(found?.[1] ?? {}), { status: found ? 200 : 500 })

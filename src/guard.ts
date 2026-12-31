@@ -1,3 +1,7 @@
+import { realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import { resolve } from "node:path"
+
 // Listing and viewing stay; what writes goes through the board, and closing is a person's.
 const RAW_ISSUE = /(^|[\s;&|(`\\/])(?:(?:gh|glab|fj)(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*issue|tea(?:\.exe)?[\"']?\s+issues?)\s+(create|new|comment|note|close)(?![\w-])/
 const RAW_PR = /(^|[\s;&|(`\\/])gh(?:\.exe)?[\"']?\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*pr\s+(?:-[^\s=]+(?:=\S+|\s+[^\s-]\S*)?\s+)*(create|new|comment|review|edit|ready|close|reopen|merge|checks|status|view|lock|unlock|update-branch)\b/
@@ -19,7 +23,7 @@ const API_CALLS: [RegExp, RegExp][] = [
 ]
 
 // The accounts file holds tokens. The board's tools never need an agent to read it, and an agent has no business with a login.
-const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+keys\.json/
+const TOKEN_FILE = /the-board[\\/]+accounts\.json|[\\/]tea[\\/]+config\.yml|forgejo-cli[\\/]+(?:data[\\/]+)?keys\.json|(?:[\\/]gh|GitHub CLI)[\\/]+hosts\.yml|glab-cli[\\/]+config\.yml/i
 const TOKEN_COMMAND = /(?:tea(?:\.exe)?[\"']?\s+logins?\s+helper\b|gh(?:\.exe)?[\"']?\s+auth\s+token|glab(?:\.exe)?[\"']?\s+config\s+get\s+token|glab(?:\.exe)?[\"']?\s+auth\s+status\s+[^\n]*(?:-t|--show-token))/
 
 const CLI_PATH = /[\\/](gh|glab|tea|fj)(\.exe)?$/i
@@ -271,6 +275,22 @@ export function readsToken(command: string) {
   return TOKEN_FILE.test(command) || TOKEN_COMMAND.test(executed(command) ?? command)
 }
 
+/**
+ * Whether a file tool's path is one of those files, however it is written: from `directory`, from `~` or through a link.
+ * A search of a folder above one is not caught here: its result has the saved tokens cut out (see index.ts).
+ */
+function opensTokenFile(path: string, directory: string) {
+  const full = resolve(directory, path.replace(/^~(?=[\\/]|$)/, homedir()))
+  let real = full
+  try {
+    real = realpathSync.native(full)
+  } catch {}
+  return [path, full, real].some((found) => TOKEN_FILE.test(found))
+}
+
+/** The files a patch changes or moves to. */
+const patched = (text: string) => [...text.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map((match) => match[1]!.trim())
+
 /** The tools that were named without `board_`. Sessions from then, and text a person wrote, still use these names. */
 const RENAMED = [
   ...["task_update", "task_list", "task_remove", "run_queued", "queue_cancel", "queue_status", "agent_send", "agent_dispatch", "agent_status"],
@@ -286,11 +306,14 @@ const OLD_NAME = new RegExp(`(?<![\\w-])(${RENAMED.join("|")})(?![\\w-])`, "g")
 /** A text written before the tools were renamed, with the names they have now. */
 export const currentNames = (text: string) => text.replace(OLD_NAME, "board_$1")
 
-/** The message a tool call is refused with, or undefined when it may run. */
-export function refusalFor(tool: string, input: unknown): string | undefined {
+/** The message a tool call is refused with, or undefined when it may run. `directory` is the folder of the session that calls. */
+export function refusalFor(tool: string, input: unknown, directory = process.cwd()): string | undefined {
   if (asksOffBoard(tool)) return QUESTION_MESSAGE
   // Code Mode runs its script from `code`, and can fetch the board's RPC just as a shell can.
-  const { command, code, body, comment } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown }
+  const { command, code, body, comment, path, patchText } = (input ?? {}) as { command?: unknown; code?: unknown; body?: unknown; comment?: unknown; path?: unknown; patchText?: unknown }
+  // `read`, `grep`, `glob` and the editing tools, also when Code Mode calls them: each of those calls comes here by itself.
+  const files = [...(typeof path === "string" ? [path] : []), ...(typeof patchText === "string" ? patched(patchText) : [])]
+  if (files.some((file) => opensTokenFile(file, directory))) return TOKEN_MESSAGE
   if (WRITERS.includes(tool) && [body, comment].some((text) => typeof text === "string" && /^\s*\/board(?![\w-])/i.test(text))) return ASKS_MESSAGE
   if (typeof command === "string" && asksBoard(command)) return ASKS_MESSAGE
   if (typeof command === "string" && checksOut(command)) return CHECKOUT_MESSAGE

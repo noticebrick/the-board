@@ -617,7 +617,7 @@ export default Plugin.define({
     const tracker = globalState(`tool-calls:${projectID}`, () => new ToolTracker())
     const inToolCall = (sessionID: string) => tracker.busy(sessionID)
     // The hook runs for a name no tool has as well, without `info`: only then is an old name of the board's meant.
-    const refusalOf = (event: { tool: string; input: unknown; info?: unknown }) => (event.info ? undefined : renamedTool(event.tool)) ?? refusalFor(event.tool, event.input)
+    const refusalOf = (event: { tool: string; input: unknown; info?: unknown }) => (event.info ? undefined : renamedTool(event.tool)) ?? refusalFor(event.tool, event.input, ctx.location.directory)
     const toolTracking = await Promise.all([
       ctx.tool.hook("execute.before", (event) => {
         void ownerOf(sessionInfo, event.sessionID)
@@ -700,7 +700,8 @@ export default Plugin.define({
       const reminder = (await waitingSince(sessionID)) === undefined ? await reminders(sessionID).catch(() => none) : none
       const news = {
         sessionID,
-        text: reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message,
+        // The output of a queued command is in here.
+        text: accounts.redact(reminder.text ? `${message}\n\n---\n\n${reminder.text}` : message),
         metadata: { source: "the-board", kind: "wake", ...(about?.human ? { human: true } : {}) },
         delivery: "steer" as const,
         resume: true,
@@ -846,6 +847,10 @@ export default Plugin.define({
       ctx.tool.hook("execute.before", (event) => {
         const refusal = refusalOf(event)
         if (refusal) throw new Error(refusal)
+      }),
+      // A saved token that a tool reads all the same, such as a search of the folders above its file, does not reach the model.
+      ctx.tool.hook("execute.after", (event) => {
+        if (event.status === "completed") event.result = accounts.redact(event.result)
       }),
       ctx.shell.hook("create.before", (event) => {
         if (checksOut(event.command)) throw new Error(CHECKOUT_MESSAGE)

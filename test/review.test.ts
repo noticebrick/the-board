@@ -23,7 +23,7 @@ function host(answer: (sent: Sent) => unknown) {
     const out = answer(call)
     return out instanceof Response ? out : Response.json(out as object)
   }) as unknown as typeof fetch
-  const accounts = { resolve: () => ({ id: "a", token: "secret-token", login: "me" }), reject: () => {} } as unknown as AccountStore
+  const accounts = { resolve: () => ({ id: "a", token: "secret-token", login: "me" }), reject: () => {}, redact: <T>(value: T) => value } as unknown as AccountStore
   return { sent, forge: { accounts, projectID: crypto.randomUUID(), fetch: fetcher } }
 }
 

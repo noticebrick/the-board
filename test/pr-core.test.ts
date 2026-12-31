@@ -296,7 +296,7 @@ function host(answer: (request: { method: string; url: string; body?: any }) => 
     const out = answer(request)
     return out instanceof Response ? out : Response.json(out as object)
   }) as unknown as typeof fetch
-  const accounts = { resolve: () => ({ id: "a", token: "secret", login: "agent", ...account }), reject: () => {}, instances: () => [] } as unknown as AccountStore
+  const accounts = { resolve: () => ({ id: "a", token: "secret", login: "agent", ...account }), reject: () => {}, instances: () => [], redact: <T>(value: T) => value } as unknown as AccountStore
   return { sent, fetcher, context: { accounts, projectID: "p", fetch: fetcher } }
 }
 const api = (kind: "github" | "gitlab" | "gitea", fetcher: typeof fetch) => createForgeApi({ kind, host: `${kind}.test`, token: async () => "secret", fetch: fetcher })

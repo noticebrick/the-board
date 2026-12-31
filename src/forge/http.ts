@@ -67,6 +67,8 @@ export type HttpOptions = {
   hint?: string
   fetch?: Fetch
   timeoutMs?: number
+  /** Applied to a body before it is sent. */
+  redact?: (body: unknown) => unknown
 }
 
 const MAX_HOPS = 3
@@ -102,7 +104,7 @@ export function createForgeApi(options: HttpOptions): ForgeApi {
       "user-agent": "opencode-the-board",
       ...(kind === "github" ? { "x-github-api-version": "2022-11-28" } : {}),
     }
-    const payload = body === undefined ? undefined : JSON.stringify(body)
+    const payload = body === undefined ? undefined : JSON.stringify(options.redact ? options.redact(body) : body)
     if (payload !== undefined) headers["content-type"] = "application/json"
     let target = address(endpoints(kind, host, options.http?.()))
     for (let hop = 0; ; hop++) {

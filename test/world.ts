@@ -60,6 +60,8 @@ export async function world(options: object = {}) {
   const tools = new Map<string, any>()
   let handlers: Record<string, (input: unknown, context: unknown) => Promise<any>> = {}
   const nothing = async () => ({ dispose: async () => {} })
+  const hooks = new Map<string, ((event: any) => unknown)[]>()
+  const hook = async (name: string, callback: (event: any) => unknown) => (hooks.set(name, [...(hooks.get(name) ?? []), callback]), nothing())
   const ctx = {
     location: { directory: root, project: { id: projectID, canonical: root } },
     options: { web: false, nix: false, logDir: mkdtempSync(join(tmpdir(), "board-issue-log-")), batchMs: 20, ...options },
@@ -79,7 +81,7 @@ export async function world(options: object = {}) {
         })()
       },
     },
-    tool: { hook: nothing, transform: async (transform: (editor: any) => void) => transform({ add: (tool: any) => tools.set(tool.name, tool) }) },
+    tool: { hook, transform: async (transform: (editor: any) => void) => transform({ add: (tool: any) => tools.set(tool.name, tool) }) },
     shell: { hook: nothing },
     session: {
       hook: nothing,
@@ -159,5 +161,5 @@ export async function world(options: object = {}) {
     return sha
   }
 
-  return { requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
+  return { hooks, requests, used, interrupted, restart, forge, root, session, rpc, call, told, emit, task, request, push, prompts, storage, projectID, sessions, url: (path: string) => `http://${name}/me/app/${path}` }
 }

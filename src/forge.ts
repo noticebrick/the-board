@@ -55,6 +55,7 @@ export const apiFor = (context: Context, kind: Kind, host: string): ForgeApi => 
     },
     http: () => used?.http === true,
     rejected: () => used && context.accounts.reject(used.id, used.token),
+    redact: (body) => context.accounts.redact(body),
   })
 }
 

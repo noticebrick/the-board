@@ -94,6 +94,9 @@ First public release.
 - Fixed: a saved file that cannot be read is no longer written over. A damaged or locked accounts file was read as empty,
   so the next sign-in lost every saved account; it is now an error that names the file. A saved queue that cannot be moved
   aside stays as it is until it can.
+- Saved git host tokens stay out of agents' reach. The guard now covers the file tools too: `read`, `grep`, `glob` and the editing
+  tools are refused on the accounts file and on the token files of `gh`, `glab`, `tea` and `fj`, by any path, link or call from
+  Code Mode. A saved token is cut out of every tool result and queued command output, and of everything the board posts.
 - A review of the core fixed 44 bugs. Among them: PR news sent twice, approved PRs shown as waiting for review, changes lost between a
   project's worktrees, two waiting heavy commands holding up every light one, an agent reported as stopped while its subagents worked, and
   ways around the rule that only a person merges.

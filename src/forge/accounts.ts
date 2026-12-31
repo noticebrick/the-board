@@ -97,6 +97,13 @@ export type AccountStoreOptions = {
 
 const empty = (): File => ({ version: 1, accounts: [], defaults: {}, pins: {} })
 
+function without(value: unknown, tokens: string[]): unknown {
+  if (typeof value === "string") return tokens.reduce((text, token) => text.replaceAll(token, "[token]"), value)
+  if (Array.isArray(value)) return value.map((item) => without(item, tokens))
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, without(item, tokens)]))
+}
+
 export class AccountStore {
   private readonly file: string
   private readonly env: Record<string, string | undefined>
@@ -304,6 +311,18 @@ export class AccountStore {
     }
     this.write(data)
     this.changed()
+  }
+
+  /** `value` with every token the board signs in with cut out of its strings: what agents read and what is posted goes through this. */
+  redact<T>(value: T): T {
+    let saved: string[] = []
+    try {
+      saved = this.read().accounts.map((account) => account.token)
+    } catch {}
+    const names = Object.keys(this.env).filter((name) => name.startsWith("THE_BOARD_TOKEN_") || Object.values(GENERAL).flat().includes(name))
+    // A token of a host is long. A short value would cut ordinary words apart.
+    const tokens = [...saved, ...names.map((name) => this.env[name]?.trim() ?? "")].filter((token) => token.length >= 8)
+    return tokens.length ? (without(value, tokens) as T) : value
   }
 
   /** The token an installed gh or glab holds for the host, for a person to import when adding an account. Never listed or sent to the page. */
