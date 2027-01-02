@@ -1879,6 +1879,31 @@ function drawProjects(kit, state, act, retry) {
   return [...needs, ...data.projects.map(group)];
 }
 
+// src/gui/role-icons.ts
+var ICONS = { Coordinator: "outline-steer", Worker: "code", Reviewer: "eye", Investigator: "magnifying-glass", Challenger: "shield" };
+var OWN2 = "graduation-cap";
+var roleIcon = (role) => Object.hasOwn(ICONS, role) ? ICONS[role] : OWN2;
+var roleOfTitle = (title) => Object.keys(ICONS).find((role) => title?.startsWith(`${markOf(role)} `));
+function createRoleBadges(Sessions) {
+  const given = new Map;
+  return () => {
+    if (typeof Sessions.SetOwner !== "function")
+      return;
+    for (const session of Sessions.List()) {
+      const role = roleOfTitle(session.title);
+      if (given.get(session.id) === role)
+        continue;
+      try {
+        Sessions.SetOwner(session.id, role ? { badge: role, icon: roleIcon(role) } : undefined);
+      } catch {}
+      if (role)
+        given.set(session.id, role);
+      else
+        given.delete(session.id);
+    }
+  };
+}
+
 // src/gui/view.ts
 var TABS = [
   { id: "questions", label: "Questions", icon: "speech-bubble" },
@@ -1964,7 +1989,7 @@ function drawPanel(ui, view, props, feed, state, act) {
     about ? ui.text(label ? `${about} ·` : about, { size: 12, lineHeight: 16, color: "text-faint", tabular: true }) : null,
     label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null
   ]);
-  const roleMark = (role) => role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain");
+  const roleMark = (role) => role ? ui.box({ w: 16, h: 16, help: role }, [ui.icon(roleIcon(role), { size: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain");
   const chip = (key, label, fill, press, current = false) => ui.frame({ key, direction: "row", gap: 6, h: 20, px: 7, radius: 5, align: "center", fill: current ? "surface-selected" : "surface-1", ...press }, [
     ui.box({ w: 6, h: 6, radius: 3, fill }),
     ui.text(label, { size: 11, lineHeight: 14, color: current ? "text-strong" : "text-muted", tabular: true })
@@ -3849,19 +3874,19 @@ var NAME_CHARS = 24;
 var cut = (text, chars) => text.length > chars ? `${text.slice(0, chars - 1).trimEnd()}…` : text;
 var named = (item) => `${item.note === "paused" ? "paused " : ""}${item.name}`;
 var PLURAL = { command: "commands", subagent: "subagents", agent: "agents", goal: "steps", pr: "pull requests" };
-var ICONS = { question: "speech-bubble", resume: "clock", command: "console", subagent: "bubble-5", agent: "brain", goal: "checklist", pr: "branch" };
+var ICONS2 = { question: "speech-bubble", resume: "clock", command: "console", subagent: "bubble-5", agent: "brain", goal: "checklist", pr: "branch" };
 function pillLabel(items, now) {
   const [first, ...rest] = items;
   const questions = items.filter((item) => item.kind === "question").length;
   if (questions)
-    return { label: questions === 1 ? "Needs your answer" : `Needs ${questions} answers`, icon: ICONS.question, tone: "warning" };
+    return { label: questions === 1 ? "Needs your answer" : `Needs ${questions} answers`, icon: ICONS2.question, tone: "warning" };
   const more = rest.length ? ` +${rest.length}` : "";
   if (first.resume)
-    return { label: `${resumeLine({ ...first.resume, subagent: undefined }, now)}${more}`, icon: ICONS.resume, tone: "warning" };
+    return { label: `${resumeLine({ ...first.resume, subagent: undefined }, now)}${more}`, icon: ICONS2.resume, tone: "warning" };
   const alike = rest.length > 0 && items.every((item) => item.kind === first.kind && !item.you);
   const times = (alike ? items : [first]).flatMap((item) => item.since === undefined ? [] : [item.since]);
   const what = alike ? `${items.length} ${PLURAL[first.kind]}` : `${cut(named(first), NAME_CHARS)}${more}`;
-  return { label: `Waiting for ${what}${times.length ? ` · ${span(now - Math.min(...times))}` : ""}`, icon: ICONS[first.kind], tone: first.you ? "warning" : "accent" };
+  return { label: `Waiting for ${what}${times.length ? ` · ${span(now - Math.min(...times))}` : ""}`, icon: ICONS2[first.kind], tone: first.you ? "warning" : "accent" };
 }
 function pillRows(items, now, act) {
   const rows = items.flatMap((item, index) => {
@@ -3870,11 +3895,11 @@ function pillRows(items, now, act) {
     const row = item.resume;
     if (!row) {
       const detail = item.note === "queued" && time ? `queued · ${time}` : time;
-      return [{ id, label: cut(named(item), 60), icon: ICONS[item.kind], ...item.you ? { tone: "warning" } : {}, ...detail ? { detail } : {}, run: () => act.open(item) }];
+      return [{ id, label: cut(named(item), 60), icon: ICONS2[item.kind], ...item.you ? { tone: "warning" } : {}, ...detail ? { detail } : {}, run: () => act.open(item) }];
     }
     const who = row.subagent ? { detail: cut(row.subagent, 24) } : {};
     return [
-      { id, label: resumeLine({ ...row, subagent: undefined }, now), icon: ICONS.resume, tone: "warning", ...who, run: () => act.open(item) },
+      { id, label: resumeLine({ ...row, subagent: undefined }, now), icon: ICONS2.resume, tone: "warning", ...who, run: () => act.open(item) },
       ...row.state === "waiting" ? [{ id: `${id}:now`, label: "Try now", icon: "refresh", ...who, run: () => act.resume(row.sessionID, "now") }] : [],
       { id: `${id}:stop`, label: "Stop trying", icon: "stop", ...who, run: () => act.resume(row.sessionID, "stop") }
     ];
@@ -6210,6 +6235,7 @@ ${item.note}` : ""}`);
   });
   setInterval(() => {
     pill?.tick();
+    badges();
     const near = nearFeed();
     if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS2)
       load(near);
@@ -6221,8 +6247,11 @@ ${item.note}` : ""}`);
       load(feed);
     changed.Fire();
   }, TICK_MS);
+  const badges = createRoleBadges(Sessions);
+  Sessions.Changed?.Connect(badges);
   reconnect();
   task.defer(follow);
+  task.defer(badges);
 }
 
 // src/gui/init.ts

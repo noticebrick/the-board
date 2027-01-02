@@ -2,7 +2,6 @@ import { sameURL } from "../action-text.js"
 import type { ActivityItem } from "../activity.js"
 import { isActive, lastSeen, type AgentInfo } from "../agents.js"
 import { resumeLine, shownStops, type ResumeRow } from "../resume-text.js"
-import { markOf } from "../role-marks.js"
 import type { Snapshot } from "../board.js"
 import type { Question } from "../questions.js"
 import { buildRoadmap, outline, roadmapParts, type OutlineRow } from "../roadmap.js"
@@ -22,6 +21,7 @@ import { drawIssues, drawOtherPulls, entryTarget, issueTarget, itemRow, pullOf, 
 import type { OutputJob } from "./output.js"
 import { drawProjects, drawScope, showsAll, type ProjectsActions, type ProjectsState } from "./projects.js"
 import { age, ago, dots, outcome, stateTone, taskTone } from "./format.js"
+import { roleIcon } from "./role-icons.js"
 
 export type Tab = "questions" | "goals" | "roadmap" | "prs" | "issues" | "agents" | "queue" | "activity"
 export const TABS: { id: Tab; label: string; icon: IconName }[] = [
@@ -209,9 +209,9 @@ export function drawPanel(ui: UiLibrary, view: View, props: { width: number }, f
       label ? ui.text(label, { size: 12, lineHeight: 16, color: colorOf(tone, "text-muted") }) : null,
     ])
 
-  /** The symbol of an agent's role, where a list has its icon. */
+  /** The icon of an agent's role. */
   const roleMark = (role: string | undefined) =>
-    role ? ui.box({ w: 16, h: 16, center: true }, [ui.text(markOf(role), { size: 13, lineHeight: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain")
+    role ? ui.box({ w: 16, h: 16, help: role }, [ui.icon(roleIcon(role), { size: 16, color: role === "Coordinator" ? "accent" : "icon-base" })]) : icon("brain")
 
   /** A small label with a dot, such as a pull request beside its task. */
   const chip = (key: string, label: string, fill: Color, press: UiFrameProps, current = false) =>
