@@ -26,6 +26,7 @@ import { createPill } from "./pill.js"
 import type { Item } from "../work.js"
 import { createProjects, showsAll } from "./projects.js"
 import { createReview } from "./review.js"
+import { addRoleHeader, createRoleBadges } from "./role-icons.js"
 import { ACCESS_WORDS, addSettings, SETTINGS } from "./settings.js"
 import { answerOf, currentQuestion, drawPanel, openQuestions, TABS, togglePick, type Actions, type PanelState, type Tab } from "./view.js"
 
@@ -1056,6 +1057,7 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
 
   setInterval(() => {
     pill?.tick()
+    badges()
     const near = nearFeed()
     if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS) void load(near)
     if (!shown || !isShown(shown.feed)) return
@@ -1066,6 +1068,14 @@ export function setup(ctx: WindowContext, ui: UiLibrary) {
     changed.Fire()
   }, TICK_MS)
 
+  const badges = createRoleBadges(Sessions)
+  const header = addRoleHeader(ctx, ui)
+  Sessions.Changed?.Connect(() => {
+    badges()
+    header?.Refresh()
+  })
+
   reconnect()
   task.defer(follow)
+  task.defer(badges)
 }
