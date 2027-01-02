@@ -1883,26 +1883,6 @@ function drawProjects(kit, state, act, retry) {
 var ICONS = { Coordinator: "outline-steer", Worker: "code", Reviewer: "eye", Investigator: "magnifying-glass", Challenger: "shield" };
 var OWN2 = "graduation-cap";
 var roleIcon = (role) => Object.hasOwn(ICONS, role) ? ICONS[role] : OWN2;
-var roleOfTitle = (title) => Object.keys(ICONS).find((role) => title?.startsWith(`${markOf(role)} `));
-function createRoleBadges(Sessions) {
-  const given = new Map;
-  return () => {
-    if (typeof Sessions.SetOwner !== "function")
-      return;
-    for (const session of Sessions.List()) {
-      const role = roleOfTitle(session.title);
-      if (given.get(session.id) === role)
-        continue;
-      try {
-        Sessions.SetOwner(session.id, role ? { badge: role, icon: roleIcon(role) } : undefined);
-      } catch {}
-      if (role)
-        given.set(session.id, role);
-      else
-        given.delete(session.id);
-    }
-  };
-}
 
 // src/gui/view.ts
 var TABS = [
@@ -6235,7 +6215,6 @@ ${item.note}` : ""}`);
   });
   setInterval(() => {
     pill?.tick();
-    badges();
     const near = nearFeed();
     if (near && near.status() !== "ready" && !isShown(near) && System.Now() - (lastLoad.get(near) ?? 0) >= RETRY_MS2)
       load(near);
@@ -6247,11 +6226,8 @@ ${item.note}` : ""}`);
       load(feed);
     changed.Fire();
   }, TICK_MS);
-  const badges = createRoleBadges(Sessions);
-  Sessions.Changed?.Connect(badges);
   reconnect();
   task.defer(follow);
-  task.defer(badges);
 }
 
 // src/gui/init.ts

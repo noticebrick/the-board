@@ -525,7 +525,7 @@ decide, or a task or PR that waits for you. Each project with something going on
 on, and whether they are working, stuck or at rest. Select an agent to go to its session. One with a question or a goal
 also opens that project's board on it.
 
-On the board an icon shows an agent's role. In the list of sessions a badge names it, with a symbol before the agent's name: `◆` Coordinator, `■` Worker, `◎` Reviewer,
+On the board an icon shows an agent's role. In the list of sessions a symbol before the agent's name does: `◆` Coordinator, `■` Worker, `◎` Reviewer,
 `△` Investigator, `✕` Challenger and `○` a role of your own.
 **Show as** in an agent's menu gives the symbol to an agent you started without a role. It changes how the agent is shown, not what
 it may do.
